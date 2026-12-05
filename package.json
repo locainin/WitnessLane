@@ -1,0 +1,27 @@
+{
+  "name": "witnesslane",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "scripts": {
+    "start": "bun run scripts/build-web.ts && bun src/server/main.ts",
+    "build": "bun scripts/build-web.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.web-worker.json",
+    "test": "CI=true bun test --path-ignore-patterns 'target/**' tests/unit tests/integration",
+    "test:e2e": "playwright test",
+    "test:native": "bun scripts/test-native.ts",
+    "doctor": "bun scripts/doctor.ts",
+    "check": "bun run typecheck && bun run test && bun run test:native && bun run test:e2e",
+    "release:check": "python3 scripts/main.py release",
+    "qualify:native": "python3 scripts/main.py qualify --cli-profile release --require-witnesses"
+  },
+  "dependencies": {
+    "web-tree-sitter": "0.27.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/bun": "1.4.4",
+    "typescript": "7.0.2"
+  }
+}

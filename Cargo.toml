@@ -1,0 +1,189 @@
+[package]
+name = "witnesslane"
+version = "0.1.0"
+edition = "2024"
+description = "Local dynamic concurrency and memory-safety debugger, LLVM observer, and source-linked visualizer for C, Rust, and mixed C/Rust FFI"
+default-run = "wl"
+autotests = false
+include = [
+    "/Cargo.lock",
+    "/README.md",
+    "/SHA256SUMS",
+    "/assets/**",
+    "/build.rs",
+    "/build.sh",
+    "/check.sh",
+    "/install.sh",
+    "/bun.lock",
+    "/bunfig.toml",
+    "/package.json",
+    "/playwright.config.ts",
+    "/pyproject.toml",
+    "/rust-toolchain.toml",
+    "/scope.md",
+    "/tsconfig.*.json",
+    "/docs/**",
+    "/native/**",
+    "/recordings/**",
+    "/samples/**",
+    "/scripts/**",
+    "/src/**",
+    "/tests/**",
+    "/tools/**",
+    "/vendor/**",
+    "!**/target/**",
+    "!**/node_modules/**",
+    "!**/__pycache__/**",
+    "!**/.*/**",
+    "!**/.*",
+    "!**/*.pyc",
+    "/.bun-version",
+    "/.gitignore",
+]
+
+[lib]
+name = "witnesslane"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wl"
+path = "src/main.rs"
+
+[[bin]]
+name = "wl-linker-audit"
+path = "src/bin/wl-linker-audit.rs"
+
+[[test]]
+name = "build"
+path = "tests/rust/build/main.rs"
+
+[[test]]
+name = "compile"
+path = "tests/rust/compile/compile.rs"
+
+[[test]]
+name = "compiler_ir_order"
+path = "tests/rust/compile/compiler_ir_order.rs"
+
+[[test]]
+name = "companion_module"
+path = "tests/rust/compile/companion_module.rs"
+
+[[test]]
+name = "linker_runner"
+path = "tests/rust/compile/linker_runner.rs"
+
+[[test]]
+name = "io_bridge"
+path = "tests/rust/io/main.rs"
+
+[[test]]
+name = "bridge_diagnostics"
+path = "tests/rust/io/bridge_diagnostics.rs"
+
+[[test]]
+name = "linker_audit"
+path = "tests/rust/launch/linker_audit.rs"
+
+[[test]]
+name = "observed_launch"
+path = "tests/rust/launch/observed_launch.rs"
+
+[[test]]
+name = "prelaunch_closure"
+path = "tests/rust/launch/prelaunch_closure.rs"
+
+[[test]]
+name = "vdso_identity"
+path = "tests/rust/launch/vdso_identity.rs"
+
+[[test]]
+name = "process_supervisor"
+path = "tests/rust/process/main.rs"
+
+[[test]]
+name = "recorder"
+path = "tests/rust/recorder/main.rs"
+
+[[test]]
+name = "recorder_assets"
+path = "tests/rust/recorder/assets.rs"
+
+[[test]]
+name = "recorder_transport"
+path = "tests/rust/recorder/transport.rs"
+
+[[test]]
+name = "execution_count"
+path = "tests/rust/review/execution_count.rs"
+
+[[test]]
+name = "native_capture"
+path = "tests/rust/review/native.rs"
+
+[[test]]
+name = "research_paths"
+path = "tests/rust/review/research_paths.rs"
+
+[[test]]
+name = "review_output"
+path = "tests/rust/review/review_output.rs"
+
+[[test]]
+name = "source_fidelity"
+path = "tests/rust/review/source_fidelity.rs"
+
+[[test]]
+name = "viewer"
+path = "tests/rust/review/viewer.rs"
+
+[[test]]
+name = "runtime"
+path = "tests/rust/runtime/main.rs"
+
+[[test]]
+name = "storage"
+path = "tests/rust/storage/main.rs"
+
+[[test]]
+name = "supervision"
+path = "tests/rust/supervision/main.rs"
+
+[[test]]
+name = "wait_snapshot"
+path = "tests/rust/wait/main.rs"
+
+[dependencies]
+base64 = "=0.22.1"
+nix = { version = "=0.30.1", features = ["fs", "poll", "process", "signal", "user"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+sha2 = "=0.10.9"
+signal-hook = "=0.3.18"
+tempfile = "=3.27.0"
+uuid = { version = "=1.23.3", features = ["v4"] }
+
+[build-dependencies]
+sha2 = "=0.10.9"
+
+[profile.worker-audit]
+inherits = "release"
+codegen-units = 1
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+struct_excessive_bools = "allow"
+redundant_pub_crate = "allow"
+struct_field_names = "allow"
+verbose_bit_mask = "allow"
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+default_trait_access = "allow"
+used_underscore_binding = "allow"
+unreadable_literal = "allow"
+assert_is_empty = "allow"

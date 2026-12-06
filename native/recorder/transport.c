@@ -220,17 +220,82 @@ static struct shared_header *map_channel(int fd, const unsigned char token[16]) 
     return header;
 }
 
+static int proc_environ_has_loader(void) {
+    // An LD_AUDIT module's la_version runs before .preinit_array and may unsetenv("LD_AUDIT"),
+    // mutating environ pointers while leaving the kernel's initial /proc/self/environ intact.
+    long fd = kernel_call(SYS_openat, (unsigned long)(long)AT_FDCWD,
+                          (unsigned long)(uintptr_t)"/proc/self/environ",
+                          O_RDONLY | O_CLOEXEC, 0, 0, 0);
+    if (kernel_error(fd)) return 1;
+    static const char preload_key[] = "LD_PRELOAD=";
+    static const char audit_key[] = "LD_AUDIT=";
+    char buffer[4096];
+    int at_start = 1;
+    int preload_pos = 0;
+    int audit_pos = 0;
+    int need_nonempty = 0;
+    int found = 0;
+    for (;;) {
+        long count = kernel_call(SYS_read, (unsigned long)fd, (unsigned long)(uintptr_t)buffer,
+                                 sizeof(buffer), 0, 0, 0);
+        if (count == -EINTR) continue;
+        if (kernel_error(count)) { found = 1; break; }
+        if (count == 0) break;
+        for (long i = 0; i < count; ++i) {
+            char ch = buffer[i];
+            if (ch == '\0') {
+                at_start = 1;
+                preload_pos = 0;
+                audit_pos = 0;
+                need_nonempty = 0;
+                continue;
+            }
+            if (need_nonempty) { found = 1; break; }
+            if (at_start) {
+                at_start = 0;
+                preload_pos = ch == preload_key[0] ? 1 : -1;
+                audit_pos = ch == audit_key[0] ? 1 : -1;
+                continue;
+            }
+            if (preload_pos > 0) {
+                if (ch == preload_key[preload_pos]) {
+                    if (++preload_pos == (int)(sizeof(preload_key) - 1)) {
+                        need_nonempty = 1;
+                        preload_pos = -1;
+                    }
+                } else {
+                    preload_pos = -1;
+                }
+            }
+            if (audit_pos > 0) {
+                if (ch == audit_key[audit_pos]) {
+                    if (++audit_pos == (int)(sizeof(audit_key) - 1)) {
+                        need_nonempty = 1;
+                        audit_pos = -1;
+                    }
+                } else {
+                    audit_pos = -1;
+                }
+            }
+        }
+        if (found) break;
+    }
+    (void)kernel_call(SYS_close, (unsigned long)fd, 0, 0, 0, 0, 0);
+    return found;
+}
+
 static void bootstrap(int argc, char **argv, char **environment) {
     (void)argc;
     (void)argv;
     // The transport preinitializer runs before application preinitializers
     owner_id = witness_transport_process_id();
     initialize_owner_sentinel();
-    // Keep the loader state even if a later constructor erases the variables
+    // Keep the loader state even if an audit module or constructor erases the variables
     const char *preload = environment_value(environment, "LD_PRELOAD");
     const char *audit = environment_value(environment, "LD_AUDIT");
     atomic_store_explicit(&loader_injected,
-        (preload && *preload) || (audit && *audit), memory_order_relaxed);
+        (preload && *preload) || (audit && *audit) || proc_environ_has_loader(),
+        memory_order_relaxed);
     const char *text = environment_value(environment, "WL_OBSERVER_TRANSPORT");
     if (!text) {
         // Only explicitly built test harnesses may use direct descriptors

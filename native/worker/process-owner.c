@@ -101,9 +101,8 @@ static int close_unused(const struct owner *owner) {
     return closedir(directory);
 }
 
-static int child_state(pid_t pid) {
-    char path[64], text[4096];
-    snprintf(path, sizeof(path), "/proc/%ld/stat", (long)pid);
+static int read_stat_state(const char *path) {
+    char text[4096];
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     ssize_t length = read(fd, text, sizeof(text) - 1);
@@ -112,6 +111,32 @@ static int child_state(pid_t pid) {
     text[length] = '\0';
     const char *end = strrchr(text, ')');
     return end && end[1] == ' ' && end[2] ? end[2] : -1;
+}
+
+static int group_state(pid_t pid, int *live_out, int *stopped_out) {
+    // Allow a zombie leader alongside live worker threads after pthread_exit
+    char dir_path[64];
+    snprintf(dir_path, sizeof(dir_path), "/proc/%ld/task", (long)pid);
+    DIR *directory = opendir(dir_path);
+    if (!directory) return 0;
+    int live = 0, stopped = 0;
+    const struct dirent *entry;
+    while ((entry = readdir(directory))) {
+        char *end;
+        errno = 0;
+        long tid = strtol(entry->d_name, &end, 10);
+        if (errno != 0 || *entry->d_name == '\0' || *end != '\0' || tid <= 0) continue;
+        char stat_path[96];
+        snprintf(stat_path, sizeof(stat_path), "/proc/%ld/task/%ld/stat", (long)pid, tid);
+        int state = read_stat_state(stat_path);
+        if (state < 0 || state == 'Z' || state == 'X') continue;
+        ++live;
+        if (state == 'T' || state == 't') ++stopped;
+    }
+    closedir(directory);
+    *live_out = live;
+    *stopped_out = stopped;
+    return live > 0;
 }
 
 static int control_pending(const struct owner *owner, int timeout) {
@@ -125,15 +150,13 @@ static int control_pending(const struct owner *owner, int timeout) {
 static int change_stop(const struct owner *owner, int signal_number) {
     pid_t pid = owner->pid;
     if (control_pending(owner, 0)) return CONTROL_INTERRUPTED;
-    int current = child_state(pid);
-    if (current < 0 || current == 'Z' || current == 'X') return 0;
+    int live = 0, stopped = 0;
+    if (!group_state(pid, &live, &stopped)) return 0;
     if (kill(-pid, signal_number) < 0) return 0;
     for (int i = 0; i < 400; ++i) {
         if (control_pending(owner, 0)) return CONTROL_INTERRUPTED;
-        current = child_state(pid);
-        if (current < 0 || current == 'Z' || current == 'X') return 0;
-        int stopped = current == 'T' || current == 't';
-        if ((signal_number == SIGSTOP) == stopped) return 1;
+        if (!group_state(pid, &live, &stopped)) return 0;
+        if (signal_number == SIGSTOP ? (stopped == live) : (stopped == 0)) return 1;
         if (control_pending(owner, 5)) return CONTROL_INTERRUPTED;
     }
     return 0;

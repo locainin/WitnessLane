@@ -1,0 +1,28 @@
+# Rust / Cargo
+/target/
+
+# JavaScript / TypeScript / Bun
+/node_modules/
+/dist/
+*.tsbuildinfo
+
+# Python / Pytest / Ruff
+__pycache__/
+*.py[cod]
+/.pytest_cache/
+/.ruff_cache/
+
+# Test & coverage outputs
+/coverage/
+/playwright-report/
+/test-results/
+
+# Local runtime state created by scripts/worker
+/.local-runs/
+
+# Environment & OS / editor junk
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db

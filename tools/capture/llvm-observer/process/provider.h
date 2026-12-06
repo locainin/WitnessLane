@@ -55,6 +55,33 @@ bool unsafeProcessAssembly(StringRef assembly) {
     text.contains("clone") || text.contains("int") || text.contains("call") || text.contains("jmp");
 }
 
+// Unwrap Rust's uninlined CStr::as_ptr identity helper at -O0 without allowing dynamic lookup
+bool resolveConstantDlsymSymbol(const Value *operand, StringRef &symbol) {
+  if (getConstantStringInfo(operand, symbol)) return true;
+  const auto *call = dyn_cast<CallBase>(operand->stripPointerCasts());
+  if (!call || call->arg_size() != 2 || call->hasOperandBundles()) return false;
+  const Function *callee = call->getCalledFunction();
+  if (!callee || callee->isDeclaration() || !callee->hasLocalLinkage() ||
+      callee->arg_size() != 2 || callee->size() != 1 || callee->getInstructionCount() > 32) return false;
+  const std::string resolved = demangle(callee->getName().str());
+  const StringRef name(resolved);
+  if (!name.contains("core::ffi::c_str::CStr") || !name.contains("::as_ptr")) return false;
+  const Argument *first = callee->getArg(0);
+  if (!first->getType()->isPointerTy()) return false;
+  bool returned = false;
+  for (const Instruction &instruction : callee->getEntryBlock()) {
+    if (isa<DbgInfoIntrinsic>(&instruction) || isa<AllocaInst>(&instruction) || isa<GetElementPtrInst>(&instruction)) continue;
+    if (const auto *store = dyn_cast<StoreInst>(&instruction); store &&
+        isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand()))) continue;
+    if (const auto *ret = dyn_cast<ReturnInst>(&instruction); ret && ret->getReturnValue() == first) {
+      returned = true;
+      continue;
+    }
+    return false;
+  }
+  return returned && getConstantStringInfo(call->getArgOperand(0), symbol);
+}
+
 bool sharedProcessCall(const CallBase &call) {
   if (call.isInlineAsm()) {
     const auto *assembly = dyn_cast<InlineAsm>(call.getCalledOperand());
@@ -76,7 +103,7 @@ bool sharedProcessCall(const CallBase &call) {
   }
   if (name == "dlsym" || name == "dlvsym") {
     StringRef symbol;
-    if (call.arg_size() < 2 || !getConstantStringInfo(call.getArgOperand(1), symbol)) return true;
+    if (call.arg_size() < 2 || !resolveConstantDlsymSymbol(call.getArgOperand(1), symbol)) return true;
     return sharedProcessSymbol(symbol);
   }
   return false;

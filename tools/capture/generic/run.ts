@@ -67,7 +67,7 @@ async function stageInputs(plan: SourceCapturePlan, context: RunContext): Promis
   const stageHeader = async (name: string) => {
     const header = await readBoundedFile(join(context.root, "tools/capture/llvm-observer", name), COMPILER_SOURCE_BYTES);
     const dest = join(context.scratch, name);
-    await mkdir(dirname(dest), { recursive: true, mode: 0o700 });
+    await mkdir(dirname(dest), { recursive: true, mode: 0o755 });
     await writeFile(dest, header, { flag: "wx", mode: 0o644 });
     return header;
   };

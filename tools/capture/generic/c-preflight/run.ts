@@ -2,7 +2,7 @@
 // Checks the same compiler and header inputs again before compilation
 
 import { dirname, join } from "node:path";
-import { realpath, writeFile } from "node:fs/promises";
+import { realpath, rm, writeFile } from "node:fs/promises";
 import { SOURCE_BYTES } from "../../../../src/core/source/input";
 import { truncateText } from "../../../../src/core/text";
 import { sha256 } from "../../../../src/core/trace";
@@ -58,13 +58,18 @@ export async function runCPreflight(context: BuildContext, compiler: string, pro
   };
   const scan = await execute(["-M", "-MT", "wl-dependencies"], 1024 * 1024);
   const identity = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, scan.stdout);
-  const withDependencies = ["-MD", "-MT", "wl-dependencies", "-MF", "/proc/self/fd/3"];
-  const ast = await execute(["-Xclang", "-ast-dump=json", "-fsyntax-only", ...withDependencies], cSemanticAstBytes);
-  const afterAst = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, ast.raw);
+  const astDepfile = join(context.scratch, "c-preflight-ast.d");
+  const baselineDepfile = join(context.scratch, "c-preflight-baseline.d");
+  const ast = await execute(["-Xclang", "-ast-dump=json", "-fsyntax-only", "-MD", "-MT", "wl-dependencies", "-MF", astDepfile], cSemanticAstBytes);
+  const astDeps = await readBoundedFile(astDepfile, 1024 * 1024);
+  await rm(astDepfile, { force: true });
+  const afterAst = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, astDeps);
   if (JSON.stringify(afterAst) !== JSON.stringify(identity)) throw new Error("C semantic preflight inputs changed");
   const baseline = await execute([`-fdebug-prefix-map=${context.scratch}=$WORK`, `-fdebug-prefix-map=${toolchain}=$TOOLCHAIN`,
-    "-fdebug-prefix-map=/usr/include=$SYSROOT/include", "-S", "-emit-llvm", "-o", "-", ...withDependencies], cSemanticAstBytes);
-  const afterBaseline = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, baseline.raw);
+    "-fdebug-prefix-map=/usr/include=$SYSROOT/include", "-S", "-emit-llvm", "-o", "-", "-MD", "-MT", "wl-dependencies", "-MF", baselineDepfile], cSemanticAstBytes);
+  const baselineDeps = await readBoundedFile(baselineDepfile, 1024 * 1024);
+  await rm(baselineDepfile, { force: true });
+  const afterBaseline = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, baselineDeps);
   if (JSON.stringify(afterBaseline) !== JSON.stringify(identity)) throw new Error("C semantic preflight inputs changed");
   const baselineText = canonicalBaseline(baseline.stdout, file);
   const baselineSha256 = await sha256(baselineText);
@@ -73,15 +78,15 @@ export async function runCPreflight(context: BuildContext, compiler: string, pro
   const nakedSha256 = await sha256(nakedText);
   const baselineFile = join(context.scratch, "c-preflight.ll");
   const nakedFile = join(context.scratch, "c-preflight-naked.txt");
-  await writeFile(baselineFile, baselineText, { flag: "wx", mode: 0o600 });
-  await writeFile(nakedFile, nakedText, { flag: "wx", mode: 0o600 });
+  await writeFile(baselineFile, baselineText, { flag: "wx", mode: 0o644 });
+  await writeFile(nakedFile, nakedText, { flag: "wx", mode: 0o644 });
   const optEnv = { WL_OBSERVER_NAKED_BASELINE: baselineFile, WL_OBSERVER_NAKED_BASELINE_SHA256: baselineSha256,
     WL_OBSERVER_NAKED_RECEIPT: nakedFile, WL_OBSERVER_NAKED_RECEIPT_SHA256: nakedSha256 };
   return { receipt, verify: async (adapted) => {
     if (await readBoundedFile(original, SOURCE_BYTES) !== source || await readBoundedFile(file, SOURCE_BYTES) !== adapted) {
       throw new Error("C semantic preflight source changed");
     }
-    const current = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, baseline.raw);
+    const current = await cPreflightInputs(compiler, context.scratch, context.env, invocation, file, baselineDeps);
     if (JSON.stringify(current) !== JSON.stringify(identity) ||
         await sha256(await readBoundedFile(baselineFile, cSemanticAstBytes)) !== baselineSha256 ||
         await sha256(await readBoundedFile(nakedFile, cSemanticAstBytes)) !== nakedSha256) {

@@ -182,6 +182,7 @@ export async function normalizeCapture(request: NormalizeRequest): Promise<Nativ
   // Use the browser's importer so retained output has the same evidence checks
   const { validated } = await prepareCapturedRecording(recording);
   if (validated.native?.envelope.processBoundaryMarker?.observed) return validated.native.envelope;
-  if (validated.native?.envelope.raceOrdering) recording.raceOrdering = validated.native.envelope.raceOrdering;
+  const raceOrdering = validated.native?.envelope.raceOrdering ?? validated.native?.unqualifiedRaceOrdering;
+  if (raceOrdering) recording.raceOrdering = raceOrdering;
   return recording;
 }

@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+testpaths = ["tests/scripts"]
+python_files = ["*.py"]
+norecursedirs = ["race_reference", "__pycache__"]
+addopts = ["--import-mode=importlib"]

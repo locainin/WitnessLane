@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "zod": ["./vendor/build-inputs/zod/index.js"],
+      "web-tree-sitter": ["./vendor/build-inputs/web-tree-sitter/web-tree-sitter.js"]
+    }
+  }
+}

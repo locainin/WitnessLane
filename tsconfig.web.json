@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "types": [], "lib": ["ES2023", "DOM", "DOM.Iterable"] },
+  "include": ["src/core/source/protocol.ts", "src/web/**/*.ts"],
+  "exclude": ["src/web/review/analysis-worker.ts"]
+}

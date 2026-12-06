@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "types": ["bun"], "lib": ["ES2023", "DOM"] },
+  "include": ["src/types/web-tree-sitter-0.27.2.d.ts", "src/core/**/*.ts", "src/server/**/*.ts", "scripts/**/*.ts", "tools/**/*.ts", "tests/**/*.ts",
+    "playwright.config.ts"]
+}

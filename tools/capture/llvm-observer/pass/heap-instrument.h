@@ -56,6 +56,8 @@ HeapModuleState prepareHeapModuleState(Module &module, const ObserverConfig &con
       !state.qualifiedCreates.empty()) {
     state.threadTransfers = heapThreadTransfers(module, state.qualifiedCreates, state.transfers, sourceMatches,
       StringRef(threadProfile) == "single" && !std::getenv("WL_OBSERVER_PEER_IR") && !std::getenv("WL_OBSERVER_RUNTIME_IR"));
+    addThreadTransferReceivers(module, state.transferPeer.get(), state.transferRuntime.get(),
+      sourceMatches, state.threadTransfers, state.transfers);
   }
   if (config.isRust && state.transferRuntime && heapTransferModuleSafe(module) && (!peerPath ||
       (state.transferPeer && heapTransferModuleSafe(*state.transferPeer) && llvm::none_of(state.transferPeer->global_values(),
@@ -67,7 +69,7 @@ HeapModuleState prepareHeapModuleState(Module &module, const ObserverConfig &con
       state.heapScope = mixedScope(state.transferPeer ? *state.transferPeer : module, module, *state.transferRuntime, runtimeSource);
   }
   // Check the authored modules before creating internal aliases for borrowed pointers
-  makeHeapBorrowEntries(module, state.transfers);
+  makeHeapBorrowEntries(module, state.transfers, &state.threadTransfers);
   declareObserverTransferHooks(module, hooks);
 
   // Only checked local core bodies may carry an allocation through a wrapper
@@ -222,8 +224,11 @@ bool instrumentHeapInstruction(Module &module, Function &function, Instruction *
   Value *heapLanguage = ConstantInt::get(u32, config.isRust);
   auto *direct = dyn_cast<CallInst>(instruction);
   if (direct && state.threadTransfers.creates.contains(direct)) {
-    if (Instruction *source = heap.origins.lookup(instruction)) {
-      Value *token = allocationTokens.lookup(source);
+    Instruction *source = heap.origins.lookup(instruction);
+    const bool borrowedCreate = borrowedUses.contains(instruction) && function.arg_size() >= 2;
+    if (source || borrowedCreate) {
+      Value *token = source ? allocationTokens.lookup(source)
+                            : function.getArg(static_cast<unsigned>(function.arg_size() - 2));
       if (!token) token = ConstantInt::get(u64, 0);
       IRBuilder<> before(direct);
       SmallVector<Value *, 6> args(direct->args());
@@ -243,11 +248,15 @@ bool instrumentHeapInstruction(Module &module, Function &function, Instruction *
   if (call && state.transfers.calls.contains(instruction)) {
     const HeapTransferCall callInfo = state.transfers.calls.lookup(instruction);
     Instruction *source = heap.origins.lookup(instruction);
-    if (source || threadUses.contains(instruction)) {
+    const bool borrowedForward = borrowedUses.contains(instruction) && function.arg_size() >= 2;
+    if (source || threadUses.contains(instruction) || borrowedForward) {
       IRBuilder<> before(call);
       Value *token = source ? allocationTokens.lookup(source) : nullptr;
       Value *originThread = ConstantInt::get(u64, 0);
-      if (!source) {
+      if (borrowedForward && !source) {
+        token = function.getArg(static_cast<unsigned>(function.arg_size() - 2));
+        originThread = function.getArg(static_cast<unsigned>(function.arg_size() - 1));
+      } else if (!source) {
         IRBuilder<> entry(&*function.getEntryBlock().getFirstInsertionPt());
         Value *slot = entry.CreateAlloca(u64, nullptr, "heap.origin.thread");
         token = before.CreateCall(hooks.heapThreadBorrowOrigin, {slot});

@@ -1,3 +1,12 @@
+// On Linux x86-64 GNU, LLVM's CallingConv::C and CallingConv::X86_64_SysV lower to the same SysV AMD64 ABI
+bool isLinuxSysVCallConv(CallingConv::ID cc) {
+  return cc == CallingConv::C || cc == CallingConv::X86_64_SysV;
+}
+
+bool sameLinuxCallConv(CallingConv::ID left, CallingConv::ID right) {
+  return left == right || (isLinuxSysVCallConv(left) && isLinuxSysVCallConv(right));
+}
+
 struct RustAllocatorGraph {
   DenseSet<const Function *> reachable;
   DenseSet<const Function *> reachableAlloc;

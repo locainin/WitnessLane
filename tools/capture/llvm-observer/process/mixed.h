@@ -99,7 +99,7 @@ StringRef mixedProcessFunctionIssue(const Function &function) {
 bool mixedProcessCallABI(const CallBase &call, const Function &target) {
   const auto *direct = dyn_cast<CallInst>(&call);
   if (!direct || direct->isMustTailCall() || call.hasOperandBundles() ||
-      call.getCallingConv() != target.getCallingConv() || call.getFunctionType() != target.getFunctionType() ||
+      !sameLinuxCallConv(call.getCallingConv(), target.getCallingConv()) || call.getFunctionType() != target.getFunctionType() ||
       target.isVarArg()) return false;
   for (Attribute::AttrKind attribute : {Attribute::SExt, Attribute::ZExt, Attribute::NoExt, Attribute::InReg})
     if (call.hasRetAttr(attribute) || target.hasRetAttribute(attribute)) return false;
@@ -117,7 +117,7 @@ bool mixedProcessPeerSignature(const Function &function) {
     return (result && type->isVoidTy()) || type->isIntegerTy(32) || type->isIntegerTy(64) ||
       (type->isPointerTy() && type->getPointerAddressSpace() == 0);
   };
-  if (function.getCallingConv() != CallingConv::C || function.isVarArg() ||
+  if (!isLinuxSysVCallConv(function.getCallingConv()) || function.isVarArg() ||
       !role(function.getReturnType(), true)) return false;
   return std::all_of(function.arg_begin(), function.arg_end(),
                      [&](const Argument &argument) { return role(argument.getType(), false); });
@@ -190,7 +190,7 @@ class MixedProcessGraph {
     }
     if (!target->hasExternalLinkage() || !issue(*target).empty() || !mixedProcessPeerSignature(function) ||
         !mixedProcessPeerSignature(*target) || function.getFunctionType() != target->getFunctionType() ||
-        function.getCallingConv() != target->getCallingConv()) {
+        !sameLinuxCallConv(function.getCallingConv(), target->getCallingConv())) {
       failClosure(Twine("mixed process peer ABI or type is unresolved: ") + function.getName());
       return nullptr;
     }

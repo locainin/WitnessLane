@@ -8,7 +8,8 @@ HeapOrigin joinHeapOrigin(HeapOrigin first, HeapOrigin second) {
 
 // Every branch must lead back to the same allocation or a null pointer
 HeapOrigin heapOrigin(Value *value, Instruction *allocation, DominatorTree &dominators,
-                      DenseMap<Value *, HeapOrigin> &seen, unsigned depth = 0) {
+                      DenseMap<Value *, HeapOrigin> &seen, Module *runtime, Module *peer,
+                      const MixedScope *scope, unsigned depth = 0) {
   if (value == allocation) return HeapOrigin::Allocation;
   if (isa<ConstantPointerNull>(value)) return HeapOrigin::Nullable;
   if (depth >= 128) return HeapOrigin::Unknown;
@@ -22,25 +23,26 @@ HeapOrigin heapOrigin(Value *value, Instruction *allocation, DominatorTree &domi
   seen[value] = HeapOrigin::Visiting;
   HeapOrigin origin = HeapOrigin::Unknown;
   if (auto *cast = dyn_cast<BitCastInst>(value)) {
-    origin = heapOrigin(cast->getOperand(0), allocation, dominators, seen, depth + 1);
+    origin = heapOrigin(cast->getOperand(0), allocation, dominators, seen, runtime, peer, scope, depth + 1);
   } else if (auto *call = dyn_cast<CallBase>(value); call && !call->arg_empty() &&
-             pureIdentityReturn(call, call->getArgOperand(0))) {
-    origin = heapOrigin(call->getArgOperand(0), allocation, dominators, seen, depth + 1);
+             (pureIdentityReturn(call, call->getArgOperand(0)) ||
+              instrumentedRustIdentityReturn(call, call->getArgOperand(0), runtime, peer, scope))) {
+    origin = heapOrigin(call->getArgOperand(0), allocation, dominators, seen, runtime, peer, scope, depth + 1);
   } else if (auto *gep = dyn_cast<GetElementPtrInst>(value)) {
     // A nonzero offset from null can look like a live allocation address
-    const HeapOrigin baseOrigin = heapOrigin(gep->getPointerOperand(), allocation, dominators, seen, depth + 1);
+    const HeapOrigin baseOrigin = heapOrigin(gep->getPointerOperand(), allocation, dominators, seen, runtime, peer, scope, depth + 1);
     if (baseOrigin == HeapOrigin::Allocation) {
       origin = HeapOrigin::Allocation;
     } else if (baseOrigin == HeapOrigin::Nullable && gep->hasAllZeroIndices()) {
       origin = HeapOrigin::Nullable;
     }
   } else if (auto *select = dyn_cast<SelectInst>(value)) {
-    origin = joinHeapOrigin(heapOrigin(select->getTrueValue(), allocation, dominators, seen, depth + 1),
-                            heapOrigin(select->getFalseValue(), allocation, dominators, seen, depth + 1));
+    origin = joinHeapOrigin(heapOrigin(select->getTrueValue(), allocation, dominators, seen, runtime, peer, scope, depth + 1),
+                            heapOrigin(select->getFalseValue(), allocation, dominators, seen, runtime, peer, scope, depth + 1));
   } else if (auto *phi = dyn_cast<PHINode>(value); phi && phi->getNumIncomingValues()) {
     origin = HeapOrigin::Allocation;
     for (Value *incoming : phi->incoming_values()) {
-      origin = joinHeapOrigin(origin, heapOrigin(incoming, allocation, dominators, seen, depth + 1));
+      origin = joinHeapOrigin(origin, heapOrigin(incoming, allocation, dominators, seen, runtime, peer, scope, depth + 1));
       if (origin == HeapOrigin::Unknown) break;
     }
   }
@@ -106,10 +108,10 @@ HeapPlan heapPlan(Function &function, const HeapTransfers &transfers, const Heap
           if (uncertain.contains(value)) uncertain.insert(cast);
           pending.push_back(cast);
         } else if (auto *gep = dyn_cast<GetElementPtrInst>(use); gep && gep->getPointerOperand() == value) {
-          if (heapOrigin(gep, allocation, dominators, origins) == HeapOrigin::Unknown) uncertain.insert(gep);
+          if (heapOrigin(gep, allocation, dominators, origins, runtime, peer, scope) == HeapOrigin::Unknown) uncertain.insert(gep);
           pending.push_back(gep);
         } else if ((isa<SelectInst>(use) || isa<PHINode>(use)) && use->getType()->isPointerTy()) {
-          if (heapOrigin(use, allocation, dominators, origins) == HeapOrigin::Unknown) uncertain.insert(use);
+          if (heapOrigin(use, allocation, dominators, origins, runtime, peer, scope) == HeapOrigin::Unknown) uncertain.insert(use);
           pending.push_back(use);
         } else if (auto *load = dyn_cast<LoadInst>(use); load && load->getPointerOperand() == value) {
           (uncertain.contains(value) ? unqualifiedUses : uses).push_back(load);
@@ -122,7 +124,7 @@ HeapPlan heapPlan(Function &function, const HeapTransfers &transfers, const Heap
           const auto publication = threads.publications.find(originalStore);
           auto mapped = publication == threads.publications.end() ? mapping.end() : mapping.find(publication->second);
           auto *create = mapped == mapping.end() ? nullptr : dyn_cast_or_null<Instruction>(mapped->second);
-          if (!create || !sameHeapBase(value, allocation) || !dominators.dominates(allocation, publishedStore) ||
+          if (!create || !sameAlignedHeapBaseInScope(value, allocation, 0, function.getParent()->getDataLayout(), runtime, peer, scope) || !dominators.dominates(allocation, publishedStore) ||
               !dominators.dominates(publishedStore, create)) escapes.push_back(use);
           else { published = true; uses.push_back(create); }
         } else if (auto *rmw = dyn_cast<AtomicRMWInst>(use); rmw && rmw->getPointerOperand() == value) {
@@ -139,7 +141,7 @@ HeapPlan heapPlan(Function &function, const HeapTransfers &transfers, const Heap
         } else if (auto *wrapperCall = dyn_cast<CallBase>(use); wrapperCall && !wrapperCall->arg_empty() && wrapperCall->getArgOperand(0) == value &&
                    llvm::count(wrapperCall->args(), value) == 1 && wrappers.contains(original.lookup(wrapperCall))) {
           const uint64_t wrapperMask = wrappers.lookup(original.lookup(wrapperCall)).width - 1;
-          if (wrapperMask && !sameAlignedHeapBase(value, allocation, wrapperMask, function.getParent()->getDataLayout())) {
+          if (wrapperMask && !sameAlignedHeapBaseInScope(value, allocation, wrapperMask, function.getParent()->getDataLayout(), runtime, peer, scope)) {
             escapes.push_back(use);
             continue;
           }
@@ -152,7 +154,7 @@ HeapPlan heapPlan(Function &function, const HeapTransfers &transfers, const Heap
             continue;
           }
           uint64_t mask = callInfo.alignmentMask;
-          if (uncertain.contains(value) || (mask && !sameAlignedHeapBase(value, allocation, mask, function.getParent()->getDataLayout()))) {
+          if (uncertain.contains(value) || (mask && !sameAlignedHeapBaseInScope(value, allocation, mask, function.getParent()->getDataLayout(), runtime, peer, scope))) {
             escapes.push_back(use);
             continue;
           }
@@ -163,19 +165,21 @@ HeapPlan heapPlan(Function &function, const HeapTransfers &transfers, const Heap
                    createCall->getArgOperand(1) != value && createCall->getArgOperand(2) != value &&
                    createCall->getArgOperand(4) != value && threads.creates.contains(original.lookup(createCall))) {
           uint64_t mask = threads.creates.lookup(original.lookup(createCall));
-          if (uncertain.contains(value) || (mask && !sameAlignedHeapBase(value, allocation, mask, function.getParent()->getDataLayout()))) {
+          if (uncertain.contains(value) || (mask && !sameAlignedHeapBaseInScope(value, allocation, mask, function.getParent()->getDataLayout(), runtime, peer, scope))) {
             escapes.push_back(use);
             continue;
           }
           alignmentMask |= mask;
           uses.push_back(createCall);
-        } else if (auto *identityCall = dyn_cast<CallBase>(use); pureIdentityReturn(identityCall, value)) {
-          if (heapOrigin(identityCall, allocation, dominators, origins) == HeapOrigin::Unknown) uncertain.insert(identityCall);
+        } else if (auto *identityCall = dyn_cast<CallBase>(use); pureIdentityReturn(identityCall, value) ||
+                   instrumentedRustIdentityReturn(identityCall, value, runtime, peer, scope)) {
+          if (heapOrigin(identityCall, allocation, dominators, origins, runtime, peer, scope) == HeapOrigin::Unknown)
+            uncertain.insert(identityCall);
           pending.push_back(identityCall);
         } else if (auto *address = dyn_cast<PtrToIntInst>(use)) {
           if (nullAddressOnly(*address)) continue;
           auto mask = guardedAlignmentMask(*address);
-          if (!mask || !sameAlignedHeapBase(value, allocation, *mask, function.getParent()->getDataLayout())) { escapes.push_back(use); continue; }
+          if (!mask || !sameAlignedHeapBaseInScope(value, allocation, *mask, function.getParent()->getDataLayout(), runtime, peer, scope)) { escapes.push_back(use); continue; }
           alignmentMask |= *mask;
         } else if (auto *observerCall = dyn_cast<CallBase>(use); observerCall && runtime && scope &&
                    heapObserverPointer(*observerCall, value, runtime, peer ? *peer : *function.getParent())) {

@@ -40,7 +40,8 @@ bool processBoundaryCall(const CallBase &call) {
 // A shared-address-space child must never resume in instrumented caller code
 bool unsafeCloneFlags(const Value *value) {
   const auto *constant = dyn_cast<ConstantInt>(value);
-  return !constant || (constant->getValue().getLimitedValue() & (CLONE_VM | CLONE_VFORK));
+  const uint64_t unsafeMask = static_cast<uint64_t>(CLONE_VM) | static_cast<uint64_t>(CLONE_VFORK);
+  return !constant || (constant->getValue().getLimitedValue() & unsafeMask) != 0;
 }
 
 bool sharedProcessSymbol(StringRef name) {

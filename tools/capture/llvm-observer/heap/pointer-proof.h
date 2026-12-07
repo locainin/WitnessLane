@@ -192,8 +192,9 @@ bool isDeadStackSpill(const StoreInst &store) {
   return true;
 }
 
-// An unchanged pointer returned by a local helper retains its allocation origin
-bool pureIdentityReturn(CallBase *call, const Value *pointer) {
+// An unchanged pointer returned by a local helper (or bounded chain of identity helpers) retains its allocation origin
+bool pureIdentityReturn(CallBase *call, const Value *pointer, unsigned depth = 0) {
+  if (depth >= 4) return false;
   Function *target = call ? call->getCalledFunction() : nullptr;
   const bool trustedLinkage = target && (target->hasLocalLinkage() ||
     (target->isDefinitionExact() && !target->hasComdat() && target->getName().starts_with("_R")));
@@ -204,10 +205,16 @@ bool pureIdentityReturn(CallBase *call, const Value *pointer) {
       target->getInstructionCount() > 64) return false;
   Function *copy = promotedHelper(*target);
   bool valid = true;
+  const Value *carried = copy->getArg(0);
   for (Instruction &instruction : copy->getEntryBlock()) {
     if (scopeScaffolding(instruction)) continue;
     if (auto *store = dyn_cast<StoreInst>(&instruction); store && isDeadStackSpill(*store)) continue;
-    if (auto *ret = dyn_cast<ReturnInst>(&instruction); ret && ret->getReturnValue() == copy->getArg(0)) continue;
+    if (auto *nested = dyn_cast<CallBase>(&instruction); nested && carried == copy->getArg(0) &&
+        nested->getCalledFunction() != target && pureIdentityReturn(nested, carried, depth + 1)) {
+      carried = nested;
+      continue;
+    }
+    if (auto *ret = dyn_cast<ReturnInst>(&instruction); ret && ret->getReturnValue() == carried) continue;
     valid = false;
   }
   copy->eraseFromParent();
@@ -227,7 +234,7 @@ bool sameHeapBase(Value *value, const Value *base) {
 
 // A GEP whose byte delta is a multiple of (mask + 1) preserves the base allocation's alignment modulo (mask + 1)
 bool sameAlignedHeapBase(Value *value, const Value *base, uint64_t mask, const DataLayout &layout) {
-  if (!mask) return true;
+  if (!mask) return sameHeapBase(value, base);
   for (unsigned depth = 0; depth < 16 && value; ++depth) {
     value = value->stripPointerCasts();
     if (value == base) return true;
@@ -543,9 +550,7 @@ bool wrapperAddressTest(PtrToIntInst &address) {
 bool rustWrapperEffects(Function &target, const RustHeapWrapper &access, SmallPtrSetImpl<Function *> &active,
                         DenseSet<Function *> &checked, unsigned &work) {
   if (checked.contains(&target)) return true;
-  const bool trustedLinkage = target.hasLocalLinkage() ||
-    (target.isDefinitionExact() && !target.hasComdat() && target.getName().starts_with("_R"));
-  if (!active.insert(&target).second || !trustedLinkage || target.isDeclaration() || target.isVarArg() ||
+  if (!active.insert(&target).second || !target.hasLocalLinkage() || target.isDeclaration() || target.isVarArg() ||
       target.arg_empty() || !target.getArg(0)->getType()->isPointerTy() || target.hasFnAttribute(Attribute::ReturnsTwice) ||
       target.size() > 32 || target.getInstructionCount() > 512) return false;
   Function *copy = promotedHelper(target);
@@ -688,9 +693,7 @@ bool rustWrapperLowering(CallBase &call, const RustHeapWrapper &access, unsigned
 
 std::optional<RustHeapWrapper> rustHeapWrapper(CallBase &call, RustHeapWrapperCache &cache) {
   Function *target = call.getCalledFunction();
-  const bool trustedLinkage = target && (target->hasLocalLinkage() ||
-    (target->isDefinitionExact() && !target->hasComdat() && target->getName().starts_with("_R")));
-  if (!target || target->isDeclaration() || !trustedLinkage || target->isVarArg() || call.hasOperandBundles() ||
+  if (!target || target->isDeclaration() || !target->hasLocalLinkage() || target->isVarArg() || call.hasOperandBundles() ||
       call.getFunctionType() != target->getFunctionType() || call.getCallingConv() != target->getCallingConv() ||
       call.hasFnAttr(Attribute::ReturnsTwice) || (isa<CallInst>(call) && cast<CallInst>(call).isMustTailCall())) return std::nullopt;
   Value *address = nullptr, *value = nullptr;

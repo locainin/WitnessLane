@@ -239,24 +239,35 @@ std::optional<bool> mixedKnownBool(const Value *value, const Function &function,
 }
 
 bool mixedDeadBlock(const BasicBlock &block, DominatorTree &dominators, ArrayRef<const InvokeInst *> scopes, unsigned &work) {
-  for (const InvokeInst *scope : scopes) {
-    if (!work) return false;
-    --work;
-    BasicBlockEdge unwind(scope->getParent(), scope->getUnwindDest());
-    if (dominators.dominates(unwind, &block)) return true;
-  }
+  (void)dominators;
   const Function &function = *block.getParent();
-  for (const BasicBlock &candidate : function) {
+  if (function.empty()) return false;
+  const BasicBlock *entry = &function.getEntryBlock();
+  SmallPtrSet<const BasicBlock *, 16> reachable{entry};
+  SmallVector<const BasicBlock *, 16> pending{entry};
+  for (size_t index = 0; index < pending.size(); ++index) {
     if (!work) return false;
     --work;
-    const auto *branch = dyn_cast<CondBrInst>(candidate.getTerminator());
-    if (!branch || branch->getSuccessor(0) == branch->getSuccessor(1)) continue;
-    auto condition = mixedKnownBool(branch->getCondition(), function);
-    if (!condition) continue;
-    BasicBlockEdge dead(&candidate, branch->getSuccessor(*condition ? 1 : 0));
-    if (dominators.dominates(dead, &block)) return true;
+    const BasicBlock *current = pending[index];
+    const Instruction *terminator = current->getTerminator();
+    if (!terminator) continue;
+    if (const auto *invoke = dyn_cast<InvokeInst>(terminator); invoke && llvm::is_contained(scopes, invoke)) {
+      const BasicBlock *normal = invoke->getNormalDest();
+      if (reachable.insert(normal).second) pending.push_back(normal);
+      continue;
+    }
+    if (const auto *branch = dyn_cast<CondBrInst>(terminator); branch && branch->getSuccessor(0) != branch->getSuccessor(1)) {
+      if (auto condition = mixedKnownBool(branch->getCondition(), function)) {
+        const BasicBlock *live = branch->getSuccessor(*condition ? 0 : 1);
+        if (reachable.insert(live).second) pending.push_back(live);
+        continue;
+      }
+    }
+    for (const BasicBlock *successor : successors(current)) {
+      if (reachable.insert(successor).second) pending.push_back(successor);
+    }
   }
-  return false;
+  return !reachable.contains(&block);
 }
 
 // Direct calls must have the exact declared C ABI
@@ -330,7 +341,7 @@ bool mixedMutexLifecycles(Module &module, Function &main, DenseSet<const CallBas
     if (!target || target->getName() != "witness_mutex_init") continue;
     if (!work || initialization->getFunction() != &main || cycles.contains(&block) ||
         !mixedSyncAbi(*initialization, 3) || !mixedSyncObject(initialization->getArgOperand(0), layout, 40) ||
-        closedMutexOperation(*initialization, custody, work).empty()) return false;
+        !closedMutexCallDecision(*initialization, custody, work, nullptr).has_value()) return false;
     --work;
     auto *attributes = dyn_cast<AllocaInst>(initialization->getArgOperand(1));
     if (!attributes || attributes->getFunction() != &main || !attributes->isStaticAlloca() ||
@@ -377,7 +388,7 @@ bool mixedMutexLifecycles(Module &module, Function &main, DenseSet<const CallBas
       auto *operation = dyn_cast<CallInst>(user);
       if (!operation || operation->getFunction() != &main || cycles.contains(operation->getParent()) ||
           !mixedSyncAbi(*operation, operation == initialization ? 3 : 2) ||
-          closedMutexOperation(*operation, custody, work).empty()) return false;
+          !closedMutexCallDecision(*operation, custody, work, nullptr).has_value()) return false;
       if (operation != initialization && !checkedZeroBefore(*end, *operation, dominators, work)) return false;
       if (llvm::any_of(operation->args(), [](const Value *argument) {
             return !argument->getType()->isPointerTy() || argument->getType()->getPointerAddressSpace() != 0;
@@ -392,7 +403,8 @@ bool mixedMutexLifecycles(Module &module, Function &main, DenseSet<const CallBas
 }
 
 // Every handle stays in one main-stack slot and is used only by its create and join
-bool mixedHandlesInner(Function &main, ArrayRef<CThreadHandoff> handoffs, bool allowNonNullArg) {
+bool mixedHandlesInner(Function &main, ArrayRef<CThreadHandoff> handoffs, bool allowNonNullArg,
+                       bool allowUncheckedCreate) {
   DenseMap<const AllocaInst *, const CallInst *> creates;
   DenseMap<const AllocaInst *, const CallInst *> joins;
   DenseSet<const Instruction *> operations;
@@ -432,8 +444,9 @@ bool mixedHandlesInner(Function &main, ArrayRef<CThreadHandoff> handoffs, bool a
         !slot || !creates.contains(slot) || !isa<ConstantPointerNull>(call.getArgOperand(1)) ||
         !joins.try_emplace(slot, &call).second) return false;
     const CallInst *create = creates.lookup(slot);
-    bool successful = false;
+    bool successful = allowUncheckedCreate && dominators.dominates(create, loaded);
     for (const User *user : create->users()) {
+      if (successful) break;
       const auto *comparison = dyn_cast<ICmpInst>(user);
       if (!comparison || (comparison->getPredicate() != ICmpInst::ICMP_EQ && comparison->getPredicate() != ICmpInst::ICMP_NE)) continue;
       const Value *other = comparison->getOperand(0) == create ? comparison->getOperand(1) :
@@ -461,14 +474,12 @@ bool mixedHandlesInner(Function &main, ArrayRef<CThreadHandoff> handoffs, bool a
 }
 
 bool mixedHandles(Function &main, ArrayRef<CThreadHandoff> handoffs) {
-  return mixedHandlesInner(main, handoffs, false);
+  return mixedHandlesInner(main, handoffs, false, false);
 }
 
-// Private non-escaping pthread_t handles in main with no detach/indirect thread calls
+// Private non-escaping pthread_t handles per function with no detach/indirect thread calls
 bool cPrivateJoinHandles(Module &module, ArrayRef<CThreadHandoff> handoffs) {
-  Function *main = module.getFunction("main");
-  if (!main || main->isDeclaration() || !main->hasExternalLinkage() || !main->use_empty() ||
-      handoffs.empty() || !threadProviderModuleSafe(module) || containsInlineAssembly(module)) return false;
+  if (handoffs.empty() || !threadProviderModuleSafe(module) || containsInlineAssembly(module)) return false;
   if (module.getNamedValue("pthread_detach")) return false;
   for (const Function &function : module) for (const BasicBlock &block : function) for (const Instruction &instruction : block) {
     const auto *call = dyn_cast<CallBase>(&instruction);
@@ -478,7 +489,18 @@ bool cPrivateJoinHandles(Module &module, ArrayRef<CThreadHandoff> handoffs) {
     if (callee->getName() == "pthread_create" || callee->getName() == "pthread_join" ||
         callee->getName() == "pthread_detach") return false;
   }
-  return mixedHandlesInner(*main, handoffs, true);
+  SmallVector<Function *, 4> owners;
+  DenseMap<Function *, SmallVector<CThreadHandoff, 8>> byFunction;
+  for (const CThreadHandoff &handoff : handoffs) {
+    Function *owner = handoff.call ? handoff.call->getFunction() : nullptr;
+    if (!owner || owner->isDeclaration()) return false;
+    if (!byFunction.contains(owner)) owners.push_back(owner);
+    byFunction[owner].push_back(handoff);
+  }
+  for (Function *owner : owners) {
+    if (!mixedHandlesInner(*owner, byFunction[owner], true, true)) return false;
+  }
+  return true;
 }
 
 // The generated guard contains exactly the site returned by its scope entry

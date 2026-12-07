@@ -4,7 +4,7 @@
 bool instrumentCallControlAndSync(Module &module, Function &function, CallBase *call, const DILocation *location,
                                   const ObserverConfig &config, const ObserverHooks &hooks,
                                   const DenseMap<const CallBase *, unsigned> &rustCustody,
-                                  bool closedMutexEligible, DenseMap<const Value *, bool> &mutexCustody,
+                                  const DenseMap<const CallBase *, ClosedMutexDecision> &closedDecisions,
                                   std::unique_ptr<DominatorTree> &pthreadDominators, unsigned &pthreadWork,
                                   ObserverEmitter &emitter) {
   if (!call) return false;
@@ -46,17 +46,19 @@ bool instrumentCallControlAndSync(Module &module, Function &function, CallBase *
       }
     }
   }
-  bool closedDynamic = false;
-  const StringRef closedSite = closedMutexEligible ? closedMutexOperation(*call, mutexCustody, pthreadWork, &closedDynamic) : "";
-  if (!closedSite.empty()) {
-    const StringRef target = call->getCalledFunction()->getName();
-    const StringRef operation = target == "witness_mutex_init" ? "pthread_mutex_init" :
-      (target == "witness_mutex_lock_default" || target == "witness_mutex_lock") ? "pthread_mutex_lock" :
-      (target == "witness_mutex_trylock_default" || target == "witness_mutex_trylock") ? "pthread_mutex_trylock" :
-      target == "witness_mutex_destroy" ? "pthread_mutex_destroy" : "pthread_mutex_unlock";
-    unsigned id = emitter.site("pthread", function, location->getLine(), location->getColumn(), -1,
-      false, false, 0, "", "", operation, false, "", "", 0, nullptr, closedSite);
-    observePthreadCall(*call, module, operation, "g-c-pthread-" + std::to_string(id), true, false, closedDynamic);
+  if (auto found = closedDecisions.find(call); found != closedDecisions.end()) {
+    const ClosedMutexDecision &decision = found->second;
+    if (decision.peerClosed) {
+      unsigned id = emitter.site("pthread", function, location->getLine(), location->getColumn(), -1,
+        false, false, 0, "", "", decision.operation, false, "", "", 0, nullptr, "", 0, "c-malloc", "", true);
+      observePthreadCall(*call, module, decision.operation, "g-r-pthread-" + std::to_string(id),
+        true, false, false, false);
+    } else {
+      unsigned id = emitter.site("pthread", function, location->getLine(), location->getColumn(), -1,
+        false, false, 0, "", "", decision.operation, false, "", "", 0, nullptr, decision.closedSite);
+      observePthreadCall(*call, module, decision.operation, "g-c-pthread-" + std::to_string(id),
+        true, false, decision.closedDynamic, true);
+    }
     return true;
   }
   PthreadTarget target = pthreadTarget(*call, pthreadDominators, pthreadWork);

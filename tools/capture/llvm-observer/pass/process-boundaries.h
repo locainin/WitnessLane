@@ -41,7 +41,7 @@ ProcessBoundaryState analyzeProcessBoundaries(Module &module, const ObserverConf
 void emitProcessProviderObligations(const ProcessBoundaryState &state, const ObserverConfig &config) {
   raw_ostream &inventory = config.inventory();
   if (config.mixedProcess) {
-    if (state.mixedAnalysis->closed) {
+    if (state.mixedAnalysis && state.mixedAnalysis->closed) {
       inventory << (config.isC ? state.mixedCRows : state.mixedRustRows);
       inventory << (config.isC ? state.mixedCPeerRows : state.mixedRustPeerRows);
     }
@@ -197,7 +197,7 @@ void markProcessBoundaries(Module &module, const ObserverConfig &config,
 // A final receipt makes a truncated inventory fail the builder's check
 void emitProcessProviderSummary(const ProcessBoundaryState &state, const ObserverConfig &config) {
   raw_ostream &inventory = config.inventory();
-  if (config.mixedProcess) {
+  if (config.mixedProcess && state.mixedAnalysis) {
     if (state.mixedAnalysis->closed) {
       inventory << "WL_PROCESS_PROVIDER_SUMMARY {\"version\":2,\"summarySha256\":\"" << state.summaries.digest
         << "\",\"obligations\":" << state.obligations.size()

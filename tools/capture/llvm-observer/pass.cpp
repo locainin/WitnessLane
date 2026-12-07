@@ -118,9 +118,9 @@ void collectFunctionInstructions(Function &function, std::vector<Instruction *> 
 
 void instrumentAuthoredFunction(Module &module, Function &function, const DISubprogram *subprogram,
                                 ObserverConfig &config, const ObserverHooks &hooks,
-                                HeapModuleState &heapState, bool closedMutexEligible,
-                                DenseMap<const Value *, bool> &mutexCustody, unsigned &pthreadWork,
-                                ObserverEmitter &emitter) {
+                                HeapModuleState &heapState,
+                                const DenseMap<const CallBase *, ClosedMutexDecision> &closedDecisions,
+                                unsigned &pthreadWork, ObserverEmitter &emitter) {
   if (!heapState.rustAllocator.complete)
     emitter.skip(function, subprogram->getLine(), 0, "rust-global-allocator", "analysis-limit");
 
@@ -184,7 +184,7 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
     }
     if (!location || !config.sourceMatches(location->getFile())) continue;
     if (instrumentCallControlAndSync(module, function, call, location, config, hooks, heapState.rustCustody,
-          closedMutexEligible, mutexCustody, pthreadDominators, pthreadWork, emitter))
+          closedDecisions, pthreadDominators, pthreadWork, emitter))
       continue;
     if (instrumentHeapInstruction(module, function, instruction, call, location, config, hooks, heapState, heap,
           borrowedUses, threadUses, neededAllocations, neededFrees, allocationTokens, emitter))
@@ -230,15 +230,20 @@ struct ObserverPass : PassInfoMixin<ObserverPass> {
     markProcessBoundaries(module, config, processState, emitter);
 
     const bool closedMutexEligible = config.isC && !containsInlineAssembly(module);
-    DenseMap<const Value *, bool> mutexCustody;
+    const bool rustPeerClosedEligible = config.isRust && heapState.transferPeer &&
+      !containsInlineAssembly(module) && !containsInlineAssembly(*heapState.transferPeer);
     unsigned pthreadWork = siteLimit * 16;
+    auto sourceMatches = [&](const DIFile *file) { return config.sourceMatches(file); };
+    const DenseMap<const CallBase *, ClosedMutexDecision> closedDecisions = computeClosedMutexDecisions(
+      module, config.isC, config.isRust, closedMutexEligible, rustPeerClosedEligible,
+      heapState.transferPeer.get(), sourceMatches, pthreadWork);
     for (Function &function : module) {
       // Generated check forwarding code does not describe authored memory accesses
       if (function.isDeclaration() || function.getName().starts_with("__witnesslane_check_eq_")) continue;
       const auto *subprogram = function.getSubprogram();
       if (!subprogram || !config.sourceMatches(subprogram->getFile())) continue;
       instrumentAuthoredFunction(module, function, subprogram, config, hooks, heapState,
-        closedMutexEligible, mutexCustody, pthreadWork, emitter);
+        closedDecisions, pthreadWork, emitter);
     }
     instrumentRustGlobalAllocatorCalls(module, config, hooks, heapState.rustAllocator);
     lowerBoundedCInlineMemory(module, config);

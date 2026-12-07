@@ -162,7 +162,7 @@ void lowerBoundedMemory(MemIntrinsic &memory, AllocaInst *scratch) {
       copy->getSourceAlign(), copy->getLength());
   } else if (auto *move = dyn_cast<MemMoveInst>(&memory)) {
     // Each activation owns one scratch buffer, reused after each completed move
-    assert(scratch && "bounded memmove requires scratch storage");
+    if (!scratch) report_fatal_error("bounded memmove requires scratch storage");
     builder.CreateMemCpyInline(scratch, Align(1), move->getRawSource(), move->getSourceAlign(), move->getLength());
     builder.CreateMemCpyInline(move->getRawDest(), move->getDestAlign(), scratch, Align(1), move->getLength());
   }

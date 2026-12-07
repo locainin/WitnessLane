@@ -19,6 +19,7 @@ struct ObserverConfig {
   std::set<unsigned> lines;
   std::vector<AssertionSite> assertions;
   std::unique_ptr<raw_fd_ostream> inventoryFile;
+  mutable DenseMap<const DIFile *, bool> sourceMatchCache;
 
   raw_ostream &inventory() const {
     return inventoryFile ? static_cast<raw_ostream &>(*inventoryFile) : errs();
@@ -26,9 +27,12 @@ struct ObserverConfig {
 
   bool sourceMatches(const DIFile *file) const {
     if (!file) return false;
+    if (auto found = sourceMatchCache.find(file); found != sourceMatchCache.end()) return found->second;
     std::string name = file->getFilename().str();
     if (!name.empty() && name.front() != '/') name = (file->getDirectory() + "/" + name).str();
-    return name == (debugSource && *debugSource ? debugSource : sourceFile);
+    const bool matched = name == (debugSource && *debugSource ? debugSource : sourceFile);
+    sourceMatchCache[file] = matched;
+    return matched;
   }
 };
 
@@ -198,7 +202,7 @@ struct ObserverEmitter {
                 StringRef ordering = "", StringRef failureOrdering = "", StringRef operation = "", bool weak = false,
                 StringRef predicate = "", StringRef callee = "", unsigned calleeLine = 0,
                 const Value *storageAddress = nullptr, StringRef closedSite = "", unsigned rustCustody = 0,
-                StringRef allocator = "c-malloc", StringRef provenance = "") {
+                StringRef allocator = "c-malloc", StringRef provenance = "", bool peerClosed = false) {
     if (count++ >= siteLimit) report_fatal_error("observer site limit exceeded");
     unsigned id = ++nextSite;
     json::Object metadata{{"id", id}, {"kind", kind.str()}, {"language", language},
@@ -212,6 +216,7 @@ struct ObserverEmitter {
     if (!closedSite.empty()) metadata[operation == "pthread_mutex_init" ? "closedInitSite" :
       operation == "pthread_mutex_unlock" ? "closedUnlockSite" :
       operation == "pthread_mutex_destroy" ? "closedDestroySite" : "closedLockSite"] = closedSite.str();
+    if (peerClosed) metadata["peerClosedSite"] = true;
     if (rustCustody) metadata["rustPthreadCustody"] = rustCustody;
     if (kind == "heapallocate" || kind == "heapfree") metadata["allocator"] = allocator.str();
     if (kind == "heapfree" && !provenance.empty()) metadata["provenance"] = provenance.str();

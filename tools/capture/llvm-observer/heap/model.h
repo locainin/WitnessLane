@@ -35,7 +35,7 @@ RustAllocatorOp rustAllocatorOp(const Function &function) {
 }
 
 // Follow real lowered calls to the Rust allocator family and separate custom global allocators
-RustAllocatorGraph rustAllocatorGraph(Module &module) {
+RustAllocatorGraph rustAllocatorGraph(const Module &module) {
   DenseMap<const Function *, SmallVector<const Function *, 4>> callers;
   DenseSet<const Function *> reachable;
   DenseSet<const Function *> reachableAlloc;

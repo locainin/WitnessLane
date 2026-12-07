@@ -1,5 +1,5 @@
 bool nonCapturingScope(CallBase &call);
-bool mixedTrustedHeader(Module &module, StringRef source);
+bool mixedTrustedHeader(const Module &module, StringRef source);
 bool processRecorderHelper(CallBase &call);
 
 // Resolve only storage whose complete set of writes is visible in this module
@@ -111,14 +111,14 @@ class ProcessTargets {
       if (const Constant *element = tableLoad(*load)) return collect(element, targets, active);
       SmallVector<const Value *, 8> values;
       if (!storageValues(load->getPointerOperand(), values)) return false;
-      for (const Value *incoming : values) if (!collect(incoming, targets, active)) return false;
-      return true;
+      return std::all_of(values.begin(), values.end(),
+                         [&](const Value *incoming) { return collect(incoming, targets, active); });
     }
     if (const auto *selection = dyn_cast<SelectInst>(value))
       return collect(selection->getTrueValue(), targets, active) && collect(selection->getFalseValue(), targets, active);
     if (const auto *phi = dyn_cast<PHINode>(value)) {
-      for (const Value *incoming : phi->incoming_values()) if (!collect(incoming, targets, active)) return false;
-      return true;
+      return std::all_of(phi->incoming_values().begin(), phi->incoming_values().end(),
+                         [&](const Value *incoming) { return collect(incoming, targets, active); });
     }
     return false;
   }
@@ -223,9 +223,10 @@ bool safeProcessCallback(const Function &function, ProcessTargets &pointsTo, Den
     } else {
       SmallPtrSet<const Function *, 8> targets;
       if (!pointsTo.resolve(call->getCalledOperand(), targets)) return false;
-      for (const Function *candidate : targets)
-        if (!compatibleProcessIndirectCall(*call, *candidate) ||
-            !safeProcessCallback(*candidate, pointsTo, active, checked, work, trustedRecorder, effects)) return false;
+      if (!std::all_of(targets.begin(), targets.end(), [&](const Function *candidate) {
+            return compatibleProcessIndirectCall(*call, *candidate) &&
+              safeProcessCallback(*candidate, pointsTo, active, checked, work, trustedRecorder, effects);
+          })) return false;
     }
   }
   checked.insert(&function);
@@ -288,7 +289,9 @@ StringRef processProviderObligation(const CallBase &call, const Function &target
       if (!safeProcessCallback(*candidate, pointsTo, active, checked, work, trustedRecorder, effects)) return "unresolved callback effect";
     }
     std::vector<std::string> names;
-    for (const Function *candidate : targets) names.push_back(candidate->getName().str());
+    names.reserve(targets.size());
+    std::transform(targets.begin(), targets.end(), std::back_inserter(names),
+                   [](const Function *candidate) { return candidate->getName().str(); });
     std::sort(names.begin(), names.end());
     callbackTargets.push_back(std::move(names));
   }
@@ -415,7 +418,7 @@ void checkInstrumentationSafety(const Module &module, bool mixed) {
   }
 }
 
-SingleProcessAnalysis rejectSharedProcessControl(Module &module, bool analyzeIndirect, bool trustedRecorder,
+SingleProcessAnalysis rejectSharedProcessControl(const Module &module, bool analyzeIndirect, bool trustedRecorder,
                                                  const ProcessEffects &effects) {
   checkInstrumentationSafety(module, false);
   if (analyzeIndirect && !effects.digest.empty() && !effects.recognized)

@@ -113,30 +113,50 @@ int rustOrder(Value *value) {
   }
 }
 
-// A source-located call to the pinned Rust core wrapper preserves its operand or result
-bool rustVolatileCall(CallBase &call, Value *&address, Value *&value, unsigned &kind) {
+// A source-located call to a pinned Rust core::ptr wrapper preserves its operand or result
+bool rustPtrAccessCall(CallBase &call, Value *&address, Value *&value, unsigned &kind, bool &isVolatile) {
   Function *target = call.getCalledFunction();
   DISubprogram *subprogram = target ? target->getSubprogram() : nullptr;
-  const auto *scope = subprogram ? dyn_cast_or_null<DINamespace>(subprogram->getScope()) : nullptr;
-  const auto *parent = scope ? dyn_cast_or_null<DINamespace>(scope->getScope()) : nullptr;
   const DIFile *file = subprogram ? subprogram->getFile() : nullptr;
-  if (!scope || scope->getName() != "ptr" || !parent || parent->getName() != "core" || !file) return false;
+  if (!subprogram || !file) return false;
+  const auto *scope = dyn_cast_or_null<DINamespace>(subprogram->getScope());
+  const auto *parent = scope ? dyn_cast_or_null<DINamespace>(scope->getScope()) : nullptr;
+  bool validScope = scope && scope->getName() == "ptr" && parent && parent->getName() == "core";
+  if (!validScope && parent && (parent->getName() == "const_ptr" || parent->getName() == "mut_ptr")) {
+    const auto *grandparent = dyn_cast_or_null<DINamespace>(parent->getScope());
+    const auto *great = grandparent ? dyn_cast_or_null<DINamespace>(grandparent->getScope()) : nullptr;
+    validScope = grandparent && grandparent->getName() == "ptr" && great && great->getName() == "core";
+  }
+  if (!validScope) return false;
   std::string filename = file->getFilename().str();
   if (!filename.empty() && filename.front() != '/') filename = (file->getDirectory() + "/" + filename).str();
-  if (!StringRef(filename).ends_with("/library/core/src/ptr/mod.rs")) return false;
+  const StringRef path(filename);
+  if (!path.ends_with("/library/core/src/ptr/mod.rs") &&
+      !path.ends_with("/library/core/src/ptr/const_ptr.rs") &&
+      !path.ends_with("/library/core/src/ptr/mut_ptr.rs")) return false;
   StringRef name = subprogram->getName();
-  if (name.starts_with("read_volatile<") && name.ends_with(">") && call.arg_size() >= 1 &&
-      call.getType()->isIntegerTy()) {
+  const bool volRead = name.starts_with("read_volatile<") && name.ends_with(">");
+  const bool volWrite = name.starts_with("write_volatile<") && name.ends_with(">");
+  const bool plainRead = name.starts_with("read<") && name.ends_with(">");
+  const bool plainWrite = name.starts_with("write<") && name.ends_with(">");
+  if ((volRead || plainRead) && call.arg_size() >= 1 && call.getType()->isIntegerTy()) {
     address = call.getArgOperand(0);
     value = &call;
     kind = 4;
-  } else if (name.starts_with("write_volatile<") && name.ends_with(">") && call.arg_size() >= 2 &&
+    isVolatile = volRead;
+  } else if ((volWrite || plainWrite) && call.arg_size() >= 2 &&
              call.getType()->isVoidTy() && call.getArgOperand(1)->getType()->isIntegerTy()) {
     address = call.getArgOperand(0);
     value = call.getArgOperand(1);
     kind = 5;
+    isVolatile = volWrite;
   } else return false;
   return address->getType()->isPointerTy();
+}
+
+bool rustVolatileCall(CallBase &call, Value *&address, Value *&value, unsigned &kind) {
+  bool isVolatile = false;
+  return rustPtrAccessCall(call, address, value, kind, isVolatile) && isVolatile;
 }
 
 // Only a defined, local global with a constant in-range offset has a stable lifetime
@@ -224,7 +244,7 @@ bool supportedPthreadBarrierCall(const CallBase &call, const Function &target, S
 }
 
 void observePthreadCall(CallBase &call, Module &module, StringRef operation, StringRef site,
-    bool closed = false, bool rustCustodyInit = false) {
+    bool closed = false, bool rustCustodyInit = false, bool closedDynamic = false) {
   IRBuilder<> builder(&call);
   SmallVector<Value *, 3> arguments(call.args());
   if (closed) arguments.pop_back();
@@ -232,7 +252,7 @@ void observePthreadCall(CallBase &call, Module &module, StringRef operation, Str
   SmallVector<Type *, 3> types;
   for (Value *arg : arguments) types.push_back(arg->getType());
   auto *signature = FunctionType::get(call.getType(), types, false);
-  const StringRef suffix = closed ? "_closed" : rustCustodyInit ? "_rust_custody" : "";
+  const StringRef suffix = closedDynamic ? "_closed_dynamic" : closed ? "_closed" : rustCustodyInit ? "_rust_custody" : "";
   auto wrapper = module.getOrInsertFunction(("__witnesslane_compiled_" + operation + suffix).str(), signature);
   // Reuse the computed operands and keep the original unwind destinations
   CallBase *replacement;
@@ -248,8 +268,227 @@ void observePthreadCall(CallBase &call, Module &module, StringRef operation, Str
 bool checkedZeroBefore(const CallBase &call, const Instruction &target,
                        const DominatorTree &dominators, unsigned &work);
 
+bool closedMutexElementGep(const Value *candidate, const GlobalVariable *arrayGlobal, const DataLayout &layout) {
+  const auto *gep = dyn_cast<GEPOperator>(candidate);
+  auto *arrayTy = dyn_cast<ArrayType>(arrayGlobal->getValueType());
+  if (!gep || !arrayTy || gep->getPointerOperand() != arrayGlobal) return false;
+  if (gep->getNumIndices() == 2 && gep->getSourceElementType() == arrayTy) {
+    const auto *zero = dyn_cast<ConstantInt>(gep->getOperand(1));
+    return zero && zero->isZero();
+  }
+  if (gep->getNumIndices() == 1 && gep->getSourceElementType() == arrayTy->getElementType()) {
+    return true;
+  }
+  if (gep->getNumIndices() == 1 && gep->getSourceElementType()->isIntegerTy(8)) {
+    const auto *offset = dyn_cast<ConstantInt>(gep->getOperand(1));
+    const TypeSize elemSize = layout.getTypeAllocSize(arrayTy->getElementType());
+    const TypeSize totalSize = layout.getTypeAllocSize(arrayTy);
+    if (!offset || offset->isNegative() || elemSize.isScalable() || totalSize.isScalable()) return false;
+    const uint64_t off = offset->getZExtValue();
+    const uint64_t step = elemSize.getFixedValue();
+    return step > 0 && off < totalSize.getFixedValue() && (off % step) == 0;
+  }
+  return false;
+}
+
+bool closedMutexObservedCall(const User *user, const Value *operand) {
+  const auto *operation = dyn_cast<CallBase>(user);
+  if (!operation || operation->hasOperandBundles() || operation->arg_empty() || operation->getArgOperand(0) != operand) return false;
+  for (unsigned index = 1; index < operation->arg_size(); ++index)
+    if (operation->getArgOperand(index) == operand) return false;
+  const Function *callee = operation->getCalledFunction();
+  if (!callee) return false;
+  const StringRef use = callee->getName();
+  const bool initUse = use == "witness_mutex_init" || use == "__witnesslane_compiled_pthread_mutex_init_closed";
+  if (operation->arg_size() != (initUse ? 3U : 2U)) return false;
+  return initUse || use == "witness_mutex_lock" || use == "witness_mutex_trylock" ||
+         use == "witness_mutex_unlock" || use == "witness_mutex_destroy" ||
+         use == "witness_mutex_lock_default" || use == "witness_mutex_trylock_default" ||
+         use == "witness_mutex_unlock_default" || use == "__witnesslane_compiled_pthread_mutex_lock_closed" ||
+         use == "__witnesslane_compiled_pthread_mutex_lock_closed_dynamic" ||
+         use == "__witnesslane_compiled_pthread_mutex_trylock_closed" ||
+         use == "__witnesslane_compiled_pthread_mutex_trylock_closed_dynamic" ||
+         use == "__witnesslane_compiled_pthread_mutex_unlock_closed" ||
+         use == "__witnesslane_compiled_pthread_mutex_unlock_closed_dynamic" ||
+         use == "__witnesslane_compiled_pthread_mutex_destroy_closed";
+}
+
+// Verify a read-only private global pointer array whose elements are private static mutexes
+bool closedMutexPointerTable(const Value *storage, const DataLayout &layout, unsigned &work,
+                             const GlobalVariable *&tableOut, SmallVectorImpl<const GlobalVariable *> &targetsOut) {
+  const auto *load = dyn_cast<LoadInst>(storage);
+  if (!load || !load->isSimple() || !load->getType()->isPointerTy()) return false;
+  const Value *slotPtr = load->getPointerOperand();
+  const GlobalVariable *table = dyn_cast<GlobalVariable>(slotPtr);
+  if (!table) {
+    const auto *gep = dyn_cast<GEPOperator>(slotPtr);
+    table = gep ? dyn_cast<GlobalVariable>(gep->getPointerOperand()) : nullptr;
+    if (!table || !closedMutexElementGep(gep, table, layout)) return false;
+  }
+  const auto *arrayTy = dyn_cast<ArrayType>(table->getValueType());
+  if (!arrayTy || !arrayTy->getElementType()->isPointerTy() || !table->hasLocalLinkage() ||
+      table->isThreadLocal() || !table->hasDefinitiveInitializer()) return false;
+  const auto *initArray = dyn_cast<ConstantArray>(table->getInitializer());
+  if (!initArray || initArray->getNumOperands() == 0 || initArray->getNumOperands() > 64) return false;
+  for (const User *user : table->users()) {
+    if (!work) return false;
+    --work;
+    if (closedMutexElementGep(user, table, layout)) {
+      for (const User *elemUser : user->users()) {
+        if (!work) return false;
+        --work;
+        const auto *elemLoad = dyn_cast<LoadInst>(elemUser);
+        if (!elemLoad || !elemLoad->isSimple() || elemLoad->getPointerOperand() != user) return false;
+        for (const User *loadUser : elemLoad->users()) {
+          if (!work) return false;
+          --work;
+          if (!closedMutexObservedCall(loadUser, elemLoad)) return false;
+        }
+      }
+      continue;
+    }
+    const auto *directLoad = dyn_cast<LoadInst>(user);
+    if (!directLoad || !directLoad->isSimple() || directLoad->getPointerOperand() != table) return false;
+    for (const User *loadUser : directLoad->users()) {
+      if (!work) return false;
+      --work;
+      if (!closedMutexObservedCall(loadUser, directLoad)) return false;
+    }
+  }
+  SmallPtrSet<const GlobalVariable *, 16> seen;
+  for (unsigned idx = 0; idx < initArray->getNumOperands(); ++idx) {
+    const auto *target = dyn_cast<GlobalVariable>(initArray->getOperand(idx)->stripPointerCasts());
+    if (!target || !target->hasLocalLinkage() || target->isThreadLocal() ||
+        !target->hasDefinitiveInitializer() || !target->getInitializer()->isNullValue()) return false;
+    if (!seen.insert(target).second) continue;
+    for (const User *targetUser : target->users()) {
+      if (!work) return false;
+      --work;
+      if (targetUser == initArray) continue;
+      if (!closedMutexObservedCall(targetUser, target)) return false;
+    }
+    targetsOut.push_back(target);
+  }
+  tableOut = table;
+  return !targetsOut.empty();
+}
+
+// Verify that every use of a private zero-initialized global struct either observes the mutex field
+// or accesses only disjoint byte ranges of the struct
+bool closedStructMutexUsers(const Value *ptr, uint64_t baseOffset, uint64_t fieldOffset, uint64_t fieldEnd,
+                            const DataLayout &layout, unsigned &work, SmallVectorImpl<const CallBase *> &ops) {
+  auto disjoint = [&](uint64_t accessOffset, Type *ty) -> bool {
+    if (!ty->isSized()) return false;
+    const TypeSize sz = layout.getTypeStoreSize(ty);
+    if (sz.isScalable()) return false;
+    const uint64_t end = accessOffset + sz.getFixedValue();
+    return end <= fieldOffset || accessOffset >= fieldEnd;
+  };
+  for (const User *user : ptr->users()) {
+    if (!work) return false;
+    --work;
+    if (baseOffset == fieldOffset && closedMutexObservedCall(user, ptr)) {
+      ops.push_back(cast<CallBase>(user));
+      continue;
+    }
+    if (const auto *gep = dyn_cast<GEPOperator>(user); gep && gep->getPointerOperand() == ptr) {
+      APInt delta(64, 0);
+      if (!gep->accumulateConstantOffset(layout, delta) || delta.isNegative()) return false;
+      if (!closedStructMutexUsers(gep, baseOffset + delta.getZExtValue(), fieldOffset, fieldEnd, layout, work, ops))
+        return false;
+      continue;
+    }
+    if (const auto *load = dyn_cast<LoadInst>(user); load && load->getPointerOperand() == ptr) {
+      if (!disjoint(baseOffset, load->getType())) return false;
+      continue;
+    }
+    if (const auto *store = dyn_cast<StoreInst>(user); store && store->getPointerOperand() == ptr &&
+        store->getValueOperand() != ptr) {
+      if (!disjoint(baseOffset, store->getValueOperand()->getType())) return false;
+      continue;
+    }
+    if (const auto *rmw = dyn_cast<AtomicRMWInst>(user); rmw && rmw->getPointerOperand() == ptr &&
+        rmw->getValOperand() != ptr) {
+      if (!disjoint(baseOffset, rmw->getValOperand()->getType())) return false;
+      continue;
+    }
+    if (const auto *cas = dyn_cast<AtomicCmpXchgInst>(user); cas && cas->getPointerOperand() == ptr &&
+        cas->getNewValOperand() != ptr && cas->getCompareOperand() != ptr) {
+      if (!disjoint(baseOffset, cas->getCompareOperand()->getType())) return false;
+      continue;
+    }
+    if (const auto *freeze = dyn_cast<FreezeInst>(user); freeze && freeze->getOperand(0) == ptr) {
+      if (!closedStructMutexUsers(freeze, baseOffset, fieldOffset, fieldEnd, layout, work, ops)) return false;
+      continue;
+    }
+    if (const auto *p2i = dyn_cast<PtrToIntInst>(user); p2i && p2i->getPointerOperand() == ptr &&
+        (baseOffset < fieldOffset || baseOffset >= fieldEnd)) {
+      bool observerOnly = !p2i->use_empty();
+      for (const User *p2iUser : p2i->users()) {
+        const auto *obsCall = dyn_cast<CallInst>(p2iUser);
+        const Function *callee = obsCall ? obsCall->getCalledFunction() : nullptr;
+        if (!callee || (callee->getName() != "__wl_record_memory" &&
+                        callee->getName() != "__wl_record_atomic_rmw" &&
+                        callee->getName() != "__wl_record_compare_exchange")) {
+          observerOnly = false;
+          break;
+        }
+      }
+      if (observerOnly) continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+bool closedStructMutexField(const Value *storage, const DataLayout &layout, unsigned &work,
+                            const GlobalVariable *&structGlobalOut, SmallVectorImpl<const CallBase *> &opsOut) {
+  const GlobalVariable *global = dyn_cast<GlobalVariable>(storage);
+  uint64_t fieldOffset = 0;
+  if (!global) {
+    const auto *gep = dyn_cast<GEPOperator>(storage);
+    if (!gep) return false;
+    global = dyn_cast<GlobalVariable>(gep->getPointerOperand());
+    if (!global) return false;
+    APInt offset(64, 0);
+    if (!gep->accumulateConstantOffset(layout, offset) || offset.isNegative()) return false;
+    fieldOffset = offset.getZExtValue();
+  }
+  auto *structTy = dyn_cast<StructType>(global->getValueType());
+  if (!structTy || !global->hasLocalLinkage() || global->isThreadLocal() ||
+      !global->hasDefinitiveInitializer()) return false;
+  const StructLayout *structLayout = layout.getStructLayout(structTy);
+  uint64_t fieldSize = 0;
+  std::optional<unsigned> fieldIdx;
+  for (unsigned idx = 0; idx < structTy->getNumElements(); ++idx) {
+    if (structLayout->getElementOffset(idx) == fieldOffset) {
+      const TypeSize sz = layout.getTypeAllocSize(structTy->getElementType(idx));
+      if (!sz.isScalable() && sz.getFixedValue() >= 40) {
+        fieldSize = sz.getFixedValue();
+        fieldIdx = idx;
+      }
+      break;
+    }
+  }
+  if (!fieldSize || !fieldIdx) return false;
+  const Constant *initializer = global->getInitializer();
+  bool fieldZeroInit = initializer->isNullValue();
+  if (!fieldZeroInit) {
+    if (const auto *structInit = dyn_cast<ConstantStruct>(initializer);
+        structInit && *fieldIdx < structInit->getNumOperands()) {
+      fieldZeroInit = structInit->getOperand(*fieldIdx)->isNullValue();
+    }
+  }
+  if (!fieldZeroInit) return false;
+  if (!closedStructMutexUsers(global, 0, fieldOffset, fieldOffset + fieldSize, layout, work, opsOut)) return false;
+  structGlobalOut = global;
+  return !opsOut.empty();
+}
+
 // Custody requires every use of the exact storage to be an observed operation
-StringRef closedMutexOperation(CallBase &call, DenseMap<const Value *, bool> &custody, unsigned &work) {
+StringRef closedMutexOperation(CallBase &call, DenseMap<const Value *, bool> &custody, unsigned &work,
+                               bool *closedDynamicOut = nullptr) {
+  if (closedDynamicOut) *closedDynamicOut = false;
   const Function *target = call.getCalledFunction();
   if (!target) return "";
   const StringRef name = target->getName();
@@ -258,58 +497,121 @@ StringRef closedMutexOperation(CallBase &call, DenseMap<const Value *, bool> &cu
   if ((!init && !dynamic && name != "witness_mutex_lock_default" && name != "witness_mutex_trylock_default" &&
       name != "witness_mutex_unlock_default" && name != "witness_mutex_destroy") || call.arg_size() != (init ? 3U : 2U) ||
       call.hasOperandBundles() || (!isa<CallInst>(call) && !isa<InvokeInst>(call))) return "";
+  const DataLayout &layout = call.getModule()->getDataLayout();
   const Value *storage = call.getArgOperand(0);
-  const auto *global = dyn_cast<GlobalVariable>(storage);
-  if (global) {
-    if (!global->hasLocalLinkage() || global->isThreadLocal() ||
-        !global->hasDefinitiveInitializer() || !global->getInitializer()->isNullValue()) return "";
-  } else if (!init || !isa<AllocaInst>(storage)) return "";
-  auto [qualified, fresh] = custody.try_emplace(storage, false);
-  if (fresh) {
-    for (const User *user : storage->users()) {
-      if (!work) return "";
-      --work;
-      const auto *operation = dyn_cast<CallBase>(user);
-      if (!operation || operation->hasOperandBundles() || operation->arg_empty() || operation->getArgOperand(0) != storage) return "";
-      for (unsigned index = 1; index < operation->arg_size(); ++index)
-        if (operation->getArgOperand(index) == storage) return "";
-      const Function *callee = operation->getCalledFunction();
-      if (!callee) return "";
-      const StringRef use = callee->getName();
-      const bool initUse = use == "witness_mutex_init" || use == "__witnesslane_compiled_pthread_mutex_init_closed";
-      if (operation->arg_size() != (initUse ? 3U : 2U)) return "";
-      if (!initUse && use != "witness_mutex_lock" && use != "witness_mutex_trylock" &&
-          use != "witness_mutex_unlock" && use != "witness_mutex_destroy" &&
-          use != "witness_mutex_lock_default" && use != "witness_mutex_trylock_default" &&
-          use != "witness_mutex_unlock_default" && use != "__witnesslane_compiled_pthread_mutex_lock_closed" &&
-          use != "__witnesslane_compiled_pthread_mutex_trylock_closed" && use != "__witnesslane_compiled_pthread_mutex_unlock_closed" &&
-          use != "__witnesslane_compiled_pthread_mutex_destroy_closed") return "";
+  const GlobalVariable *global = dyn_cast<GlobalVariable>(storage);
+  bool arrayGlobal = false;
+  bool pointerTable = false;
+  bool structField = false;
+  SmallVector<const GlobalVariable *, 8> tableTargets;
+  SmallVector<const CallBase *, 16> structOps;
+  if (!global) {
+    if (const auto *gep = dyn_cast<GEPOperator>(storage)) {
+      if (const auto *candidate = dyn_cast<GlobalVariable>(gep->getPointerOperand());
+          candidate && isa<ArrayType>(candidate->getValueType()) && closedMutexElementGep(gep, candidate, layout)) {
+        global = candidate;
+        storage = candidate;
+        arrayGlobal = true;
+      }
     }
-    qualified->second = true;
+    if (!global && closedMutexPointerTable(storage, layout, work, global, tableTargets)) {
+      storage = global;
+      pointerTable = true;
+    }
+    if (!global && closedStructMutexField(storage, layout, work, global, structOps)) {
+      structField = true;
+    }
+  } else if (isa<ArrayType>(global->getValueType())) {
+    arrayGlobal = true;
+  } else if (isa<StructType>(global->getValueType())) {
+    // Check direct offset-0 mutex inside a private static struct if plain global custody fails
+    const bool plainGlobal = llvm::all_of(global->users(),
+      [global](const User *user) { return closedMutexObservedCall(user, global); });
+    if (!plainGlobal) {
+      const GlobalVariable *structGlobal = nullptr;
+      if (closedStructMutexField(storage, layout, work, structGlobal, structOps)) {
+        global = structGlobal;
+        structField = true;
+      }
+    }
   }
-  if (!qualified->second) return "";
+  if (!pointerTable && !structField) {
+    if (global) {
+      if (!global->hasLocalLinkage() || global->isThreadLocal() ||
+          !global->hasDefinitiveInitializer() || !global->getInitializer()->isNullValue()) return "";
+    } else if (!init || !isa<AllocaInst>(storage)) return "";
+    auto [qualified, fresh] = custody.try_emplace(storage, false);
+    if (fresh) {
+      for (const User *user : storage->users()) {
+        if (!work) return "";
+        --work;
+        if (arrayGlobal && closedMutexElementGep(user, global, layout)) {
+          for (const User *elemUser : user->users()) {
+            if (!work) return "";
+            --work;
+            if (!closedMutexObservedCall(elemUser, user)) return "";
+          }
+          continue;
+        }
+        if (!closedMutexObservedCall(user, storage)) return "";
+      }
+      qualified->second = true;
+    }
+    if (!qualified->second) return "";
+  }
   const CallBase *initialization = nullptr;
-  for (const User *user : storage->users()) {
-    if (!work) return "";
+  bool allNullAttrInits = true;
+  unsigned initCount = 0;
+  auto scanInit = [&](const User *user) -> bool {
+    if (!work) return false;
     --work;
     const auto *operation = dyn_cast<CallBase>(user);
     const Function *callee = operation ? operation->getCalledFunction() : nullptr;
     if (!callee || (callee->getName() != "witness_mutex_init" &&
-                    callee->getName() != "__witnesslane_compiled_pthread_mutex_init_closed")) continue;
-    if (initialization) return "";
+                    callee->getName() != "__witnesslane_compiled_pthread_mutex_init_closed")) return true;
+    ++initCount;
+    if (!isa<ConstantPointerNull>(operation->getArgOperand(1))) allNullAttrInits = false;
+    if (!arrayGlobal && !pointerTable && initialization) return false;
     initialization = operation;
+    return true;
+  };
+  if (pointerTable) {
+    for (const GlobalVariable *elem : tableTargets) {
+      for (const User *user : elem->users())
+        if (!scanInit(user)) return "";
+    }
+  } else if (structField) {
+    for (const CallBase *op : structOps)
+      if (!scanInit(op)) return "";
+  } else {
+    for (const User *user : storage->users()) {
+      if (arrayGlobal && closedMutexElementGep(user, global, layout)) {
+        for (const User *elemUser : user->users())
+          if (!scanInit(elemUser)) return "";
+      } else if (!scanInit(user)) return "";
+    }
   }
-  if (dynamic && !initialization) return "";
-  const bool nullAttrGlobalReinit = global != nullptr && !dynamic && initialization != nullptr &&
-      isa<ConstantPointerNull>(initialization->getArgOperand(1));
+  if (arrayGlobal && (dynamic || !allNullAttrInits)) return "";
+  if (pointerTable && !allNullAttrInits) return "";
+  if (dynamic && !initialization && !pointerTable && !structField) return "";
+  const bool nullAttrGlobalReinit = global != nullptr && (!dynamic || pointerTable || structField) &&
+    (initCount > 0 ? allNullAttrInits : (pointerTable || structField));
+  const bool destroy = name == "witness_mutex_destroy";
   if (!init && initialization && !nullAttrGlobalReinit) {
-    if (initialization->getFunction() != call.getFunction()) return "";
-    DominatorTree dominators(*call.getFunction());
-    if (!checkedZeroBefore(*initialization, call, dominators, work)) return "";
+    bool verifiedSameFn = false;
+    if (initialization->getFunction() == call.getFunction()) {
+      DominatorTree dominators(*call.getFunction());
+      verifiedSameFn = checkedZeroBefore(*initialization, call, dominators, work);
+    }
+    if (!verifiedSameFn) {
+      // A private global mutex initialized via pthread_mutex_init in another function
+      // keeps closed custody without assuming PTHREAD_MUTEX_INITIALIZER before init succeeds
+      if (!global || arrayGlobal || pointerTable) return "";
+      if (!destroy && closedDynamicOut) *closedDynamicOut = true;
+    }
   }
   StringRef site;
   const bool unlock = name == "witness_mutex_unlock_default" || name == "witness_mutex_unlock";
-  const bool destroy = name == "witness_mutex_destroy";
   return getConstantStringInfo(call.getArgOperand(init ? 2 : 1), site) &&
     site.starts_with(init ? "c-lock-init-" : unlock ? "c-lock-release-" : destroy ? "c-lock-destroy-" : "c-lock-request-") ? site : "";
 }

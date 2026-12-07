@@ -123,7 +123,7 @@ bool mixedCHelperBody(Function &function) {
 }
 
 // Bind every generated thread and scope guard to its own saved entry result
-bool mixedCGuards(Module &module, Function &main, ArrayRef<CThreadHandoff> handoffs,
+bool mixedCGuards(Module &module, const Function &main, ArrayRef<CThreadHandoff> handoffs,
                   DenseSet<const CallBase *> &allowed) {
   DenseSet<const Function *> workers;
   for (const CThreadHandoff &handoff : handoffs) if (handoff.operation == "create") {
@@ -318,8 +318,9 @@ bool mixedRust(Module &c, Module &rust, Module &runtime, StringRef rustSource, S
                DenseSet<const CallBase *> &allowed) {
   const auto scope = mixedScope(c, rust, runtime, runtimeSource);
   if (!scope || containsInlineAssembly(rust) || !threadProviderModuleSafe(rust)) return false;
-  for (const GlobalVariable &global : rust.globals())
-    if (!global.hasLocalLinkage() || !global.hasInitializer() || global.isThreadLocal()) return false;
+  if (!llvm::all_of(rust.globals(), [](const GlobalVariable &global) {
+        return global.hasLocalLinkage() && global.hasInitializer() && !global.isThreadLocal();
+      })) return false;
   Function *glue = nullptr;
   for (Function &function : rust) {
     if (!mixedDropGlue(function, *scope->drop)) continue;

@@ -9,11 +9,12 @@ bool containsInlineAssembly(const Module &module) {
 
 // Other processes and replacement programs do not share the capture coverage
 bool processBoundaryName(StringRef name) {
-  for (StringRef operation : {"fork", "_Fork", "__fork", "__libc_fork", "forkpty", "vfork", "__vfork", "clone", "__clone", "clone3", "daemon",
-      "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "execveat", "fexecve",
-      "posix_spawn", "posix_spawnp", "system", "popen", "popen64", "wordexp", "syscall", "__syscall"}) {
-    if (name == operation) return true;
-  }
+  static constexpr StringLiteral operations[] = {
+    "fork", "_Fork", "__fork", "__libc_fork", "forkpty", "vfork", "__vfork", "clone", "__clone", "clone3", "daemon",
+    "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "execveat", "fexecve",
+    "posix_spawn", "posix_spawnp", "system", "popen", "popen64", "wordexp", "syscall", "__syscall"};
+  if (std::any_of(std::begin(operations), std::end(operations), [&](StringRef operation) { return name == operation; }))
+    return true;
   // Rust's public process methods enter the precompiled standard library
   if (!name.contains("7process") || !name.contains("7Command")) return false;
   const std::string symbol = demangle(name.str());
@@ -110,7 +111,7 @@ bool sharedProcessCall(const CallBase &call) {
 }
 
 struct ProcessCallbackEffect {
-  unsigned argument;
+  unsigned argument = 0;
   std::optional<unsigned> slot;
   std::vector<std::string> arguments;
   std::string returns;
@@ -137,8 +138,8 @@ struct ProcessEffects {
 };
 
 struct ProcessObligation {
-  const CallBase *call;
-  const ProcessProviderEffect *provider;
+  const CallBase *call = nullptr;
+  const ProcessProviderEffect *provider = nullptr;
   std::vector<std::vector<std::string>> callbackTargets;
 };
 
@@ -176,24 +177,27 @@ size_t processSummaryFields(StringRef text) {
   return fields;
 }
 
+[[noreturn]] void failProcessEffectSummary() {
+  report_fatal_error("process effect summary failed verification");
+}
+
 ProcessEffects processEffectSummary(StringRef source) {
   const char *path = std::getenv("WL_PROCESS_SUMMARY");
   const char *hash = std::getenv("WL_PROCESS_SUMMARY_SHA256");
   if (!path && !hash) return {};
-  auto invalid = [] { report_fatal_error("process effect summary failed verification"); };
   if (!path || !hash || !processIdentity(hash, 64, 64) || !sys::path::is_absolute(path) ||
-      sys::path::parent_path(path) != sys::path::parent_path(source)) invalid();
+      sys::path::parent_path(path) != sys::path::parent_path(source)) failProcessEffectSummary();
   auto contents = MemoryBuffer::getFile(path);
   if (!contents || (*contents)->getBufferSize() > 1024 * 1024 ||
-      toHex(SHA256::hash(arrayRefFromStringRef((*contents)->getBuffer())), true) != hash) invalid();
+      toHex(SHA256::hash(arrayRefFromStringRef((*contents)->getBuffer())), true) != hash) failProcessEffectSummary();
   auto document = json::parse((*contents)->getBuffer());
-  if (!document) invalid();
+  if (!document) failProcessEffectSummary();
   const auto *root = document->getAsObject();
   const auto *symbols = root ? root->getArray("symbols") : nullptr;
   const auto version = root ? root->getInteger("version") : std::nullopt;
   const auto *interpreter = root ? root->getObject("interpreter") : nullptr;
   if (!root || !version || (*version != 1 && *version != 2) || root->size() != (*version == 1 ? 2U : 3U) ||
-      !symbols || symbols->empty() || symbols->size() > 512) invalid();
+      !symbols || symbols->empty() || symbols->size() > 512) failProcessEffectSummary();
   if (*version == 2) {
     const auto interpreterPath = interpreter ? interpreter->getString("path") : std::nullopt;
     const auto object = interpreter ? interpreter->getString("objectSha256") : std::nullopt;
@@ -201,7 +205,7 @@ ProcessEffects processEffectSummary(StringRef source) {
     if (!interpreter || interpreter->size() != 3 || !interpreterPath || !sys::path::is_absolute(*interpreterPath) || interpreterPath->size() <= 1 || interpreterPath->size() > 4096 ||
         interpreterPath->contains('\0') || interpreterPath->contains('$') || interpreterPath->contains(':') || interpreterPath->contains("//") ||
         interpreterPath->contains("/./") || interpreterPath->contains("/../") || interpreterPath->ends_with("/.") || interpreterPath->ends_with("/..") || interpreterPath->ends_with("/") ||
-        !object || !processIdentity(*object, 64, 64) || !buildId || !processIdentity(*buildId, 32, 128)) invalid();
+        !object || !processIdentity(*object, 64, 64) || !buildId || !processIdentity(*buildId, 32, 128)) failProcessEffectSummary();
   }
   std::vector<ProcessProviderEffect> result;
   std::set<std::string> names;
@@ -220,12 +224,12 @@ ProcessEffects processEffectSummary(StringRef source) {
         !abi || *abi != "sysv-amd64" || !symbolVersion || symbolVersion->empty() || symbolVersion->size() > 64 || !effect ||
         (*effect != "none" && *effect != "terminate" && *effect != "boundary" && *effect != "shared-address-space" && *effect != "unknown") ||
         !provider || !arguments || arguments->size() > 255 || !returns || !processReturnRole(*returns) ||
-        !callbacks || callbacks->size() > 16 || !names.insert(name->str()).second) invalid();
+        !callbacks || callbacks->size() > 16 || !names.insert(name->str()).second) failProcessEffectSummary();
     fields += row->size() + provider->size();
-    for (char ch : *name) if (!(isAlnum(ch) || ch == '_' || ch == '.' || ch == '$')) invalid();
-    if ((processBoundaryName(*name) || sharedProcessSymbol(*name) || processTerminationName(*name)) && *effect == "none") invalid();
+    for (char ch : *name) if (!(isAlnum(ch) || ch == '_' || ch == '.' || ch == '$')) failProcessEffectSummary();
+    if ((processBoundaryName(*name) || sharedProcessSymbol(*name) || processTerminationName(*name)) && *effect == "none") failProcessEffectSummary();
     const auto providerClass = provider->getString("class");
-    if (!providerClass) invalid();
+    if (!providerClass) failProcessEffectSummary();
     ProcessProviderEffect parsed;
     parsed.name = name->str();
     parsed.abi = abi->str();
@@ -235,15 +239,15 @@ ProcessEffects processEffectSummary(StringRef source) {
     parsed.returns = returns->str();
     for (const auto &item : *arguments) {
       const auto argument = item.getAsString();
-      if (!argument || !processArgumentRole(*argument, true)) invalid();
+      if (!argument || !processArgumentRole(*argument, true)) failProcessEffectSummary();
       parsed.arguments.push_back(argument->str());
     }
     if (*providerClass == "glibc") {
       const auto buildId = provider->getString("buildId");
       const auto object = provider->getString("objectSha256");
       if (!symbolVersion->starts_with("GLIBC_") || symbolVersion->size() <= 6 || provider->size() != 3 || !buildId || !processIdentity(*buildId, 32, 128) ||
-          !object || !processIdentity(*object, 64, 64)) invalid();
-      for (char ch : symbolVersion->drop_front(6)) if (!(isDigit(ch) || ch == '.')) invalid();
+          !object || !processIdentity(*object, 64, 64)) failProcessEffectSummary();
+      for (char ch : symbolVersion->drop_front(6)) if (!(isDigit(ch) || ch == '.')) failProcessEffectSummary();
       parsed.providerIdentity = buildId->str();
       parsed.providerSha256 = object->str();
     } else if (*providerClass == "rust-std") {
@@ -251,11 +255,11 @@ ProcessEffects processEffectSummary(StringRef source) {
       const auto object = provider->getString("moduleSha256");
       const auto compiler = provider->getString("rustcSha256");
       if (*symbolVersion != "unversioned" || provider->size() != 4 || !archive || !processIdentity(*archive, 64, 64) ||
-          !object || !processIdentity(*object, 64, 64) || !compiler || !processIdentity(*compiler, 64, 64)) invalid();
+          !object || !processIdentity(*object, 64, 64) || !compiler || !processIdentity(*compiler, 64, 64)) failProcessEffectSummary();
       parsed.providerIdentity = archive->str();
       parsed.providerSha256 = object->str();
       parsed.compilerSha256 = compiler->str();
-    } else invalid();
+    } else failProcessEffectSummary();
     std::set<unsigned> positions;
     for (const auto &item : *callbacks) {
       const auto *callback = item.getAsObject();
@@ -266,32 +270,32 @@ ProcessEffects processEffectSummary(StringRef source) {
       const auto callbackReturn = callback ? callback->getString("returns") : std::nullopt;
       if (!callback || !argument || *argument < 0 || *argument > 255 || !dispatch || !callbackABI ||
           *callbackABI != "sysv-amd64" || !callbackArgs || callbackArgs->size() > 255 ||
-          !callbackReturn || !processReturnRole(*callbackReturn) || *callbackReturn == "unknown") invalid();
+          !callbackReturn || !processReturnRole(*callbackReturn) || *callbackReturn == "unknown") failProcessEffectSummary();
       // The position is bounded before conversion and before indexing arguments
       const unsigned argumentIndex = static_cast<unsigned>(*argument);
       if (argumentIndex >= parsed.arguments.size() || parsed.arguments[argumentIndex] != "callback-pointer" ||
-          !positions.insert(argumentIndex).second) invalid();
+          !positions.insert(argumentIndex).second) failProcessEffectSummary();
       fields += callback->size();
       std::optional<unsigned> slot;
       if (*dispatch == "direct") {
-        if (callback->size() != 5) invalid();
+        if (callback->size() != 5) failProcessEffectSummary();
       } else if (*dispatch == "vtable") {
         const auto value = callback->getInteger("slot");
-        if (callback->size() != 6 || !value || *value < 0 || *value > 255) invalid();
+        if (callback->size() != 6 || !value || *value < 0 || *value > 255) failProcessEffectSummary();
         slot = static_cast<unsigned>(*value);
-      } else invalid();
+      } else failProcessEffectSummary();
       ProcessCallbackEffect callbackEffect{argumentIndex, slot, {}, callbackReturn->str()};
       for (const auto &callbackArg : *callbackArgs) {
         const auto role = callbackArg.getAsString();
-        if (!role || !processArgumentRole(*role, false)) invalid();
+        if (!role || !processArgumentRole(*role, false)) failProcessEffectSummary();
         callbackEffect.arguments.push_back(role->str());
       }
       parsed.callbacks.push_back(std::move(callbackEffect));
     }
     for (size_t index = 0; index < parsed.arguments.size(); ++index)
-      if (parsed.arguments[index] == "callback-pointer" && positions.find(static_cast<unsigned>(index)) == positions.end()) invalid();
+      if (parsed.arguments[index] == "callback-pointer" && positions.find(static_cast<unsigned>(index)) == positions.end()) failProcessEffectSummary();
     result.push_back(std::move(parsed));
   }
-  if (processSummaryFields((*contents)->getBuffer()) != fields) invalid();
+  if (processSummaryFields((*contents)->getBuffer()) != fields) failProcessEffectSummary();
   return {std::move(result), hash, StringRef(hash) == processProviderProfileSha256};
 }

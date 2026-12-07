@@ -9,6 +9,7 @@ export const compilerHeaders = [
   "process/provider.h", "process/targets.h", "threads/profile.h",
   "heap/pointer-proof.h", "threads/handoffs.h", "threads/mixed-custody.h",
   "process/recorder.h", "heap/transfers.h", "heap/analysis.h", "process/mixed.h",
+  "pass/context.h", "pass/process-boundaries.h", "pass/heap-instrument.h", "pass/instruction-instrument.h",
 ] as const;
 
 export async function compilerPassSource(pass: string, readHeader: (name: (typeof compilerHeaders)[number]) => Promise<string>): Promise<string> {

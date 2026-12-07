@@ -17,12 +17,12 @@ bool threadProviderModuleSafe(Module &module) {
           !pointerObservationBody(helper, true, nullptr, module)) return false;
     }
   }
-  for (const GlobalVariable &global : module.globals()) {
-    if (!global.hasSection()) continue;
-    const StringRef section = global.getSection();
-    if (section.starts_with(".init_array") || section.starts_with(".preinit_array") ||
-        section.starts_with(".fini_array") || section.starts_with(".ctors") || section.starts_with(".dtors")) return false;
-  }
+  if (llvm::any_of(module.globals(), [](const GlobalVariable &global) {
+        if (!global.hasSection()) return false;
+        const StringRef section = global.getSection();
+        return section.starts_with(".init_array") || section.starts_with(".preinit_array") ||
+          section.starts_with(".fini_array") || section.starts_with(".ctors") || section.starts_with(".dtors");
+      })) return false;
   for (StringRef name : {"getpid", "syscall", "__errno_location", "witness_glibc_provider", "witness_function_provider",
                          "witness_qualify_c_thread_libc",
                          "witness_register_thread", "witness_thread_registered", "witness_record_dropped",
@@ -30,6 +30,7 @@ bool threadProviderModuleSafe(Module &module) {
                          "witness_thread_observe", "witness_join_observe", "witness_thread_token",
                          "witness_heap_thread_origin", "witness_heap_thread_set_origin",
                          "witness_heap_foreign_access", "witness_heap_foreign_free_attempt",
+                         "witness_heap_non_heap_free_attempt",
                          "__witnesslane_compiled_thread_create_heap",
                          "__witnesslane_compiled_thread_create", "__witnesslane_compiled_thread_join"}) {
     if (const GlobalValue *value = module.getNamedValue(name)) {
@@ -47,7 +48,7 @@ bool threadProviderModuleSafe(Module &module) {
   return true;
 }
 
-struct CThreadHandoff { CallInst *call; std::string site; StringRef operation; unsigned line; unsigned column; };
+struct CThreadHandoff { CallInst *call = nullptr; std::string site; StringRef operation; unsigned line = 0; unsigned column = 0; };
 
 template <typename SourceMatches>
 std::optional<SmallVector<CThreadHandoff, 8>> cThreadHandoffs(Module &module, Module *peer, bool needsPeer,
@@ -136,7 +137,7 @@ bool mixedSourceMatches(const DIFile *file, StringRef path) {
 }
 
 // A line directive can imitate a header name but has no matching file checksum
-bool mixedHeaderOrigins(Module &module, StringRef path) {
+bool mixedHeaderOrigins(const Module &module, StringRef path) {
   for (const Function &function : module) {
     if (!nativeScopeHelper(function)) continue;
     const DIFile *file = function.getSubprogram()->getFile();
@@ -147,7 +148,7 @@ bool mixedHeaderOrigins(Module &module, StringRef path) {
   return true;
 }
 
-bool mixedTrustedHeader(Module &module, StringRef source) {
+bool mixedTrustedHeader(const Module &module, StringRef source) {
   SmallString<256> header(sys::path::parent_path(source));
   sys::path::append(header, "witness-generic.h");
   const auto hash = mixedSourceHash(header);
@@ -349,16 +350,23 @@ bool mixedMutexLifecycles(Module &module, Function &main, DenseSet<const CallBas
       if (!callee || operation->getFunction() != &main || cycles.contains(operation->getParent()) ||
           operation->arg_empty() || operation->getArgOperand(0) != attributes) return false;
       const StringRef name = callee->getName();
-      CallInst **slot = name == "pthread_mutexattr_init" ? &begin :
-                        name == "pthread_mutexattr_settype" ? &type :
-                        name == "pthread_mutexattr_destroy" ? &end : nullptr;
-      if (!slot || *slot || !mixedSyncAbi(*operation, name == "pthread_mutexattr_settype" ? 2 : 1)) return false;
-      if (name == "pthread_mutexattr_settype") {
+      const bool isSetType = name == "pthread_mutexattr_settype";
+      if (!mixedSyncAbi(*operation, isSetType ? 2 : 1)) return false;
+      if (name == "pthread_mutexattr_init") {
+        if (begin) return false;
+        begin = operation;
+      } else if (isSetType) {
+        if (type) return false;
         const auto *mode = dyn_cast<ConstantInt>(operation->getArgOperand(1));
         // These are the GNU recursive and error-check mutex modes
         if (!mode || !mode->getType()->isIntegerTy(32) || (!mode->equalsInt(1) && !mode->equalsInt(2))) return false;
+        type = operation;
+      } else if (name == "pthread_mutexattr_destroy") {
+        if (end) return false;
+        end = operation;
+      } else {
+        return false;
       }
-      *slot = operation;
     }
     if (!begin || !type || !end || !checkedZeroBefore(*begin, *type, dominators, work) ||
         !checkedZeroBefore(*type, *initialization, dominators, work) ||
@@ -371,8 +379,9 @@ bool mixedMutexLifecycles(Module &module, Function &main, DenseSet<const CallBas
           !mixedSyncAbi(*operation, operation == initialization ? 3 : 2) ||
           closedMutexOperation(*operation, custody, work).empty()) return false;
       if (operation != initialization && !checkedZeroBefore(*end, *operation, dominators, work)) return false;
-      for (Value *argument : operation->args())
-        if (!argument->getType()->isPointerTy() || argument->getType()->getPointerAddressSpace() != 0) return false;
+      if (llvm::any_of(operation->args(), [](const Value *argument) {
+            return !argument->getType()->isPointerTy() || argument->getType()->getPointerAddressSpace() != 0;
+          })) return false;
       allowed.insert(operation);
     }
     allowed.insert(begin);
@@ -383,7 +392,7 @@ bool mixedMutexLifecycles(Module &module, Function &main, DenseSet<const CallBas
 }
 
 // Every handle stays in one main-stack slot and is used only by its create and join
-bool mixedHandles(Function &main, ArrayRef<CThreadHandoff> handoffs) {
+bool mixedHandlesInner(Function &main, ArrayRef<CThreadHandoff> handoffs, bool allowNonNullArg) {
   DenseMap<const AllocaInst *, const CallInst *> creates;
   DenseMap<const AllocaInst *, const CallInst *> joins;
   DenseSet<const Instruction *> operations;
@@ -401,7 +410,9 @@ bool mixedHandles(Function &main, ArrayRef<CThreadHandoff> handoffs) {
         !isa<ConstantInt>(slot->getArraySize()) || !cast<ConstantInt>(slot->getArraySize())->equalsInt(1) ||
         !worker || worker->isDeclaration() || !worker->hasLocalLinkage() || worker->isVarArg() || worker->arg_size() != 1 ||
         worker->getCallingConv() != CallingConv::C || !worker->getReturnType()->isPointerTy() ||
-        !worker->getArg(0)->getType()->isPointerTy() || !isa<ConstantPointerNull>(call.getArgOperand(3)) ||
+        !worker->getArg(0)->getType()->isPointerTy() ||
+        (!allowNonNullArg && !isa<ConstantPointerNull>(call.getArgOperand(3))) ||
+        (allowNonNullArg && getUnderlyingObject(call.getArgOperand(3)) == slot) ||
         !creates.try_emplace(slot, &call).second) return false;
     if (checkedWorkers.insert(worker).second) for (const User *user : worker->users()) {
       const auto *use = dyn_cast<CallInst>(user);
@@ -442,10 +453,32 @@ bool mixedHandles(Function &main, ArrayRef<CThreadHandoff> handoffs) {
   // A repeated static create site could overwrite a still-live handle
   for (auto component = scc_begin(&main); !component.isAtEnd(); ++component) {
     if (!component.hasCycle()) continue;
-    for (const BasicBlock *block : *component) for (const Instruction &instruction : *block)
-      if (operations.contains(&instruction)) return false;
+    for (const BasicBlock *block : *component)
+      if (llvm::any_of(*block, [&](const Instruction &instruction) { return operations.contains(&instruction); }))
+        return false;
   }
   return true;
+}
+
+bool mixedHandles(Function &main, ArrayRef<CThreadHandoff> handoffs) {
+  return mixedHandlesInner(main, handoffs, false);
+}
+
+// Private non-escaping pthread_t handles in main with no detach/indirect thread calls
+bool cPrivateJoinHandles(Module &module, ArrayRef<CThreadHandoff> handoffs) {
+  Function *main = module.getFunction("main");
+  if (!main || main->isDeclaration() || !main->hasExternalLinkage() || !main->use_empty() ||
+      handoffs.empty() || !threadProviderModuleSafe(module) || containsInlineAssembly(module)) return false;
+  if (module.getNamedValue("pthread_detach")) return false;
+  for (const Function &function : module) for (const BasicBlock &block : function) for (const Instruction &instruction : block) {
+    const auto *call = dyn_cast<CallBase>(&instruction);
+    if (!call) continue;
+    const Function *callee = call->getCalledFunction();
+    if (!callee) return false;
+    if (callee->getName() == "pthread_create" || callee->getName() == "pthread_join" ||
+        callee->getName() == "pthread_detach") return false;
+  }
+  return mixedHandlesInner(*main, handoffs, true);
 }
 
 // The generated guard contains exactly the site returned by its scope entry

@@ -14,7 +14,7 @@ bool processRecorderAbi(const CallBase &call, const Function &target) {
 }
 
 // Each event must retain the recorder's exact declaration and calling convention
-bool processRecorderEvents(Function &target) {
+bool processRecorderEvents(const Function &target) {
   static const std::vector<std::string> eventArgs = {"scalar32", "data-pointer", "scalar64", "scalar64"};
   for (const BasicBlock &block : target) for (const Instruction &instruction : block) {
     const auto *emission = dyn_cast<CallBase>(&instruction);

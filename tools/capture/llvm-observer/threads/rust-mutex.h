@@ -349,7 +349,7 @@ std::optional<InertCProof> inertCCompanion(Module &rust, StringRef irPath) {
   if (!unit || !unit->getModuleInlineAsm().empty() || !unit->global_empty() ||
       !unit->alias_empty() || !unit->ifunc_empty()) return {};
   // Even an unused definition or linker directive can change the linked program
-  for (const Function &fn : *unit) if (!fn.isDeclaration() || !fn.use_empty()) return {};
+  if (llvm::any_of(*unit, [](const Function &fn) { return !fn.isDeclaration() || !fn.use_empty(); })) return {};
   for (const NamedMDNode &item : unit->named_metadata()) {
     const StringRef name = item.getName();
     if (name != "llvm.dbg.cu" && name != "llvm.module.flags" && name != "llvm.ident") return {};

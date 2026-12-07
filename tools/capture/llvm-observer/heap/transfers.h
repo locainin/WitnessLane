@@ -1,5 +1,5 @@
 // Check all effects around a Rust null comparison, including generated guards
-bool instrumentedRustNullCheck(CallBase *call, Value *pointer, Module *runtime, Module *peer, const MixedScope *scope) {
+bool instrumentedRustNullCheck(CallBase *call, const Value *pointer, Module *runtime, Module *peer, const MixedScope *scope) {
   Function *target = call ? call->getCalledFunction() : nullptr;
   if (!runtime || !scope || !target || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) ||
       call->hasOperandBundles() || target->isDeclaration() || !target->hasLocalLinkage() || target->isVarArg() ||
@@ -38,8 +38,8 @@ bool instrumentedRustNullCheck(CallBase *call, Value *pointer, Module *runtime, 
                   ArrayRef<const CallBase *>(drops).drop_front())) valid = false;
   DominatorTree dominators(*copy);
   unsigned work = siteLimit * 16;
-  Value *address = argument;
-  ICmpInst *comparison = nullptr;
+  const Value *address = argument;
+  const ICmpInst *comparison = nullptr;
   unsigned returns = 0;
   for (BasicBlock &block : *copy) {
     if (mixedDeadBlock(block, dominators, trustedInvokes, work)) continue;
@@ -69,21 +69,67 @@ bool instrumentedRustNullCheck(CallBase *call, Value *pointer, Module *runtime, 
   return result;
 }
 
-bool heapTransferABI(const CallInst &call, const Function &target) {
-  if (call.isTailCall() || call.hasOperandBundles() || call.arg_size() != 1 ||
-      call.getCallingConv() != CallingConv::C || target.getCallingConv() != CallingConv::C ||
-      call.getFunctionType() != target.getFunctionType() || target.isVarArg() || !target.doesNotThrow() ||
-      !target.hasExternalLinkage() || target.hasComdat() || target.isDeclaration() || target.hasFnAttribute(Attribute::Naked) ||
-      !call.getArgOperand(0)->getType()->isPointerTy() ||
-      call.getArgOperand(0)->getType()->getPointerAddressSpace() != 0 ||
-      !(call.getType()->isVoidTy() || call.getType()->isIntegerTy(32) || call.getType()->isIntegerTy(64))) return false;
-  for (Attribute::AttrKind attribute : {Attribute::ZExt, Attribute::SExt, Attribute::NoExt, Attribute::InReg,
-      Attribute::ByVal, Attribute::ByRef, Attribute::InAlloca, Attribute::StructRet, Attribute::Preallocated,
-      Attribute::SwiftError, Attribute::SwiftSelf, Attribute::SwiftAsync, Attribute::Nest}) {
-    if (call.getAttributes().hasParamAttr(0, attribute) || target.getAttributes().hasParamAttr(0, attribute)) return false;
-    if (call.getAttributes().hasRetAttr(attribute) != target.getAttributes().hasRetAttr(attribute)) return false;
+struct HeapTransferCall {
+  uint64_t alignmentMask = 0;
+  unsigned pointerArg = 0;
+  bool localInternal = false;
+};
+
+bool heapTransferScalarInt(const Type *type) {
+  return type->isIntegerTy(1) || type->isIntegerTy(8) || type->isIntegerTy(16) ||
+         type->isIntegerTy(32) || type->isIntegerTy(64);
+}
+
+std::optional<unsigned> heapTransferPointerArg(const CallBase &call, const Function &target, bool allowInternal = false) {
+  if (!isa<CallInst>(call) && !(allowInternal && isa<InvokeInst>(call))) return std::nullopt;
+  if (const auto *direct = dyn_cast<CallInst>(&call); direct && direct->isTailCall()) return std::nullopt;
+  const bool nonUnwinding = (allowInternal && target.hasLocalLinkage()) || target.doesNotThrow();
+  if (call.hasOperandBundles() || call.arg_size() == 0 || call.arg_size() > 4 ||
+      call.getCallingConv() != target.getCallingConv() ||
+      (!allowInternal && call.getCallingConv() != CallingConv::C) ||
+      call.getFunctionType() != target.getFunctionType() || target.isVarArg() || !nonUnwinding ||
+      !(allowInternal ? (target.hasLocalLinkage() || target.hasExternalLinkage()) : target.hasExternalLinkage()) ||
+      target.hasComdat() || target.isDeclaration() || target.hasFnAttribute(Attribute::Naked) ||
+      !(call.getType()->isVoidTy() || heapTransferScalarInt(call.getType()))) return std::nullopt;
+  const bool narrowRet = call.getType()->isIntegerTy() && call.getType()->getIntegerBitWidth() < 32;
+  for (Attribute::AttrKind attribute : {Attribute::ZExt, Attribute::SExt, Attribute::NoExt}) {
+    if (!narrowRet && call.getAttributes().hasRetAttr(attribute) != target.getAttributes().hasRetAttr(attribute))
+      return std::nullopt;
   }
-  return true;
+  for (Attribute::AttrKind attribute : {Attribute::InReg, Attribute::ByVal, Attribute::ByRef, Attribute::InAlloca,
+      Attribute::StructRet, Attribute::Preallocated, Attribute::SwiftError, Attribute::SwiftSelf,
+      Attribute::SwiftAsync, Attribute::Nest}) {
+    if (call.getAttributes().hasRetAttr(attribute) != target.getAttributes().hasRetAttr(attribute)) return std::nullopt;
+  }
+  std::optional<unsigned> pointerIndex;
+  for (unsigned index = 0; index < call.arg_size(); ++index) {
+    Type *paramType = call.getArgOperand(index)->getType();
+    if (paramType->isPointerTy()) {
+      if (pointerIndex.has_value() || paramType->getPointerAddressSpace() != 0) return std::nullopt;
+      for (Attribute::AttrKind attribute : {Attribute::ZExt, Attribute::SExt, Attribute::NoExt, Attribute::InReg,
+          Attribute::ByVal, Attribute::ByRef, Attribute::InAlloca, Attribute::StructRet, Attribute::Preallocated,
+          Attribute::SwiftError, Attribute::SwiftSelf, Attribute::SwiftAsync, Attribute::Nest}) {
+        if (call.getAttributes().hasParamAttr(index, attribute) || target.getAttributes().hasParamAttr(index, attribute))
+          return std::nullopt;
+      }
+      pointerIndex = index;
+    } else if (heapTransferScalarInt(paramType)) {
+      const bool narrowParam = paramType->getIntegerBitWidth() < 32;
+      for (Attribute::AttrKind attribute : {Attribute::ZExt, Attribute::SExt, Attribute::NoExt}) {
+        if (!narrowParam && call.getAttributes().hasParamAttr(index, attribute) != target.getAttributes().hasParamAttr(index, attribute))
+          return std::nullopt;
+      }
+      for (Attribute::AttrKind attribute : {Attribute::InReg, Attribute::ByVal, Attribute::ByRef, Attribute::InAlloca,
+          Attribute::StructRet, Attribute::Preallocated, Attribute::SwiftError, Attribute::SwiftSelf,
+          Attribute::SwiftAsync, Attribute::Nest}) {
+        if (call.getAttributes().hasParamAttr(index, attribute) || target.getAttributes().hasParamAttr(index, attribute))
+          return std::nullopt;
+      }
+    } else {
+      return std::nullopt;
+    }
+  }
+  return pointerIndex;
 }
 
 struct HeapBorrowProof {
@@ -93,8 +139,8 @@ struct HeapBorrowProof {
 
 // A borrowed argument can only reach local scalar accesses or the checked observer
 std::optional<HeapBorrowProof> heapTransferUses(Function &function, Module *runtime, Module &other, bool thread = false,
-                                                 const DenseMap<const Instruction *, uint64_t> *borrowedCalls = nullptr,
-                                                 const Instruction *root = nullptr) {
+                                                 const DenseMap<const Instruction *, HeapTransferCall> *borrowedCalls = nullptr,
+                                                 const Instruction *root = nullptr, unsigned pointerArg = 0) {
   // A changed signature cannot preserve musttail or block address semantics
   if (function.hasFnAttribute(Attribute::ReturnsTwice)) return std::nullopt;
   for (BasicBlock &block : function) {
@@ -123,7 +169,7 @@ std::optional<HeapBorrowProof> heapTransferUses(Function &function, Module *runt
   for (Instruction &instruction : copy->getEntryBlock())
     if (auto *slot = dyn_cast<AllocaInst>(&instruction); slot && isAllocaPromotable(slot)) allocas.push_back(slot);
   PromoteMemToReg(allocas, dominators);
-  Value *base = copy->getArg(0);
+  Value *base = pointerArg < copy->arg_size() ? copy->getArg(pointerArg) : nullptr;
   if (root) {
     auto found = mapping.find(root);
     base = found == mapping.end() ? nullptr : found->second;
@@ -132,6 +178,7 @@ std::optional<HeapBorrowProof> heapTransferUses(Function &function, Module *runt
   SmallVector<Value *, 16> pending{base};
   SmallPtrSet<Value *, 32> seen;
   SmallVector<Instruction *, 8> accesses;
+  RustHeapWrapperCache wrapperCache;
   uint64_t alignmentMask = 0;
   bool valid = true;
   unsigned work = 0;
@@ -149,22 +196,43 @@ std::optional<HeapBorrowProof> heapTransferUses(Function &function, Module *runt
         accesses.push_back(load);
       else if (auto *store = dyn_cast<StoreInst>(instruction); store && store->getPointerOperand() == value &&
                store->getValueOperand() != value && store->getValueOperand()->getType()->isIntegerTy()) accesses.push_back(store);
-      else if (auto *freeCall = dyn_cast<CallInst>(instruction); thread && cAllocatorCall(freeCall, "free") &&
+      else if (auto *rmw = dyn_cast<AtomicRMWInst>(instruction); rmw && rmw->getPointerOperand() == value &&
+               rmw->getValOperand() != value && rmw->getValOperand()->getType()->isIntegerTy()) accesses.push_back(rmw);
+      else if (auto *cas = dyn_cast<AtomicCmpXchgInst>(instruction); cas && cas->getPointerOperand() == value &&
+               cas->getNewValOperand() != value && cas->getCompareOperand()->getType()->isIntegerTy()) accesses.push_back(cas);
+      else if (auto *spill = dyn_cast<StoreInst>(instruction); spill && spill->getValueOperand() == value &&
+               isDeadStackSpill(*spill)) continue;
+      else if (auto *freeCall = dyn_cast<CallInst>(instruction); cAllocatorCall(freeCall, "free") &&
                freeCall->getArgOperand(0) == value) accesses.push_back(freeCall);
-      else if (auto *borrowedCall = dyn_cast<CallInst>(instruction); thread && borrowedCalls && borrowedCall && borrowedCall->arg_size() == 1 &&
-               borrowedCall->getArgOperand(0) == value && borrowedCalls->contains(original.lookup(borrowedCall))) {
-        uint64_t mask = borrowedCalls->lookup(original.lookup(borrowedCall));
-        if (mask && value->stripPointerCasts() != base) { valid = false; break; }
-        alignmentMask |= mask;
-        accesses.push_back(borrowedCall);
+      else if (auto *borrowedCall = dyn_cast<CallInst>(instruction); thread && borrowedCalls && borrowedCall) {
+        auto foundCall = borrowedCalls->find(original.lookup(borrowedCall));
+        if (foundCall != borrowedCalls->end() && foundCall->second.pointerArg < borrowedCall->arg_size() &&
+            borrowedCall->getArgOperand(foundCall->second.pointerArg) == value) {
+          uint64_t mask = foundCall->second.alignmentMask;
+          if (mask && !sameHeapBase(value, base)) { valid = false; break; }
+          alignmentMask |= mask;
+          accesses.push_back(borrowedCall);
+        } else { valid = false; break; }
       }
       else if (auto *address = dyn_cast<PtrToIntInst>(instruction)) {
         if (nullAddressOnly(*address)) continue;
         auto mask = guardedAlignmentMask(*address);
-        if (!mask || address->getPointerOperand()->stripPointerCasts() != base) { valid = false; break; }
+        if (!mask || !sameAlignedHeapBase(address->getPointerOperand(), base, *mask, function.getParent()->getDataLayout())) { valid = false; break; }
         alignmentMask |= *mask;
       }
       else if (auto *observerCall = dyn_cast<CallBase>(instruction); observerCall && heapObserverPointer(*observerCall, value, runtime, other)) continue;
+      else if (auto *nullCheck = dyn_cast<CallBase>(instruction); pureNullCheck(nullCheck, value)) continue;
+      else if (auto *preCheck = dyn_cast<CallBase>(instruction); preCheck && rustPreconditionCheck(*preCheck, value, work)) continue;
+      else if (auto *identityCall = dyn_cast<CallBase>(instruction); pureIdentityReturn(identityCall, value)) pending.push_back(identityCall);
+      else if (auto *wrapperCall = dyn_cast<CallBase>(instruction); wrapperCall && !wrapperCall->arg_empty() &&
+               wrapperCall->getArgOperand(0) == value && llvm::count(wrapperCall->args(), value) == 1) {
+        if (auto proof = rustHeapWrapper(*wrapperCall, wrapperCache)) {
+          const uint64_t mask = proof->width - 1;
+          if (mask && !sameAlignedHeapBase(value, base, mask, function.getParent()->getDataLayout())) { valid = false; break; }
+          alignmentMask |= mask;
+          accesses.push_back(wrapperCall);
+        } else { valid = false; break; }
+      }
       else if (auto *comparison = dyn_cast<ICmpInst>(instruction); comparison && nullComparison(*comparison, value)) continue;
       else if (isa<DbgInfoIntrinsic>(instruction)) continue;
       else { valid = false; break; }
@@ -180,19 +248,20 @@ std::optional<HeapBorrowProof> heapTransferUses(Function &function, Module *runt
 }
 
 struct HeapTransfers {
-  DenseMap<const Instruction *, uint64_t> calls;
+  DenseMap<const Instruction *, HeapTransferCall> calls;
   DenseMap<Function *, SmallVector<Instruction *, 8>> accesses;
+  DenseSet<const Function *> internalTargets;
 };
 
 struct HeapThreadTransfers {
-  DenseSet<const Instruction *> creates;
+  DenseMap<const Instruction *, uint64_t> creates;
   DenseMap<Function *, SmallVector<Instruction *, 8>> uses;
   DenseMap<const StoreInst *, const CallInst *> publications;
 };
 
 struct HeapPublication { const StoreInst *store; const LoadInst *load; };
 struct HeapPublicationScope {
-  Function *main;
+  Function *main = nullptr;
   DenseSet<const BasicBlock *> cyclic;
   std::unique_ptr<DominatorTree> dominators;
 };
@@ -229,7 +298,7 @@ std::optional<HeapPublicationScope> heapPublicationScope(Module &module) {
 // One private slot can publish one allocation before the only worker starts
 std::optional<HeapPublication> heapPublishedPointer(Function &worker, const CallInst &create,
                                                        const HeapPublicationScope &scope) {
-  Function *main = scope.main;
+  const Function *main = scope.main;
   if (worker.hasComdat() || create.getFunction() != main || scope.cyclic.contains(create.getParent()) ||
       !isa<ConstantPointerNull>(create.getArgOperand(3))) return std::nullopt;
   unsigned work = 0;
@@ -282,9 +351,9 @@ HeapThreadTransfers heapThreadTransfers(Module &module, const DenseSet<const Ins
     }
     if (!valid) continue;
     auto proof = heapTransferUses(worker, nullptr, module, true, &transfers.calls);
-    if (proof && !proof->alignmentMask) {
+    if (proof) {
       result.uses[&worker] = std::move(proof->accesses);
-      for (const Instruction *call : creates) result.creates.insert(call);
+      for (const Instruction *call : creates) result.creates[call] = proof->alignmentMask;
       continue;
     }
     if (!publicationScope || creates.size() != 1) continue;
@@ -295,7 +364,7 @@ HeapThreadTransfers heapThreadTransfers(Module &module, const DenseSet<const Ins
     proof = heapTransferUses(worker, nullptr, module, true, nullptr, publication->load);
     if (!proof || proof->alignmentMask) continue;
     result.uses[&worker] = std::move(proof->accesses);
-    result.creates.insert(create);
+    result.creates[create] = 0;
     result.publications[publication->store] = create;
   }
   return result;
@@ -305,8 +374,10 @@ std::string heapBorrowName(StringRef name) { return ("__wl_heap_borrow_" + name)
 std::string heapTargetName(StringRef name) { return ("__wl_heap_target_" + name).str(); }
 
 FunctionType *heapBorrowType(FunctionType *original) {
-  return FunctionType::get(original->getReturnType(),
-    {original->getParamType(0), Type::getInt64Ty(original->getContext()), Type::getInt64Ty(original->getContext())}, false);
+  SmallVector<Type *, 6> params(original->params());
+  params.push_back(Type::getInt64Ty(original->getContext()));
+  params.push_back(Type::getInt64Ty(original->getContext()));
+  return FunctionType::get(original->getReturnType(), params, false);
 }
 
 void makeHeapBorrowEntries(Module &module, HeapTransfers &transfers) {
@@ -316,15 +387,20 @@ void makeHeapBorrowEntries(Module &module, HeapTransfers &transfers) {
     return left->getName() < right->getName();
   });
   for (Function *target : targets) {
+    const bool isInternal = transfers.internalTargets.contains(target);
     Function *borrow = Function::Create(heapBorrowType(target->getFunctionType()),
-      GlobalValue::ExternalLinkage, heapBorrowName(target->getName()), module);
+      isInternal ? GlobalValue::InternalLinkage : GlobalValue::ExternalLinkage,
+      heapBorrowName(target->getName()), module);
     borrow->copyAttributesFrom(target);
     ValueToValueMapTy mapping;
-    mapping[target->getArg(0)] = borrow->getArg(0);
+    for (unsigned index = 0; index < target->arg_size(); ++index)
+      mapping[target->getArg(index)] = borrow->getArg(index);
     SmallVector<ReturnInst *, 8> returns;
     CloneFunctionInto(borrow, target, mapping, CloneFunctionChangeType::LocalChangesOnly, returns);
-    borrow->setVisibility(GlobalValue::HiddenVisibility);
-    borrow->setDSOLocal(true);
+    if (!isInternal) {
+      borrow->setVisibility(GlobalValue::HiddenVisibility);
+      borrow->setDSOLocal(true);
+    }
     borrow->setUnnamedAddr(GlobalValue::UnnamedAddr::None);
     SmallVector<Instruction *, 8> accesses;
     for (Instruction *access : transfers.accesses.lookup(target))
@@ -332,61 +408,92 @@ void makeHeapBorrowEntries(Module &module, HeapTransfers &transfers) {
     transfers.accesses.erase(target);
     transfers.accesses[borrow] = std::move(accesses);
 
-    // This hidden alias identifies the actual definition in the linked image
-    auto *alias = GlobalAlias::create(target->getValueType(), target->getAddressSpace(),
-      GlobalValue::ExternalLinkage, heapTargetName(target->getName()), target, &module);
-    alias->setVisibility(GlobalValue::HiddenVisibility);
-    alias->setDSOLocal(true);
+    if (!isInternal) {
+      // This hidden alias identifies the actual definition in the linked image
+      auto *alias = GlobalAlias::create(target->getValueType(), target->getAddressSpace(),
+        GlobalValue::ExternalLinkage, heapTargetName(target->getName()), target, &module);
+      alias->setVisibility(GlobalValue::HiddenVisibility);
+      alias->setDSOLocal(true);
+    }
   }
 }
 
 template <typename SourceMatches>
-HeapTransfers heapTransfers(Module &module, Module &peer, Module *runtime, SourceMatches sourceMatches, StringRef peerSource) {
+HeapTransfers heapTransfers(Module &module, Module *peer, Module *runtime, SourceMatches sourceMatches, StringRef peerSource) {
   HeapTransfers result;
-  if (!heapTransferModuleSafe(module) || !heapTransferModuleSafe(peer)) return result;
-  for (const GlobalValue &value : peer.global_values())
-    if (value.getName().starts_with("__wl_")) return result;
+  if (!heapTransferModuleSafe(module)) return result;
+  if (peer) {
+    if (!heapTransferModuleSafe(*peer)) return result;
+    if (llvm::any_of(peer->global_values(), [](const GlobalValue &value) { return value.getName().starts_with("__wl_"); }))
+      return result;
+  }
   auto peerMatches = [&](const DIFile *file) {
-    if (!file) return false;
+    if (!file || peerSource.empty()) return false;
     std::string name = file->getFilename().str();
     if (!name.empty() && name.front() != '/') name = (file->getDirectory() + "/" + name).str();
     return name == peerSource;
   };
   unsigned work = 0;
-  DenseMap<Function *, std::optional<uint64_t>> peerUses;
-  // Only direct calls to a definition in the other compiled unit are eligible
+  DenseMap<std::pair<Function *, unsigned>, std::optional<uint64_t>> peerUses;
+  DenseMap<std::pair<Function *, unsigned>, std::optional<HeapBorrowProof>> localUses;
+  // Direct calls to verified definitions in the peer or the same authored unit are eligible
   for (Function &function : module) {
     if (function.isDeclaration()) continue;
     auto *subprogram = function.getSubprogram();
     if (!subprogram || !sourceMatches(subprogram->getFile())) continue;
     for (BasicBlock &block : function) for (Instruction &instruction : block) {
       if (++work > siteLimit * 64) return HeapTransfers();
-      auto *call = dyn_cast<CallInst>(&instruction);
-      Function *declaration = call ? call->getCalledFunction() : nullptr;
-      Function *target = declaration && declaration->isDeclaration() ? peer.getFunction(declaration->getName()) : nullptr;
-      auto *origin = target ? target->getSubprogram() : nullptr;
+      auto *call = dyn_cast<CallBase>(&instruction);
+      Function *callee = call ? call->getCalledFunction() : nullptr;
       auto *location = instruction.getDebugLoc().get();
-      if (!target || !origin || !peerMatches(origin->getFile()) || !location || !sourceMatches(location->getFile()) ||
-          !heapTransferABI(*call, *target)) continue;
-      auto [proof, fresh] = peerUses.try_emplace(target, std::nullopt);
-      if (fresh) if (auto uses = heapTransferUses(*target, runtime, module)) proof->second = uses->alignmentMask;
-      if (!proof->second.has_value()) continue;
-      result.calls[call] = *proof->second;
+      if (!callee || !location || !sourceMatches(location->getFile())) continue;
+      if (peer && callee->isDeclaration() && isa<CallInst>(call)) {
+        Function *target = peer->getFunction(callee->getName());
+        auto *origin = target ? target->getSubprogram() : nullptr;
+        auto ptrArg = target ? heapTransferPointerArg(*call, *target, false) : std::nullopt;
+        if (!target || !origin || !peerMatches(origin->getFile()) || !ptrArg) continue;
+        auto [proof, fresh] = peerUses.try_emplace({target, *ptrArg}, std::nullopt);
+        if (fresh) if (auto uses = heapTransferUses(*target, runtime, module, false, nullptr, nullptr, *ptrArg))
+          proof->second = uses->alignmentMask;
+        if (!proof->second.has_value()) continue;
+        result.calls[call] = {*proof->second, *ptrArg, false};
+      } else if (!callee->isDeclaration() && callee != &function &&
+                 callee->getName() != "main" && !callee->getName().starts_with("__wl_")) {
+        auto *origin = callee->getSubprogram();
+        auto ptrArg = heapTransferPointerArg(*call, *callee, true);
+        if (!origin || !sourceMatches(origin->getFile()) || !ptrArg) continue;
+        auto [proof, fresh] = localUses.try_emplace({callee, *ptrArg}, std::nullopt);
+        if (fresh) proof->second = heapTransferUses(*callee, runtime, peer ? *peer : module, false, nullptr, nullptr, *ptrArg);
+        if (!proof->second.has_value()) continue;
+        const bool isInternal = callee->hasLocalLinkage();
+        if (!isInternal && !isa<CallInst>(call)) continue;
+        result.calls[call] = {proof->second->alignmentMask, *ptrArg, isInternal};
+        if (!result.accesses.contains(callee)) {
+          result.accesses[callee] = proof->second->accesses;
+          if (isInternal) result.internalTargets.insert(callee);
+        }
+      }
     }
   }
-  // A receiver is instrumented only when the peer contains a matching direct call
+  if (!peer) return result;
+  // A cross-unit receiver is instrumented only when the peer contains a matching direct call
   for (Function &function : module) {
-    if (function.isDeclaration() || function.arg_size() != 1) continue;
+    if (function.isDeclaration() || function.arg_size() == 0 || function.arg_size() > 4) continue;
     auto *subprogram = function.getSubprogram();
-    Function *declaration = peer.getFunction(function.getName());
+    Function *declaration = peer->getFunction(function.getName());
     if (!subprogram || !sourceMatches(subprogram->getFile()) || !declaration || !declaration->isDeclaration()) continue;
-    bool matched = false;
+    std::optional<unsigned> matchedArg;
     for (User *user : declaration->users()) {
       auto *call = dyn_cast<CallInst>(user);
-      if (call && call->getCalledFunction() == declaration && heapTransferABI(*call, function)) { matched = true; break; }
+      if (call && call->getCalledFunction() == declaration) {
+        if (auto ptrArg = heapTransferPointerArg(*call, function, false)) { matchedArg = *ptrArg; break; }
+      }
     }
-    if (!matched) continue;
-    if (auto uses = heapTransferUses(function, runtime, peer)) result.accesses[&function] = std::move(uses->accesses);
+    if (!matchedArg) continue;
+    if (auto uses = heapTransferUses(function, runtime, *peer, false, nullptr, nullptr, *matchedArg)) {
+      result.accesses[&function] = std::move(uses->accesses);
+      result.internalTargets.erase(&function);
+    }
   }
   return result;
 }

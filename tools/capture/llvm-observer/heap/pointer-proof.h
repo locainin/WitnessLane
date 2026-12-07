@@ -136,7 +136,7 @@ bool scopeScaffolding(Instruction &instruction) {
 }
 
 // Accept a local helper only when its complete body compares its argument to null
-bool pureNullCheck(CallBase *call, Value *pointer) {
+bool pureNullCheck(CallBase *call, const Value *pointer) {
   Function *target = call ? call->getCalledFunction() : nullptr;
   if (!target || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call->hasOperandBundles() ||
       target->isDeclaration() || !target->hasLocalLinkage() ||
@@ -145,9 +145,9 @@ bool pureNullCheck(CallBase *call, Value *pointer) {
       target->size() != 1 || target->getInstructionCount() > 64) return false;
   Function *copy = promotedHelper(*target);
   bool valid = copy->size() == 1;
-  Value *argument = copy->getArg(0);
-  Value *address = argument;
-  ICmpInst *comparison = nullptr;
+  const Value *argument = copy->getArg(0);
+  const Value *address = argument;
+  const ICmpInst *comparison = nullptr;
   for (Instruction &instruction : copy->getEntryBlock()) {
     if (scopeScaffolding(instruction)) continue;
     if (auto *cast = dyn_cast<PtrToIntInst>(&instruction); cast && address == argument &&
@@ -165,11 +165,40 @@ bool pureNullCheck(CallBase *call, Value *pointer) {
   return valid;
 }
 
+// A write-only non-escaping local alloca (e.g. rustc debug spill slot) never reads or leaks the stored pointer
+bool isDeadStackSpill(const StoreInst &store) {
+  if (store.isVolatile() || store.isAtomic()) return false;
+  const auto *slot = dyn_cast<AllocaInst>(store.getPointerOperand());
+  if (!slot || slot->getFunction() != store.getFunction()) return false;
+  unsigned work = 0;
+  for (const User *user : slot->users()) {
+    if (++work > siteLimit) return false;
+    if (const auto *write = dyn_cast<StoreInst>(user)) {
+      if (write->isVolatile() || write->isAtomic() || write->getPointerOperand() != slot ||
+          write->getValueOperand() == slot)
+        return false;
+      continue;
+    }
+    if (isa<DbgInfoIntrinsic>(user)) continue;
+    if (const auto *call = dyn_cast<CallBase>(user)) {
+      const Function *callee = call->getCalledFunction();
+      if (callee && callee->isIntrinsic() &&
+          (callee->getIntrinsicID() == Intrinsic::lifetime_start ||
+           callee->getIntrinsicID() == Intrinsic::lifetime_end))
+        continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 // An unchanged pointer returned by a local helper retains its allocation origin
-bool pureIdentityReturn(CallBase *call, Value *pointer) {
+bool pureIdentityReturn(CallBase *call, const Value *pointer) {
   Function *target = call ? call->getCalledFunction() : nullptr;
-  if (!target || !isa<CallInst>(call) || call->hasOperandBundles() || target->isDeclaration() ||
-      !target->hasLocalLinkage() || call->arg_size() != 1 || call->getArgOperand(0) != pointer ||
+  const bool trustedLinkage = target && (target->hasLocalLinkage() ||
+    (target->isDefinitionExact() && !target->hasComdat() && target->getName().starts_with("_R")));
+  if (!target || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call->hasOperandBundles() || target->isDeclaration() ||
+      !trustedLinkage || call->arg_size() != 1 || call->getArgOperand(0) != pointer ||
       !call->getType()->isPointerTy() || target->arg_size() != 1 ||
       !target->getArg(0)->getType()->isPointerTy() || target->size() != 1 ||
       target->getInstructionCount() > 64) return false;
@@ -177,11 +206,53 @@ bool pureIdentityReturn(CallBase *call, Value *pointer) {
   bool valid = true;
   for (Instruction &instruction : copy->getEntryBlock()) {
     if (scopeScaffolding(instruction)) continue;
+    if (auto *store = dyn_cast<StoreInst>(&instruction); store && isDeadStackSpill(*store)) continue;
     if (auto *ret = dyn_cast<ReturnInst>(&instruction); ret && ret->getReturnValue() == copy->getArg(0)) continue;
     valid = false;
   }
   copy->eraseFromParent();
   return valid;
+}
+
+bool sameHeapBase(Value *value, const Value *base) {
+  for (unsigned depth = 0; depth < 16 && value; ++depth) {
+    value = value->stripPointerCasts();
+    if (value == base) return true;
+    auto *call = dyn_cast<CallBase>(value);
+    if (!call || call->arg_empty() || !pureIdentityReturn(call, call->getArgOperand(0))) return false;
+    value = call->getArgOperand(0);
+  }
+  return value && value->stripPointerCasts() == base;
+}
+
+// A GEP whose byte delta is a multiple of (mask + 1) preserves the base allocation's alignment modulo (mask + 1)
+bool sameAlignedHeapBase(Value *value, const Value *base, uint64_t mask, const DataLayout &layout) {
+  if (!mask) return true;
+  for (unsigned depth = 0; depth < 16 && value; ++depth) {
+    value = value->stripPointerCasts();
+    if (value == base) return true;
+    if (auto *call = dyn_cast<CallBase>(value); call && !call->arg_empty() && pureIdentityReturn(call, call->getArgOperand(0))) {
+      value = call->getArgOperand(0);
+      continue;
+    }
+    if (auto *gep = dyn_cast<GetElementPtrInst>(value)) {
+      APInt constOffset(64, 0);
+      if (gep->accumulateConstantOffset(layout, constOffset)) {
+        if ((constOffset.getZExtValue() & mask) != 0) return false;
+        value = gep->getPointerOperand();
+        continue;
+      }
+      if (gep->getNumIndices() == 1) {
+        TypeSize step = layout.getTypeAllocSize(gep->getSourceElementType());
+        if (step.isScalable() || (step.getFixedValue() & mask) != 0) return false;
+        value = gep->getPointerOperand();
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+  return value && value->stripPointerCasts() == base;
 }
 
 // Check stack-only debug spills before accepting an observer helper
@@ -221,7 +292,7 @@ static bool observerScratch(Instruction &instruction, const DataLayout &layout) 
 }
 
 // A second definition or alias could change the resolved helper at link time
-static bool observerConflict(Module &module, StringRef name, FunctionType *type, CallingConv::ID cc) {
+static bool observerConflict(Module &module, StringRef name, const FunctionType *type, CallingConv::ID cc) {
   GlobalValue *value = module.getNamedValue(name);
   if (!value) return false;
   auto *function = dyn_cast<Function>(value);
@@ -272,7 +343,7 @@ static bool observerRuntimeEmit(Function &definition, Module &caller, Module &pe
       observerConflict(peer, definition.getName(), definition.getFunctionType(), definition.getCallingConv())) return false;
   Function *copy = promotedHelper(definition);
   bool valid = copy->size() == 1;
-  CallInst *site = nullptr;
+  const CallInst *site = nullptr;
   unsigned emitted = 0, returns = 0;
   for (Instruction &instruction : copy->getEntryBlock()) {
     if (observerScratch(instruction, copy->getParent()->getDataLayout())) continue;
@@ -309,7 +380,7 @@ static bool pointerObservationBody(Function &target, bool c, Module *runtime, Mo
   unsigned addressIndex = c ? 0 : 2, siteIndex = c ? 1 : 0;
   Function *copy = promotedHelper(target);
   bool valid = copy->size() == 1;
-  PtrToIntInst *bits = nullptr;
+  const PtrToIntInst *bits = nullptr;
   unsigned emitted = 0, returns = 0;
   const DataLayout &layout = copy->getParent()->getDataLayout();
   for (Instruction &instruction : copy->getEntryBlock()) {
@@ -402,4 +473,341 @@ std::unique_ptr<Module> heapTransferIR(Module &current, StringRef path, StringRe
       first.getOS() != Triple::Linux || second.getOS() != Triple::Linux ||
       first.getEnvironment() != Triple::GNU || second.getEnvironment() != Triple::GNU) return nullptr;
   return peer;
+}
+
+// Prove unambiguous stack (1) or global (2) non-heap origin without guessing across PHIs or loads
+unsigned knownNonHeapOrigin(const Value *pointer) {
+  const Value *current = pointer;
+  for (unsigned depth = 0; depth < 64 && current; ++depth) {
+    if (isa<AllocaInst>(current)) return 1;
+    if (isa<GlobalVariable>(current)) return 2;
+    if (const auto *gep = dyn_cast<GEPOperator>(current)) {
+      current = gep->getPointerOperand();
+    } else if (const auto *bitcast = dyn_cast<BitCastOperator>(current)) {
+      current = bitcast->getOperand(0);
+    } else if (const auto *addrCast = dyn_cast<AddrSpaceCastOperator>(current)) {
+      current = addrCast->getPointerOperand();
+    } else {
+      break;
+    }
+  }
+  return 0;
+}
+
+// Track local pointer uses and explicitly proved transfers without guessing from addresses
+struct RustHeapWrapper {
+  unsigned width;
+  unsigned mode;
+  unsigned order;
+  bool atomic;
+  bool isVolatile;
+};
+
+struct RustHeapWrapperCache {
+  DenseMap<std::pair<const Function *, unsigned>, bool> proofs;
+  unsigned work = 0;
+};
+
+bool wrapperOrdering(AtomicOrdering ordering, unsigned expected) {
+  switch (ordering) {
+    case AtomicOrdering::Monotonic: return expected == 0;
+    case AtomicOrdering::Acquire: return expected == 1;
+    case AtomicOrdering::Release: return expected == 2;
+    case AtomicOrdering::AcquireRelease: return expected == 3;
+    case AtomicOrdering::SequentiallyConsistent: return expected == 4;
+    default: return false;
+  }
+}
+
+// Address bits used only for an alignment or null test cannot escape
+bool wrapperAddressTest(PtrToIntInst &address) {
+  SmallVector<Value *, 4> pending{&address};
+  SmallPtrSet<Value *, 8> seen;
+  while (!pending.empty()) {
+    Value *value = pending.pop_back_val();
+    if (!seen.insert(value).second) continue;
+    if (seen.size() > 16) return false;
+    for (User *user : value->users()) {
+      if (auto *operation = dyn_cast<BinaryOperator>(user); operation && operation->getOpcode() == Instruction::And) {
+        pending.push_back(operation);
+      } else if (auto *comparison = dyn_cast<ICmpInst>(user); comparison && nullComparison(*comparison, value)) {
+        for (User *consumer : comparison->users())
+          if (!isa<CondBrInst>(consumer) && !(isa<ReturnInst>(consumer) && comparison->getType()->isIntegerTy(1))) return false;
+      } else if (!isa<DbgInfoIntrinsic>(user)) return false;
+    }
+  }
+  return true;
+}
+
+// Check the real helper bodies before optimization can discard a faulting read
+bool rustWrapperEffects(Function &target, const RustHeapWrapper &access, SmallPtrSetImpl<Function *> &active,
+                        DenseSet<Function *> &checked, unsigned &work) {
+  if (checked.contains(&target)) return true;
+  const bool trustedLinkage = target.hasLocalLinkage() ||
+    (target.isDefinitionExact() && !target.hasComdat() && target.getName().starts_with("_R"));
+  if (!active.insert(&target).second || !trustedLinkage || target.isDeclaration() || target.isVarArg() ||
+      target.arg_empty() || !target.getArg(0)->getType()->isPointerTy() || target.hasFnAttribute(Attribute::ReturnsTwice) ||
+      target.size() > 32 || target.getInstructionCount() > 512) return false;
+  Function *copy = promotedHelper(target);
+  bool valid = true;
+  Value *pointer = copy->getArg(0);
+  for (User *user : pointer->users()) {
+    auto *instruction = dyn_cast<Instruction>(user);
+    if (!instruction) { valid = false; break; }
+    if (auto *load = dyn_cast<LoadInst>(instruction); load && load->getPointerOperand() == pointer) continue;
+    if (auto *store = dyn_cast<StoreInst>(instruction); store && store->getPointerOperand() == pointer &&
+        store->getValueOperand() != pointer) continue;
+    if (auto *rmw = dyn_cast<AtomicRMWInst>(instruction); rmw && rmw->getPointerOperand() == pointer &&
+        rmw->getValOperand() != pointer) continue;
+    if (auto *spill = dyn_cast<StoreInst>(instruction); spill && spill->getValueOperand() == pointer &&
+        isDeadStackSpill(*spill)) continue;
+    if (auto *cast = dyn_cast<PtrToIntInst>(instruction); cast && wrapperAddressTest(*cast)) continue;
+    if (auto *comparison = dyn_cast<ICmpInst>(instruction); comparison && nullComparison(*comparison, pointer)) continue;
+    if (auto *call = dyn_cast<CallBase>(instruction); call && !call->arg_empty() && call->getArgOperand(0) == pointer &&
+        llvm::count(call->args(), pointer) == 1) continue;
+    if (!isa<DbgInfoIntrinsic>(instruction)) { valid = false; break; }
+  }
+  for (BasicBlock &block : *copy) {
+    if (block.hasAddressTaken()) valid = false;
+    for (Instruction &instruction : block) {
+      if (++work > siteLimit * 16) { valid = false; break; }
+      if (auto *load = dyn_cast<LoadInst>(&instruction)) {
+        if (isa<AllocaInst>(getUnderlyingObject(load->getPointerOperand())) && !load->isVolatile() && !load->isAtomic()) continue;
+        if (access.mode != 0 || load->getPointerOperand() != pointer || load->isVolatile() != access.isVolatile ||
+            load->isAtomic() != access.atomic || !load->getType()->isIntegerTy(access.width * 8)) valid = false;
+      } else if (auto *store = dyn_cast<StoreInst>(&instruction)) {
+        if (isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())) && !store->isVolatile() && !store->isAtomic()) continue;
+        if (access.mode != 1 || store->getPointerOperand() != pointer || store->isVolatile() != access.isVolatile ||
+            store->isAtomic() != access.atomic || !store->getValueOperand()->getType()->isIntegerTy(access.width * 8)) valid = false;
+      } else if (auto *rmw = dyn_cast<AtomicRMWInst>(&instruction)) {
+        if (access.mode != 2 || rmw->getPointerOperand() != pointer || rmw->isVolatile() != access.isVolatile ||
+            !access.atomic || !rmw->getValOperand()->getType()->isIntegerTy(access.width * 8)) valid = false;
+      } else if (auto *call = dyn_cast<CallBase>(&instruction)) {
+        Function *callee = call->getCalledFunction();
+        if (!callee || call->hasOperandBundles() || call->hasFnAttr(Attribute::ReturnsTwice) ||
+            (isa<CallInst>(call) && cast<CallInst>(call)->isMustTailCall())) { valid = false; continue; }
+        if (callee->isIntrinsic()) {
+          if (isa<DbgInfoIntrinsic>(call) || callee->getIntrinsicID() == Intrinsic::lifetime_start ||
+              callee->getIntrinsicID() == Intrinsic::lifetime_end ||
+              (!call->mayHaveSideEffects() && call->doesNotAccessMemory())) continue;
+          valid = false;
+        } else if (!callee->isDeclaration()) {
+          if (call->arg_empty() || call->getArgOperand(0) != pointer || llvm::count(call->args(), pointer) != 1 ||
+              !rustWrapperEffects(*callee, access, active, checked, work)) valid = false;
+        } else if (!call->doesNotReturn()) valid = false;
+      } else if (instruction.mayReadOrWriteMemory() || isa<IndirectBrInst>(instruction)) valid = false;
+    }
+    if (!valid) break;
+  }
+  copy->eraseFromParent();
+  active.erase(&target);
+  if (valid) checked.insert(&target);
+  return valid;
+}
+
+// Prove the selected ordering lowers to one operation under the checked alignment
+bool rustWrapperLowering(CallBase &call, const RustHeapWrapper &access, unsigned &work) {
+  Function *target = call.getCalledFunction();
+  SmallPtrSet<Function *, 8> active;
+  DenseSet<Function *> checked;
+  if (!target || !rustWrapperEffects(*target, access, active, checked, work)) return false;
+  ValueToValueMapTy mapping;
+  Function *copy = CloneFunction(target, mapping);
+  copy->addParamAttr(0, Attribute::getWithAlignment(copy->getContext(), Align(access.width)));
+  if (access.atomic) {
+    Value *order = call.getArgOperand(call.arg_size() - 1);
+    // Atomic wrappers have a nonempty, checked signature
+    copy->getArg(copy->getFunctionType()->getNumParams() - 1)->replaceAllUsesWith(order);
+  }
+  PassBuilder builder;
+  FunctionAnalysisManager functions;
+  LoopAnalysisManager loops;
+  CGSCCAnalysisManager cgscc;
+  ModuleAnalysisManager modules;
+  builder.registerFunctionAnalyses(functions);
+  builder.registerLoopAnalyses(loops);
+  builder.registerCGSCCAnalyses(cgscc);
+  builder.registerModuleAnalyses(modules);
+  builder.crossRegisterProxies(loops, functions, cgscc, modules);
+  bool valid = true;
+  for (unsigned iteration = 0; iteration < 16; ++iteration) {
+    CallBase *next = nullptr;
+    for (BasicBlock &block : *copy) for (Instruction &instruction : block) {
+      auto *candidate = dyn_cast<CallBase>(&instruction);
+      Function *callee = candidate ? candidate->getCalledFunction() : nullptr;
+      if (!next && callee && !callee->isDeclaration() && !callee->isIntrinsic()) next = candidate;
+    }
+    if (next) {
+      InlineFunctionInfo info;
+      if (!InlineFunction(*next, info).isSuccess()) { valid = false; break; }
+      functions.invalidate(*copy, PreservedAnalyses::none());
+    }
+    if (copy->getInstructionCount() > 512 || ++work > siteLimit * 16) { valid = false; break; }
+    FunctionPassManager passes;
+    if (auto error = builder.parsePassPipeline(passes, "sroa,instcombine,simplifycfg")) {
+      consumeError(std::move(error)); valid = false; break;
+    }
+    passes.run(*copy, functions);
+    if (!next) break;
+  }
+  const Instruction *operation = nullptr;
+  ReturnInst *returned = nullptr;
+  if (copy->size() != 1) valid = false;
+  for (BasicBlock &block : *copy) for (Instruction &instruction : block) {
+    if (isa<DbgInfoIntrinsic>(instruction)) continue;
+    if (auto *load = dyn_cast<LoadInst>(&instruction)) {
+      if (operation || access.mode != 0 || load->getPointerOperand() != copy->getArg(0) ||
+          load->isVolatile() != access.isVolatile || load->isAtomic() != access.atomic ||
+          !load->getType()->isIntegerTy(access.width * 8) || load->getAlign().value() > access.width ||
+          (access.atomic && !wrapperOrdering(load->getOrdering(), access.order))) valid = false;
+      operation = load;
+    } else if (auto *store = dyn_cast<StoreInst>(&instruction)) {
+      if (operation || access.mode != 1 || store->getPointerOperand() != copy->getArg(0) ||
+          store->isVolatile() != access.isVolatile || store->isAtomic() != access.atomic ||
+          store->getValueOperand() != copy->getArg(1) || store->getAlign().value() > access.width ||
+          (access.atomic && !wrapperOrdering(store->getOrdering(), access.order))) valid = false;
+      operation = store;
+    } else if (auto *rmw = dyn_cast<AtomicRMWInst>(&instruction)) {
+      if (operation || access.mode != 2 || rmw->getPointerOperand() != copy->getArg(0) ||
+          rmw->isVolatile() != access.isVolatile || !access.atomic ||
+          rmw->getValOperand() != copy->getArg(1) || !rmw->getValOperand()->getType()->isIntegerTy(access.width * 8) ||
+          rmw->getAlign().value() > access.width ||
+          !wrapperOrdering(rmw->getOrdering(), access.order)) valid = false;
+      operation = rmw;
+    } else if (auto *ret = dyn_cast<ReturnInst>(&instruction)) {
+      if (returned) valid = false;
+      returned = ret;
+    } else valid = false;
+  }
+  valid = valid && operation && returned && (access.mode == 1 ? returned->getReturnValue() == nullptr :
+                                                returned->getReturnValue() == operation);
+  functions.clear(*copy, copy->getName());
+  copy->eraseFromParent();
+  return valid;
+}
+
+std::optional<RustHeapWrapper> rustHeapWrapper(CallBase &call, RustHeapWrapperCache &cache) {
+  Function *target = call.getCalledFunction();
+  const bool trustedLinkage = target && (target->hasLocalLinkage() ||
+    (target->isDefinitionExact() && !target->hasComdat() && target->getName().starts_with("_R")));
+  if (!target || target->isDeclaration() || !trustedLinkage || target->isVarArg() || call.hasOperandBundles() ||
+      call.getFunctionType() != target->getFunctionType() || call.getCallingConv() != target->getCallingConv() ||
+      call.hasFnAttr(Attribute::ReturnsTwice) || (isa<CallInst>(call) && cast<CallInst>(call).isMustTailCall())) return std::nullopt;
+  Value *address = nullptr, *value = nullptr;
+  unsigned kind = 0;
+  bool isVolatile = false;
+  RustHeapWrapper access{};
+  if (rustPtrAccessCall(call, address, value, kind, isVolatile)) {
+    access.mode = kind == 4 ? 0 : 1;
+    access.isVolatile = isVolatile;
+  } else {
+    StringRef method;
+    bool boolean = false, pointer = false, supported = false;
+    if (!rustAtomicMethod(call, method, boolean, pointer, supported) || !supported || boolean || pointer) return std::nullopt;
+    const bool isRmw = method == "swap" || method == "fetch_add" || method == "fetch_sub" ||
+        method == "fetch_and" || method == "fetch_or" || method == "fetch_xor" ||
+        method == "fetch_nand" || method == "fetch_max" || method == "fetch_min";
+    if (method != "load" && method != "store" && !isRmw) return std::nullopt;
+    access.mode = method == "load" ? 0 : method == "store" ? 1 : 2;
+    if (call.arg_size() != (access.mode == 0 ? 2U : 3U)) return std::nullopt;
+    address = call.getArgOperand(0);
+    value = access.mode == 0 ? static_cast<Value *>(&call) : call.getArgOperand(1);
+    const int order = rustOrder(call.getArgOperand(call.arg_size() - 1));
+    if (order < 0 || (access.mode == 0 && (order == 2 || order == 3)) ||
+        (access.mode == 1 && (order == 1 || order == 3))) return std::nullopt;
+    access.order = static_cast<unsigned>(order);
+    access.atomic = true;
+    access.isVolatile = false;
+  }
+  if (!address || !address->getType()->isPointerTy() || address->getType()->getPointerAddressSpace() != 0 ||
+      call.arg_empty() || call.getArgOperand(0) != address || !value || !value->getType()->isIntegerTy()) return std::nullopt;
+  const unsigned bits = value->getType()->getIntegerBitWidth();
+  if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return std::nullopt;
+  access.width = bits / 8;
+  const unsigned key = bits | (access.mode << 8) | (static_cast<unsigned>(access.atomic) << 10) |
+    (static_cast<unsigned>(access.isVolatile) << 11) | (access.order << 12);
+  const auto id = std::make_pair(target, key);
+  auto found = cache.proofs.find(id);
+  if (found == cache.proofs.end()) {
+    if (cache.proofs.size() >= 128 || cache.work >= siteLimit * 16) return std::nullopt;
+    found = cache.proofs.insert({id, rustWrapperLowering(call, access, cache.work)}).first;
+  }
+  return found->second ? std::optional<RustHeapWrapper>(access) : std::nullopt;
+}
+
+// Verify a Rust UB precondition helper (e.g. read_volatile::precondition_check) only inspects
+// the pointer address (null/alignment) and never reads, writes, or escapes the pointer
+bool rustPreconditionBody(Function &target, SmallPtrSetImpl<Function *> &active, unsigned &work, unsigned depth = 0) {
+  const bool trustedLinkage = target.hasLocalLinkage() ||
+    (target.isDefinitionExact() && !target.hasComdat() && target.getName().starts_with("_R"));
+  if (depth > 4 || !active.insert(&target).second || !trustedLinkage || target.isDeclaration() ||
+      target.isVarArg() || target.arg_empty() || !target.getArg(0)->getType()->isPointerTy() ||
+      target.hasFnAttribute(Attribute::ReturnsTwice) || target.size() > 32 || target.getInstructionCount() > 512)
+    return false;
+  Function *copy = promotedHelper(target);
+  bool valid = true;
+  Value *pointer = copy->getArg(0);
+  for (User *user : pointer->users()) {
+    auto *instruction = dyn_cast<Instruction>(user);
+    if (!instruction) { valid = false; break; }
+    if (auto *cast = dyn_cast<PtrToIntInst>(instruction); cast && wrapperAddressTest(*cast)) continue;
+    if (auto *comparison = dyn_cast<ICmpInst>(instruction); comparison && nullComparison(*comparison, pointer)) continue;
+    if (auto *call = dyn_cast<CallBase>(instruction); call && !call->arg_empty() && call->getArgOperand(0) == pointer &&
+        llvm::count(call->args(), pointer) == 1) continue;
+    if (auto *store = dyn_cast<StoreInst>(instruction); store && store->getValueOperand() == pointer &&
+        isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())) && !store->isVolatile() && !store->isAtomic()) continue;
+    if (!isa<DbgInfoIntrinsic>(instruction)) { valid = false; break; }
+  }
+  for (BasicBlock &block : *copy) {
+    if (block.hasAddressTaken()) valid = false;
+    for (Instruction &instruction : block) {
+      if (++work > siteLimit * 16) { valid = false; break; }
+      if (auto *load = dyn_cast<LoadInst>(&instruction)) {
+        if (!isa<AllocaInst>(getUnderlyingObject(load->getPointerOperand())) || load->isVolatile() || load->isAtomic())
+          valid = false;
+      } else if (auto *store = dyn_cast<StoreInst>(&instruction)) {
+        if (!isa<AllocaInst>(getUnderlyingObject(store->getPointerOperand())) || store->isVolatile() || store->isAtomic())
+          valid = false;
+      } else if (auto *call = dyn_cast<CallBase>(&instruction)) {
+        Function *callee = call->getCalledFunction();
+        if (!callee || call->hasOperandBundles() || call->hasFnAttr(Attribute::ReturnsTwice) ||
+            (isa<CallInst>(call) && cast<CallInst>(call)->isMustTailCall())) { valid = false; continue; }
+        if (callee->isIntrinsic()) {
+          if (isa<DbgInfoIntrinsic>(call) || callee->getIntrinsicID() == Intrinsic::lifetime_start ||
+              callee->getIntrinsicID() == Intrinsic::lifetime_end ||
+              (!call->mayHaveSideEffects() && call->doesNotAccessMemory())) continue;
+          valid = false;
+        } else if (!callee->isDeclaration()) {
+          if (call->arg_empty() || call->getArgOperand(0) != pointer || llvm::count(call->args(), pointer) != 1 ||
+              !rustPreconditionBody(*callee, active, work, depth + 1)) valid = false;
+        } else if (!call->doesNotReturn()) {
+          valid = false;
+        }
+      } else if (instruction.mayReadOrWriteMemory() || isa<IndirectBrInst>(instruction)) {
+        valid = false;
+      }
+    }
+    if (!valid) break;
+  }
+  copy->eraseFromParent();
+  active.erase(&target);
+  return valid;
+}
+
+bool rustPreconditionCheck(CallBase &call, Value *pointer, unsigned &work) {
+  Function *target = call.getCalledFunction();
+  if (!target || !call.getType()->isVoidTy() || call.arg_empty() || call.getArgOperand(0) != pointer ||
+      llvm::count(call.args(), pointer) != 1 || call.hasOperandBundles() ||
+      call.getFunctionType() != target->getFunctionType() || call.getCallingConv() != target->getCallingConv() ||
+      call.hasFnAttr(Attribute::ReturnsTwice) || (isa<CallInst>(call) && cast<CallInst>(call).isMustTailCall()))
+    return false;
+  // Restrict to Rust standard library precondition helpers so C user functions are never skipped
+  const DISubprogram *subprogram = target->getSubprogram();
+  const DIFile *file = subprogram ? subprogram->getFile() : nullptr;
+  if (!file) return false;
+  std::string filename = file->getFilename().str();
+  if (!filename.empty() && filename.front() != '/') filename = (file->getDirectory() + "/" + filename).str();
+  if (!StringRef(filename).contains("/library/core/src/")) return false;
+  SmallPtrSet<Function *, 8> active;
+  return rustPreconditionBody(*target, active, work);
 }

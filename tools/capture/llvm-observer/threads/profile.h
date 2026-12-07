@@ -425,12 +425,12 @@ bool closedCThreadProfile(Module &module, SourceMatches sourceMatches, bool &lib
   if (libc) {
     if (!main->use_empty()) return false;
     // A loader probe must not resolve an application-defined interposer
-    for (const Function &function : module) {
-      if (!function.isDeclaration() && &function != main && !function.hasLocalLinkage()) return false;
-    }
-    for (const GlobalVariable &global : module.globals()) {
-      if (!global.isDeclaration() && !global.hasLocalLinkage() && !global.getName().starts_with("llvm.")) return false;
-    }
+    if (llvm::any_of(module, [main](const Function &function) {
+          return !function.isDeclaration() && &function != main && !function.hasLocalLinkage();
+        })) return false;
+    if (llvm::any_of(module.globals(), [](const GlobalVariable &global) {
+          return !global.isDeclaration() && !global.hasLocalLinkage() && !global.getName().starts_with("llvm.");
+        })) return false;
     // The recorder's provider check must call the system loader, not target code
     for (StringRef name : {"dlopen", "dlinfo", "dlclose", "dladdr", "getpid", "syscall", "__errno_location"}) {
       const GlobalValue *symbol = module.getNamedValue(name);

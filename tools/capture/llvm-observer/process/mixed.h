@@ -2,9 +2,9 @@
 // The receipt remains conditional on the linked objects and loaded providers
 
 struct MixedPeerObligation {
-  const CallBase *call;
-  const Function *target;
-  unsigned instructionIndex;
+  const CallBase *call = nullptr;
+  const Function *target = nullptr;
+  unsigned instructionIndex = 0;
   std::optional<unsigned> callbackArgument;
 };
 
@@ -119,8 +119,8 @@ bool mixedProcessPeerSignature(const Function &function) {
   };
   if (function.getCallingConv() != CallingConv::C || function.isVarArg() ||
       !role(function.getReturnType(), true)) return false;
-  for (const Argument &argument : function.args()) if (!role(argument.getType(), false)) return false;
-  return true;
+  return std::all_of(function.arg_begin(), function.arg_end(),
+                     [&](const Argument &argument) { return role(argument.getType(), false); });
 }
 
 class MixedProcessGraph {
@@ -182,8 +182,8 @@ class MixedProcessGraph {
       failClosure("mixed process declaration binding is unresolved");
       return nullptr;
     }
-    Module &peer = other(*function.getParent());
-    const auto *target = dyn_cast_or_null<Function>(peer.getNamedValue(function.getName()));
+    Module &peerModule = other(*function.getParent());
+    const auto *target = dyn_cast_or_null<Function>(peerModule.getNamedValue(function.getName()));
     if (!target || target->isDeclaration()) {
       failClosure(Twine("mixed process unverified external provider or absent peer: ") + function.getName());
       return nullptr;
@@ -305,7 +305,7 @@ public:
     checkModuleSafety(rust);
     if (!checkModuleClosure(c) || !checkModuleClosure(rust)) return closureReason;
     // Root exported and address-taken functions in both modules
-    for (Module *module : {&c, &rust}) for (const Function &function : *module)
+    for (const Module *module : {&c, &rust}) for (const Function &function : *module)
       if (!function.isDeclaration() && (!function.hasLocalLinkage() || function.hasAddressTaken()))
         if (!add(function)) return closureReason;
     for (size_t index = 0; index < pending.size(); ++index) {

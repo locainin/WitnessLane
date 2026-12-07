@@ -298,7 +298,10 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
     const char *heap_mode = NULL;
     if (heap) {
         if (kind == WITNESS_HEAP_FREE_ATTEMPT &&
-            heap->realloc_reason >= sizeof(realloc_reasons) / sizeof(realloc_reasons[0])) {
+            (heap->realloc_reason >= sizeof(realloc_reasons) / sizeof(realloc_reasons[0]) ||
+             heap->non_heap_provenance > 2 ||
+             (heap->non_heap_provenance && (heap->allocation_sequence || heap->allocation_thread ||
+                                            heap->operation != WITNESS_FREE_ATTEMPT || heap->realloc_reason || !heap->address)))) {
             atomic_fetch_add_explicit(&witness_events_dropped, 1, memory_order_relaxed);
             return 0;
         }
@@ -398,6 +401,8 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
                 buf_qu64(&buf, ",\"alignment\":", heap->layout_alignment);
                 buf_char(&buf, '}');
             }
+            if (heap->non_heap_provenance == 1) buf_str(&buf, ",\"provenance\":\"stack\"");
+            else if (heap->non_heap_provenance == 2) buf_str(&buf, ",\"provenance\":\"global\"");
             if (reason || heap->operation == WITNESS_REALLOC_ATTEMPT) buf_str(&buf, ",\"operation\":\"realloc\"");
             if (reason) buf_qstr(&buf, ",\"reason\":", reason);
             buf_char(&buf, '}');

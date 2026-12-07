@@ -53,7 +53,17 @@ try {
   // A build that stops early still reports that its evidence is incomplete
   await buildStream?.finishIncomplete();
   // Finish writing and transmitting the result before the guest powers off
-  await finishSerialResult(() => flushFrame({ type: "result", result: CaptureWorkerResultSchema.parse(result) }),
+  const validated = CaptureWorkerResultSchema.parse(result);
+  let wireFrame: { type: "result"; recordingEncoding?: "gzip"; result: typeof validated } = { type: "result", result: validated };
+  if (validated.recording !== null) {
+    const raw = Buffer.from(validated.recording, "utf8");
+    const compressed = gzipSync(raw, { level: 1 });
+    const encoded = compressed.toString("base64");
+    if (encoded.length < raw.length) {
+      wireFrame = { type: "result", recordingEncoding: "gzip", result: { ...validated, recording: encoded } };
+    }
+  }
+  await finishSerialResult(() => flushFrame(wireFrame),
     () => drainSerial(process.stdout.fd));
 } finally {
   process.off("SIGTERM", stop);

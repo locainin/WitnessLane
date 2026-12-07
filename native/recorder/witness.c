@@ -629,6 +629,16 @@ uint64_t witness_heap_foreign_free_attempt(const char *site, uint64_t address, u
         qualified ? WITNESS_HEAP_ALLOCATOR_C_MALLOC : WITNESS_HEAP_ALLOCATOR_NONE, 0, WITNESS_FREE_ATTEMPT);
 }
 
+uint64_t witness_heap_non_heap_free_attempt(const char *site, uint64_t address, unsigned provenance, int qualified) {
+    int saved_errno = errno;
+    const struct heap_observation observation = { .address = address, .allocation_sequence = 0,
+        .allocator = qualified ? WITNESS_HEAP_ALLOCATOR_C_MALLOC : WITNESS_HEAP_ALLOCATOR_NONE,
+        .non_heap_provenance = provenance, .operation = WITNESS_FREE_ATTEMPT };
+    uint64_t recorded = record_event(WITNESS_HEAP_FREE_ATTEMPT, site, 0, 0, NULL, NULL, NULL, NULL, &observation, NULL);
+    errno = saved_errno;
+    return recorded;
+}
+
 void witness_heap_free_complete(const char *site, uint64_t attempt_sequence, enum witness_release_outcome outcome) {
     if (!attempt_sequence) return;
     int saved_errno = errno;

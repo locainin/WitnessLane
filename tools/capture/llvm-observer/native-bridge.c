@@ -16,6 +16,49 @@ extern void *__libc_realloc(void *, size_t);
 extern void __libc_free(void *);
 #endif
 
+// Prototypes for compiler-inserted observer bridge entrypoints
+uint32_t __wl_heap_transfer_same(uint64_t actual, uint64_t canonical);
+void __wl_heap_transfer_unavailable(void);
+uint64_t __wl_heap_thread_available(uint64_t allocation);
+uint64_t __wl_heap_thread_borrow_origin(uint64_t *allocation_thread);
+uint64_t __wl_heap_thread_free_attempt(uint32_t id, uint64_t address, uint32_t language);
+void __wl_heap_thread_access(uint32_t id, uint64_t address, uint32_t width, uint32_t mode,
+                             uint32_t atomic, uint32_t language);
+uint64_t __wl_heap_allocate(uint32_t id, uint64_t address, uint64_t size, uint32_t zeroed, uint32_t language);
+uint64_t __wl_heap_free_attempt(uint32_t id, uint64_t address, uint64_t allocation_sequence, uint32_t language);
+uint64_t __wl_heap_non_heap_free_attempt(uint32_t id, uint64_t address, uint32_t provenance, uint32_t language);
+uint64_t __wl_heap_transfer_free_attempt(uint32_t id, uint64_t address, uint64_t allocation_sequence,
+                                         uint64_t allocation_thread, uint32_t language);
+void __wl_heap_free_complete(uint32_t id, uint64_t attempt_sequence, uint32_t language);
+uint64_t __wl_heap_realloc_attempt(uint32_t id, uint64_t address, uint64_t allocation_sequence,
+                                   uint64_t size, uint32_t language);
+uint64_t __wl_heap_realloc_result(uint32_t free_id, uint32_t alloc_id, uint64_t attempt_sequence,
+                                  uint64_t old_address, uint64_t old_base, uint64_t old_sequence, uint64_t address,
+                                  uint64_t size, uint32_t language);
+uint64_t __wl_rust_alloc_enter(uint32_t alloc_id, uint32_t free_id);
+void __wl_rust_alloc_leave(uint64_t previous);
+void __wl_rust_heap_allocate(uint64_t address, uint64_t size, uint64_t alignment);
+uint64_t __wl_rust_heap_free_attempt(uint64_t address, uint64_t size, uint64_t alignment);
+void __wl_rust_heap_free_complete(uint64_t attempt_sequence);
+uint64_t __wl_rust_heap_realloc_attempt(uint64_t address, uint64_t old_size, uint64_t alignment);
+void __wl_rust_heap_realloc_result(uint64_t attempt_sequence, uint64_t new_address, uint64_t new_size, uint64_t alignment);
+void __wl_heap_access(uint32_t id, uint64_t address, uint64_t allocation_sequence,
+                      uint32_t width, uint32_t mode, uint32_t atomic, uint32_t language);
+void __wl_heap_transfer_access(uint32_t id, uint64_t address, uint64_t allocation_sequence,
+                               uint64_t allocation_thread, uint32_t width, uint32_t mode, uint32_t atomic, uint32_t language);
+void __wl_record_memory(uint32_t kind, uint32_t id, uint32_t width, uint64_t value, uint64_t address);
+void __wl_record_compare_exchange(uint32_t id, uint32_t width, uint64_t expected,
+                                  uint64_t desired, uint64_t observed, uint64_t address,
+                                  uint32_t success, uint32_t success_order, uint32_t failure_order, uint32_t weak);
+void __wl_record_atomic_rmw(uint32_t id, uint32_t width, uint32_t operation,
+                            uint64_t operand, uint64_t observed, uint64_t result,
+                            uint64_t address, uint32_t order);
+void __wl_record_comparison(uint32_t id, uint32_t width, uint32_t predicate,
+                            uint64_t left, uint64_t right, uint32_t result);
+void __wl_record_callsite(uint32_t id);
+void __wl_record_module_load(uint32_t id, uint32_t phase, uint64_t value);
+void __wl_record_indirect_call(uint32_t id, uint64_t target);
+
 // Resolve the allocator pair without calling it or allocating probe state
 static int c_allocator_qualified(int zeroed) {
 #if defined(__GLIBC__)
@@ -110,35 +153,54 @@ static void live_alloc_release(void) {
     atomic_flag_clear_explicit(&live_alloc_lock, memory_order_release);
 }
 
+static void live_alloc_clear(uint64_t address) {
+    if (!address) return;
+    live_alloc_acquire();
+    size_t start = live_alloc_slot(address);
+    for (size_t offset = 0; offset < LIVE_ALLOC_CAPACITY; ++offset) {
+        size_t index = (start + offset) & (LIVE_ALLOC_CAPACITY - 1U);
+        struct live_alloc_entry *entry = &live_allocs[index];
+        if (entry->state == 0U) break;
+        if (entry->address == address) {
+            entry->address = 0;
+            entry->thread = 0;
+            entry->sequence = 0;
+            entry->domain = WITNESS_HEAP_ALLOCATOR_NONE;
+            entry->state = 2U;
+        }
+    }
+    live_alloc_release();
+}
+
 static void live_alloc_insert(uint64_t address, uint64_t thread, uint64_t sequence, enum witness_heap_allocator domain) {
     if (!address || !sequence || domain == WITNESS_HEAP_ALLOCATOR_NONE) return;
     live_alloc_acquire();
     size_t start = live_alloc_slot(address);
     size_t tombstone = LIVE_ALLOC_CAPACITY;
+    size_t empty = LIVE_ALLOC_CAPACITY;
     for (size_t offset = 0; offset < LIVE_ALLOC_CAPACITY; ++offset) {
         size_t index = (start + offset) & (LIVE_ALLOC_CAPACITY - 1U);
         struct live_alloc_entry *entry = &live_allocs[index];
         if (entry->state == 0U) {
-            size_t target = tombstone < LIVE_ALLOC_CAPACITY ? tombstone : index;
-            live_allocs[target] = (struct live_alloc_entry){ address, thread, sequence, domain, 1U };
-            live_alloc_release();
-            return;
+            empty = index;
+            break;
         }
-        if (entry->state == 1U && entry->address == address) {
+        if (entry->address == address) {
             *entry = (struct live_alloc_entry){ address, thread, sequence, domain, 1U };
             live_alloc_release();
             return;
         }
         if (entry->state == 2U && tombstone == LIVE_ALLOC_CAPACITY) tombstone = index;
     }
-    if (tombstone < LIVE_ALLOC_CAPACITY) {
-        live_allocs[tombstone] = (struct live_alloc_entry){ address, thread, sequence, domain, 1U };
+    size_t target = tombstone < LIVE_ALLOC_CAPACITY ? tombstone : empty;
+    if (target < LIVE_ALLOC_CAPACITY) {
+        live_allocs[target] = (struct live_alloc_entry){ address, thread, sequence, domain, 1U };
     }
     live_alloc_release();
 }
 
-static int live_alloc_take(uint64_t address, uint64_t *thread_out, uint64_t *sequence_out,
-                           enum witness_heap_allocator *domain_out) {
+static int live_alloc_take_inner(uint64_t address, int allow_freed, uint64_t *thread_out, uint64_t *sequence_out,
+                                 enum witness_heap_allocator *domain_out) {
     if (!address) return 0;
     live_alloc_acquire();
     size_t start = live_alloc_slot(address);
@@ -146,7 +208,7 @@ static int live_alloc_take(uint64_t address, uint64_t *thread_out, uint64_t *seq
         size_t index = (start + offset) & (LIVE_ALLOC_CAPACITY - 1U);
         struct live_alloc_entry *entry = &live_allocs[index];
         if (entry->state == 0U) break;
-        if (entry->state == 1U && entry->address == address) {
+        if ((entry->state == 1U || (allow_freed && entry->state == 2U)) && entry->address == address) {
             if (thread_out) *thread_out = entry->thread;
             if (sequence_out) *sequence_out = entry->sequence;
             if (domain_out) *domain_out = entry->domain;
@@ -157,6 +219,11 @@ static int live_alloc_take(uint64_t address, uint64_t *thread_out, uint64_t *seq
     }
     live_alloc_release();
     return 0;
+}
+
+static int live_alloc_take(uint64_t address, uint64_t *thread_out, uint64_t *sequence_out,
+                           enum witness_heap_allocator *domain_out) {
+    return live_alloc_take_inner(address, 0, thread_out, sequence_out, domain_out);
 }
 
 static int valid_rust_layout(uint64_t size, uint64_t alignment) {
@@ -228,7 +295,7 @@ uint64_t __wl_heap_thread_free_attempt(uint32_t id, uint64_t address, uint32_t l
     uint64_t live_thread = 0;
     uint64_t live_sequence = 0;
     enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
-    int live_found = live_alloc_take(address, &live_thread, &live_sequence, &live_domain);
+    int live_found = live_alloc_take_inner(address, 1, &live_thread, &live_sequence, &live_domain);
     // Only bind across allocator domains so escaped C-to-C pointers remain conservative
     if (!allocation && qualified && live_found && live_domain == WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL) {
         uint64_t self = witness_thread_id();
@@ -257,6 +324,7 @@ void __wl_heap_thread_access(uint32_t id, uint64_t address, uint32_t width, uint
 }
 
 uint64_t __wl_heap_allocate(uint32_t id, uint64_t address, uint64_t size, uint32_t zeroed, uint32_t language) {
+    if (address) live_alloc_clear(address);
     int saved_errno = errno;
     if (!witness_probe_enter()) { errno = saved_errno; return 0; }
     // Bit 2 marks a failed alignment while the lower bits select the allocator
@@ -293,7 +361,7 @@ uint64_t __wl_heap_free_attempt(uint32_t id, uint64_t address, uint64_t allocati
         uint64_t live_thread = 0;
         uint64_t live_sequence = 0;
         enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
-        int live_found = live_alloc_take(address, &live_thread, &live_sequence, &live_domain);
+        int live_found = live_alloc_take_inner(address, 1, &live_thread, &live_sequence, &live_domain);
         uint64_t resolved = qualified && address && heap_token_available(allocation_sequence) ? allocation_sequence : 0;
         uint64_t resolved_thread = 0;
         if (!resolved && qualified && live_found && live_domain == WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL) {
@@ -303,6 +371,41 @@ uint64_t __wl_heap_free_attempt(uint32_t id, uint64_t address, uint64_t allocati
         }
         sequence = witness_heap_free_attempt_layout(site, address, resolved, resolved_thread, 0, 0,
             qualified ? WITNESS_HEAP_ALLOCATOR_C_MALLOC : WITNESS_HEAP_ALLOCATOR_NONE, 0, WITNESS_FREE_ATTEMPT);
+    } else witness_record_dropped();
+    witness_probe_leave();
+    errno = saved_errno;
+    return sequence;
+}
+
+uint64_t __wl_heap_non_heap_free_attempt(uint32_t id, uint64_t address, uint32_t provenance, uint32_t language) {
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return 0; }
+    char site[64];
+    uint64_t sequence = 0;
+    if (heap_site(site, sizeof(site), "free", id, language)) {
+        int qualified = c_allocator_qualified(0);
+        sequence = witness_heap_non_heap_free_attempt(site, address, address && provenance <= 2 ? provenance : 0, qualified);
+    } else witness_record_dropped();
+    witness_probe_leave();
+    errno = saved_errno;
+    return sequence;
+}
+
+uint64_t __wl_heap_transfer_free_attempt(uint32_t id, uint64_t address, uint64_t allocation_sequence,
+                                         uint64_t allocation_thread, uint32_t language) {
+    if (!allocation_sequence || !allocation_thread) {
+        return __wl_heap_free_attempt(id, address, allocation_sequence, language);
+    }
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return 0; }
+    char site[64];
+    uint64_t sequence = 0;
+    if (heap_site(site, sizeof(site), "free", id, language)) {
+        int qualified = c_allocator_qualified(0);
+        uint64_t self = witness_thread_id();
+        uint64_t resolved_thread = allocation_thread == self ? 0 : allocation_thread;
+        sequence = witness_heap_foreign_free_attempt(site, address, qualified && address ? allocation_sequence : 0,
+            qualified && address ? resolved_thread : 0, qualified);
     } else witness_record_dropped();
     witness_probe_leave();
     errno = saved_errno;
@@ -355,6 +458,7 @@ uint64_t __wl_heap_realloc_result(uint32_t free_id, uint32_t alloc_id, uint64_t 
         if (old_address && address) (void)live_alloc_take(old_address, NULL, NULL, NULL);
     }
     if (address) {
+        live_alloc_clear(address);
         if (heap_site(site, sizeof(site), "alloc", alloc_id, language)) {
             sequence = witness_heap_allocate(site, address, size, qualified);
             if (qualified && size && sequence && !transfer_lost) {
@@ -378,6 +482,7 @@ void __wl_rust_alloc_leave(uint64_t previous) {
 }
 
 void __wl_rust_heap_allocate(uint64_t address, uint64_t size, uint64_t alignment) {
+    if (address) live_alloc_clear(address);
     uint32_t id = (uint32_t)(rust_alloc_sites >> 32);
     if (!id || !address || !size || !valid_rust_layout(size, alignment)) return;
     int saved_errno = errno;
@@ -398,7 +503,7 @@ uint64_t __wl_rust_heap_free_attempt(uint64_t address, uint64_t size, uint64_t a
     uint64_t live_thread = 0;
     uint64_t live_sequence = 0;
     enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
-    int live_found = live_alloc_take(address, &live_thread, &live_sequence, &live_domain);
+    int live_found = live_alloc_take_inner(address, 1, &live_thread, &live_sequence, &live_domain);
     if (!id || !address || !valid_rust_layout(size, alignment)) return 0;
     int saved_errno = errno;
     if (!witness_probe_enter()) { errno = saved_errno; return 0; }

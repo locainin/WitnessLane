@@ -50,6 +50,7 @@ struct heap_observation {
     enum witness_heap_allocator allocator;
     enum witness_release_outcome release_outcome;
     unsigned realloc_reason;
+    unsigned non_heap_provenance;
     enum witness_heap_attempt operation;
 };
 

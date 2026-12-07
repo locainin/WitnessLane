@@ -86,9 +86,12 @@ function ambiguousCCalls(root: SyntaxNode, plan: LockPlan): Set<string> {
 function isDefaultCCall(fn: SyntaxNode, args: SyntaxNode, defaults: Set<string>): boolean {
   const address = args.namedChildren[0];
   const target = address?.childForFieldName("argument");
+  const name = target?.type === "identifier" ? target.text :
+    target?.type === "subscript_expression" && target.childForFieldName("argument")?.type === "identifier"
+      ? target.childForFieldName("argument")!.text : null;
   return ["pthread_mutex_lock", "pthread_mutex_trylock", "pthread_mutex_unlock"].includes(fn.text) &&
     address?.type === "pointer_expression" && address.firstChild?.text === "&" &&
-    target?.type === "identifier" && defaults.has(target.text);
+    name !== null && defaults.has(name);
 }
 
 function noteUnsupportedCCall(fn: SyntaxNode, args: SyntaxNode, plan: LockPlan): void {

@@ -55,6 +55,7 @@ uint64_t witness_heap_free_attempt(const char *site, uint64_t address, uint64_t 
                                    int qualified, unsigned reason, enum witness_heap_attempt operation);
 uint64_t witness_heap_foreign_free_attempt(const char *site, uint64_t address, uint64_t allocation_sequence,
                                            uint64_t allocation_thread, int qualified);
+uint64_t witness_heap_non_heap_free_attempt(const char *site, uint64_t address, unsigned provenance, int qualified);
 uint64_t witness_heap_free_attempt_layout(const char *site, uint64_t address, uint64_t allocation_sequence,
                                           uint64_t allocation_thread, uint64_t layout_size, uint64_t layout_alignment,
                                           enum witness_heap_allocator allocator, unsigned reason,

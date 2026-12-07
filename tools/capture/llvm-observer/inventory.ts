@@ -32,7 +32,7 @@ export function compilerInventory(output: string, expected: Language, expectedPr
     summarySha256: z.literal(PROCESS_PROVIDER_PROFILE_SHA256),
     reason: z.string().min(1).max(512),
   });
-  const profile: Pick<CompilerInventory, "closedThreadProfile" | "libcThreadProfile" | "rustPthreadCustodyProfile" | "cThreadCustody"> = {};
+  const profile: Pick<CompilerInventory, "closedThreadProfile" | "libcThreadProfile" | "rustPthreadCustodyProfile" | "cThreadCustody" | "cJoinHandleCustody"> = {};
   for (const line of output.split("\n")) {
     if ((providerSummary || providerIncomplete) && line) throw new Error("Process provider summary must be last");
     if (line.startsWith("WL_PROCESS_PROVIDER_OBLIGATION ")) {
@@ -90,6 +90,11 @@ export function compilerInventory(output: string, expected: Language, expectedPr
       if (profile.cThreadCustody || expected !== "c") throw new Error("Invalid C thread custody profile");
       profile.cThreadCustody = CThreadCustodySchema.parse(parseUnambiguousJson(line.slice("WL_C_THREAD_CUSTODY ".length)));
     }
+    else if (line.startsWith("WL_C_JOIN_HANDLE_CUSTODY ")) {
+      if (profile.cJoinHandleCustody || expected !== "c") throw new Error("Invalid C join handle custody profile");
+      Object.assign(profile, z.strictObject({ cJoinHandleCustody: z.literal(true) })
+        .parse(parseUnambiguousJson(line.slice("WL_C_JOIN_HANDLE_CUSTODY ".length))));
+    }
     else if (line.startsWith("WL_THREAD_PROFILE ")) {
       if (profile.closedThreadProfile || expected !== "c") throw new Error("Invalid compiler thread profile");
       Object.assign(profile, z.strictObject({ closedThreadProfile: z.literal(true), libcThreadProfile: z.literal(true).optional() })
@@ -131,6 +136,10 @@ export function appendCompilerInventory(target: CompilerInventory, unit: Compile
   if (unit.cThreadCustody) {
     if ((unit.cThreadCustody.rustSourceSha256 === undefined) !== singleCUnit || target.cThreadCustody) throw new Error("Unexpected C thread custody profile");
     target.cThreadCustody = unit.cThreadCustody;
+  }
+  if (unit.cJoinHandleCustody) {
+    if (target.cJoinHandleCustody) throw new Error("Duplicate C join handle custody profile");
+    target.cJoinHandleCustody = true;
   }
   if (unit.processProviderEvidence) {
     if (target.processProviderEvidence) throw new Error("Duplicate process provider evidence");

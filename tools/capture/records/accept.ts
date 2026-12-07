@@ -75,6 +75,8 @@ export function accept(state: State, raw: RawRecord): boolean {
         ((raw.heap.kind === "heapallocate" || raw.heap.kind === "heapfreeattempt") &&
           (compiler.kind === "heapallocate" || compiler.kind === "heapfree") &&
           raw.heap.payload.allocator !== null && raw.heap.payload.allocator !== compiler.allocator) ||
+        (raw.heap.kind === "heapfreeattempt" && (compiler.kind !== "heapfree" ||
+          raw.heap.payload.provenance !== compiler.provenance)) ||
         (raw.heap.kind === "heapaccess" && (compiler.kind !== "heapaccess" ||
           compiler.widthBytes !== raw.heap.payload.widthBytes || compiler.operation !== raw.heap.payload.mode ||
           raw.heap.payload.atomicity !== (compiler.atomic ? "atomic" : "non-atomic")))) {

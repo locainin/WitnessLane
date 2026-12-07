@@ -85,10 +85,21 @@ function cMacroName(node: SyntaxNode): string | undefined {
   return node.childForFieldName("name")?.text;
 }
 
+function isDefaultArrayInitializer(value: SyntaxNode | null): boolean {
+  if (value?.type !== "initializer_list") return false;
+  const elements = value.namedChildren;
+  return elements.length > 0 && elements.every((element) => element.text === "PTHREAD_MUTEX_INITIALIZER");
+}
+
 function isDefaultDeclaration(node: SyntaxNode, declaration: SyntaxNode): boolean {
-  return node.parent?.type === "translation_unit" && node.childForFieldName("type")?.text === "pthread_mutex_t" &&
-    node.namedChildren.some((part) => part.type === "storage_class_specifier" && part.text === "static") &&
-    declaration.type === "init_declarator" && declaration.childForFieldName("value")?.text === "PTHREAD_MUTEX_INITIALIZER";
+  if (node.parent?.type !== "translation_unit" || node.childForFieldName("type")?.text !== "pthread_mutex_t" ||
+      !node.namedChildren.some((part) => part.type === "storage_class_specifier" && part.text === "static") ||
+      declaration.type !== "init_declarator") return false;
+  const target = declaration.childForFieldName("declarator");
+  const value = declaration.childForFieldName("value");
+  if (target?.type === "identifier") return value?.text === "PTHREAD_MUTEX_INITIALIZER";
+  return target?.type === "array_declarator" && target.childForFieldName("declarator")?.type === "identifier" &&
+    isDefaultArrayInitializer(value);
 }
 
 function collectCDeclarations(node: SyntaxNode, candidates: Set<string>, counts: Map<string, number>): void {

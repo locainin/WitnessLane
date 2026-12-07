@@ -19,6 +19,7 @@ __pycache__/
 
 # Local runtime state created by scripts/worker
 /.local-runs/
+/recordings/
 
 # Environment & OS / editor junk
 .env

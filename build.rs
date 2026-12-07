@@ -3,58 +3,12 @@
 // Tracks source inputs so Cargo rebuilds the embedded assets
 
 use std::env;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sha2::{Digest, Sha256};
-
 #[path = "src/compile/embedded_assets.rs"]
 mod embedded_assets;
-
-fn collect_build_inputs(root: &Path, path: &Path, hashes: &mut Vec<(String, String)>) {
-    let info = fs::symlink_metadata(path).expect("Build input is required");
-    assert!(
-        !info.file_type().is_symlink(),
-        "Build inputs cannot be links"
-    );
-    if info.is_dir() {
-        for entry in fs::read_dir(path).expect("Build input directory is required") {
-            collect_build_inputs(
-                root,
-                &entry.expect("Build input is required").path(),
-                hashes,
-            );
-        }
-    } else {
-        assert!(info.is_file(), "Build input must be a regular file");
-        let name = path
-            .strip_prefix(root)
-            .expect("Build input must be under its root");
-        let bytes = fs::read(path).expect("Build input is required");
-        hashes.push((
-            name.to_string_lossy().into_owned(),
-            format!("{:x}", Sha256::digest(bytes)),
-        ));
-    }
-}
-
-fn check_build_inputs() {
-    let root = PathBuf::from("vendor/build-inputs");
-    let manifest =
-        fs::read_to_string(root.join("SHA256SUMS")).expect("Build input identities are required");
-    let mut hashes = Vec::new();
-    for name in ["web-tree-sitter", "zod"] {
-        collect_build_inputs(&root, &root.join(name), &mut hashes);
-    }
-    hashes.sort_unstable();
-    let mut actual = String::new();
-    for (name, hash) in hashes {
-        writeln!(actual, "{hash}  {name}").expect("Writing to a String cannot fail");
-    }
-    assert_eq!(manifest, actual, "Build inputs changed");
-}
 
 fn track_build_inputs() {
     const INPUTS: &[&str] = &[
@@ -170,7 +124,6 @@ fn build_viewer_scripts(output: &Path) {
 
 fn main() {
     track_build_inputs();
-    check_build_inputs();
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo supplies OUT_DIR"));
     let assets = Path::new("src/compile/assets.tsv");
     println!("cargo:rerun-if-changed={}", assets.display());

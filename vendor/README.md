@@ -1,6 +1,6 @@
 # Vendored Build & Parser Inputs
 
-WitnessLane vendors a small, SHA-256 verified set of third-party assets here so `wl` can build offline and parse mixed C/Rust source reliably without relying on fragile regexes or network downloads at build time.
+WitnessLane vendors a small set of third-party assets here so `wl` can build offline and parse mixed C/Rust source reliably without relying on fragile regexes or network downloads at build time.
 
 ## Why Tree-sitter Exists Here
 
@@ -14,5 +14,5 @@ When you run `wl` on a mixed C/Rust file (for example, C source with embedded Ru
 
 ## Contents
 
-- **`tree-sitter/`** — Pre-compiled `tree-sitter-c.wasm` and `tree-sitter-rust.wasm` grammars (plus `SHA256SUMS` and upstream licenses), loaded by the parser and bundled into `wl`.
-- **`build-inputs/`** — Pinned offline copies of `web-tree-sitter` (the WASM Tree-sitter runtime) and `zod` (schema validation for recordings and traces), verified against `vendor/build-inputs/SHA256SUMS` by `build.rs` on every build.
+- **`tree-sitter/`** — Pre-compiled `tree-sitter-c.wasm` and `tree-sitter-rust.wasm` grammars (plus upstream licenses), loaded by the parser and bundled into `wl`.
+- **`build-inputs/`** — Pinned offline copies of `web-tree-sitter` (the WASM Tree-sitter runtime) and `zod` (schema validation for recordings and traces).

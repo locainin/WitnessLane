@@ -7,13 +7,14 @@
     "start": "bun run scripts/build-web.ts && bun src/server/main.ts",
     "build": "bun scripts/build-web.ts",
     "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.web-worker.json",
-    "test": "CI=true bun test --path-ignore-patterns 'target/**' tests/unit tests/integration",
-    "test:e2e": "playwright test",
-    "test:native": "bun scripts/test-native.ts",
+    "test": "CI=true bun tests/runners/test-unit.ts",
+    "test:e2e": "bun tests/runners/test-e2e.ts",
+    "test:native": "bun tests/runners/test-native.ts",
     "doctor": "bun scripts/doctor.ts",
     "check": "bun run typecheck && bun run test && bun run test:native && bun run test:e2e",
-    "release:check": "python3 scripts/main.py release",
-    "qualify:native": "python3 scripts/main.py qualify --cli-profile release --require-witnesses"
+    "release:check": "bun tests/runners/release-check.ts",
+    "leaderboard": "python3 Leaderboard/scripts/run.py",
+    "leaderboard:tsan": "python3 Leaderboard/scripts/run.py --tsan"
   },
   "dependencies": {
     "web-tree-sitter": "0.27.2",

@@ -51,6 +51,17 @@ Automatic review: 1 WitnessLane finding(s).
 ![WitnessLane Interactive GUI — Wait Cycle View](assets/gui-preview.png)
 
 <details>
+<summary><b>See a cross-language Data Race in Split View (Functions + Finding)</b></summary>
+
+<br/>
+
+WitnessLane detects C, Rust, and cross-FFI data races natively on stable Rust via vector clocks—connecting both racing threads directly to the conflicting memory range, byte-level overlap map, and source lines in a resizable split view:
+
+![WitnessLane Interactive GUI — Cross-Language Data Race](assets/gui-race.png)
+
+</details>
+
+<details>
 <summary><b>See a cross-language Use-After-Free in the GUI</b></summary>
 
 <br/>
@@ -68,13 +79,15 @@ Even when a process exits `0` because the allocator reused a freed address, Witn
 ![How WitnessLane Works](assets/architecture.png)
 
 1. **Tree-sitter AST Splitter ([`vendor/tree-sitter/`](vendor/tree-sitter/))** — Parses real C and Rust syntax trees to separate the host and embedded foreign units, masking excluded text with spaces while preserving every newline so both compilers keep exact original line numbers.
-2. **Shared LLVM Observer Pass ([`tools/capture/llvm-observer/`](tools/capture/llvm-observer/))** — Runs one LLVM IR plugin over both Clang and `rustc` before codegen. Proves cross-FFI pointer borrows and closed mutex custody on unmutated IR, then injects hooks around `malloc`/`calloc`/`realloc`/`free`, Rust `std::alloc`, memory accesses, threads, barriers, `pthread_mutex_t`, and `std::sync::Mutex`.
-3. **Allocation Generations & Lock-Free Recording ([`native/recorder/`](native/recorder/))** — Streams per-thread events through lock-free shared-memory slots (using direct Linux x86-64 syscalls at bootstrap). Every allocation mints a unique generation ID (`Gen #1`) that permanently retires on `free`, catching stale FFI reads even after same-address allocator reuse:
+2. **Shared LLVM Observer Pass & Link-Time Interposition ([`tools/capture/llvm-observer/`](tools/capture/llvm-observer/), [`native/generic/`](native/generic/))** — Runs one LLVM IR plugin over both Clang and `rustc` before codegen to instrument C and Rust memory accesses (including `memcpy`/`memmove`), atomics, barriers, and **unconditional `std::sync::Mutex::lock` / `try_lock` / `MutexGuard::drop` bodies** (catching macros, generics, indirect callbacks, and trait objects). At link time, `-Wl,--wrap=` interposes `pthread_create`/`pthread_join`/`pthread_detach`, `pthread_mutex_*`, and `malloc`/`calloc`/`realloc`/`free` process-wide so helper wrappers, function pointers, and FFI transfers cannot bypass observation.
+3. **Runtime Heap Shadow Table, Quarantine & Lock-Free Recording ([`native/recorder/`](native/recorder/))** — Streams per-thread events through lock-free shared-memory slots (using direct Linux x86-64 syscalls at bootstrap). Every allocation is tracked in a runtime interval shadow table with a monotonic generation ID (`Gen #1`) and bounded quarantine on `free`, resolving arbitrary pointer casts, mutable globals, interior pointers, and same-address allocator reuse across FFI:
 
 ![Allocation Generations — Catching Same-Address Reuse](assets/heap-generations.png)
 
-4. **Frozen Kernel Wait-Cycle Snapshots** — On stall deadline, the supervisor samples `/proc/<pid>/task` (`stat`, `wchan`, `syscall`) before and after stopping the process, confirms threads remain blocked on `SYS_futex`, reads target futex words, and cross-checks them against the SHA-256-linked native lock journal. Deadlocks are reported only for verified closed cycles.
+4. **Native Vector-Clock Data-Race Engine & Frozen Kernel Wait-Cycle Snapshots** — Replays the recorded synchronization graph (`pthread_create`/`join`, `std::thread`, mutex `unlock → lock` handoffs, barriers, and `release → acquire` / `seq_cst` atomics) with per-thread vector clocks to prove unordered overlapping byte accesses natively across C and Rust—no `--tsan-companion` required. On stall deadline, the supervisor samples `/proc/<pid>/task` (`stat`, `wchan`, `syscall`) before and after stopping the process, confirms threads remain blocked on `SYS_futex`, reads target futex words, and cross-checks them against the SHA-256-linked native lock journal to prove closed wait cycles.
 5. **Process Auditing & Honest Verdicts ([`native/loader-audit/`](native/loader-audit/))** — Audits `ld.lld` linking and tracks loaded libraries via Linux `LD_AUDIT`. Every check reports **Finding**, **No Counterexample**, **Incomplete** (when visibility/provenance is partial), or **Not Run / Unsupported**—and tags offline or unverified runs **Process-Unproved**.
+
+> Exploring the codebase? See [`src/README.md`](src/README.md) for a plain-English map of the ~50k-line architecture across the Rust CLI, analysis engine, browser GUI, and local server.
 
 ---
 
@@ -82,12 +95,12 @@ Even when a process exits `0` because the allocator reused a freed address, Witn
 
 | Family | Check | What WitnessLane Proves |
 | --- | --- | --- |
-| **Heap** | **Use after free** | Stale reads/writes on retired allocation generations, including same-address reuse and `realloc` moves across FFI. |
-| **Heap** | **Double free** | Releasing the same allocation generation twice across either language, including synchronized worker threads. |
-| **Heap** | **Invalid free** | Interior pointers, one-past-the-end pointers, cross-allocator releases (`malloc` vs. `std::alloc`), and Rust `Layout` mismatches. |
-| **Memory** | **Data race** | Unsynchronized overlapping accesses (native on certified C static globals; `--tsan-companion` in an isolated sandbox on stable Rust for cross-FFI races). |
+| **Heap** | **Use after free** | Stale reads/writes on retired or quarantined allocation generations, including same-address reuse, `realloc` moves, pointer casts, and mutable-global escapes across FFI. |
+| **Heap** | **Double free** | Releasing the same allocation generation twice across either language, including synchronized worker threads and custom allocator wrappers. |
+| **Heap** | **Invalid free** | Interior pointers, one-past-the-end pointers, stack/static frees, cross-allocator releases (`malloc` vs. `std::alloc`), and Rust `Layout` mismatches. |
+| **Memory** | **Data race** | Unsynchronized overlapping byte accesses **natively on stable Rust + C** across globals, heap, stack, struct fields, partial byte overlaps, and `memcpy` (plus optional `--tsan-companion` for an isolated second opinion). |
 | **Mutexes** | **Invalid mutex operation** | Non-owner unlocks (`EPERM`), error-check self-relocks (`EDEADLK`), destroy-while-locked (`EBUSY`), unowned default unlocks, and post-destroy ops. |
-| **Mutexes** | **Mutex deadlock** | Live closed wait cycles proved from frozen Linux futex snapshots across `pthread_mutex_t` (scalars, arrays, pointer tables, struct fields, verified Rust FFI peers) and `std::sync::Mutex`. |
+| **Mutexes** | **Mutex deadlock** | Live closed wait cycles proved from frozen Linux futex snapshots across `pthread_mutex_t` (including wrappers, macros, arrays, struct fields, and FFI peers) and `std::sync::Mutex` (including macros, generics, callbacks, and trait objects). |
 
 ---
 
@@ -95,8 +108,8 @@ Even when a process exits `0` because the allocator reused a freed address, Witn
 
 ![WitnessLane Compared to Other Tools](assets/tool-comparison.png)
 
-- **vs. [Deloxide](https://github.com/Emivvvvv/deloxide):** Deloxide requires rewriting your code around its custom tracked-lock API, lacks `trylock` in its C bindings, and only checks deadlocks. WitnessLane runs on **unmodified `pthread_mutex_t` and `std::sync::Mutex`**, catches live deadlocks *alongside* cross-FFI heap lifetime, invalid mutex ops, and data races, and gives you a unified source-linked replay viewer.
-- **vs. Clang ASan/TSan & Valgrind:** On stable Rust, Clang sanitizers only see the C half of the binary (full Rust TSan requires nightly `-Zbuild-std`). Meanwhile, TSan and Helgrind's lock-order graphs hang on real circular deadlocks, false-alarm on safe AB/BA lock reversals, and Helgrind triggers false positives on Rust's Linux futex primitives. WitnessLane covers both languages on **stable Rust** in one pass.
+- **vs. [Deloxide](https://github.com/Emivvvvv/deloxide):** Deloxide requires rewriting your code around its custom tracked-lock API, lacks `trylock` in its C bindings, and only checks deadlocks. WitnessLane runs on **unmodified `pthread_mutex_t` and `std::sync::Mutex`**, catches live deadlocks *alongside* cross-FFI heap lifetime, invalid mutex ops, and data races, and gives you a unified source-linked split-view replay GUI.
+- **vs. Clang ASan/TSan & Valgrind:** On stable Rust, Clang sanitizers only see the C half of the binary (full Rust TSan requires nightly `-Zbuild-std`). Meanwhile, TSan and Helgrind's lock-order graphs hang on real circular deadlocks, false-alarm on safe AB/BA lock reversals, and Helgrind triggers false positives on Rust's Linux futex primitives. WitnessLane covers both languages on **stable Rust** natively in one pass.
 
 ---
 
@@ -124,8 +137,8 @@ cd WitnessLane
 
 | Command / Flag | Purpose |
 | --- | --- |
-| `wl <file.c\|file.rs>` | Instrument both units, run once, print verdict, and open the local replay GUI. |
-| `wl --tsan-companion <file>` | Add an isolated LLVM-IR ThreadSanitizer companion run for cross-language data races. |
+| `wl <file.c\|file.rs>` | Instrument both units, run once, print verdict, and open the local split-view replay GUI. |
+| `wl --tsan-companion <file>` | Add an optional isolated LLVM-IR ThreadSanitizer companion run alongside native checks. |
 | `wl --env NAME=VAL <file>` | Pass an environment variable to the target process (repeatable). |
 | `wl --deadline SECONDS <file>` | Set the stall deadline before freezing threads for wait-cycle inspection. |
 | `wl --no-open <file>` | Print the terminal verdict and trace path without opening a browser tab. |
@@ -140,5 +153,5 @@ cd WitnessLane
 
 - **Single-file mixed C/Rust on Linux x86-64:** Built for standalone single-file FFI repros (C hosting Rust or Rust hosting C), not multi-crate workspaces or `dlopen` plugins.
 - **Single-run dynamic analysis:** Observes bugs reached on the executed schedule (up to 128 threads in wait snapshots; `--deadline` 1–60s).
-- **Strict FFI provenance (`Incomplete` over guessing):** Heap borrows require non-unwinding Linux SysV ABIs (`extern "C"` / `"system"` / `"sysv64"`) and track up to 4 levels of verified local helpers, aligned offsets, single-store private C slots, and direct `pthread_create` worker handoffs. `*-unwind` borrows, `inttoptr` roundtrips, indirect callbacks, mutable-global escapes, and custom C allocator wrappers across FFI are withheld as **Incomplete**.
-- **Primitives & trust model:** Covers `malloc`/`calloc`/`realloc`/`free`, Rust `std::alloc`, `pthread_mutex_t`, and `std::sync::Mutex` (not `Condvar`, `RwLock`, channels, or custom `#[global_allocator]`). Cross-FFI data races use `--tsan-companion` (requires Linux Bubblewrap / `bwrap`); the native target runs with your normal user permissions.
+- **Honest verdicts (`Incomplete` over guessing):** Runtime interposition, heap shadow tracking, and vector clocks prove defects without fragile static allow-lists, while missing process proof, dropped ring-buffer events, or unsupported primitives still surface honestly as **Incomplete** rather than falsely claiming clean.
+- **Primitives & trust model:** Covers `malloc`/`calloc`/`realloc`/`free`, Rust `std::alloc`, `pthread_create`/`join`/`detach`, `pthread_barrier_t`, `pthread_mutex_t`, `std::sync::Mutex`, and C/Rust atomics (not `Condvar`, `RwLock`, channels, or custom `#[global_allocator]`). The native target runs with your normal user permissions; the optional `--tsan-companion` runs isolated inside Linux Bubblewrap (`bwrap`).

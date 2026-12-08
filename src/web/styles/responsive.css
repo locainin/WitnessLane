@@ -25,7 +25,7 @@
   .source-content { max-height: 55vh; }
   .camera-tools { gap: .15rem; }
   .replay-upper { display: flex; flex: none !important; flex-direction: column; }
-  .recorded-graph { flex-direction: column; min-height: 18rem; }
+  .recorded-graph { flex-direction: column; min-height: 18rem; overflow: visible; }
   .timeline { min-height: 11rem; }
   .recorded-evidence { flex: none !important; min-height: 12rem; }
   .recorded-rows { flex: 0 1 auto; max-height: 18rem; }

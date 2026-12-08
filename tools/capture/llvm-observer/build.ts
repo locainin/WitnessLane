@@ -81,7 +81,8 @@ function rustFlags(tools: CompilerTools): string[] {
 async function plugin(context: BuildContext, tools: CompilerTools): Promise<string> {
   if (tools.plugin) return tools.plugin;
   if (!tools.llvmConfig || !tools.cxx) throw new Error("LLVM compiler observer tools are unavailable");
-  const config = await buildCommand(context, [tools.llvmConfig, "--version", "--cxxflags", "--ldflags", "--libs", "core", "passes"]);
+  // Do not pass --ldflags/--libs: static LLVM archives linked into observer.so duplicate cl::opt globals in opt
+  const config = await buildCommand(context, [tools.llvmConfig, "--version", "--cxxflags"]);
   const [version, ...flags] = config.stdout.trim().split(/\s+/);
   if (version !== "23.1.5") throw new Error("LLVM compiler observer requires the pinned LLVM 23.1.5 profile");
   const output = join(context.scratch, "observer.so");

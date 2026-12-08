@@ -79,7 +79,8 @@ function isBuildCachePreparation(argv: readonly string[], root: string): boolean
   return (!compilesTarget && (argv.includes(`${root}/observer-pass.cpp`) || argv.includes(`${root}/rust-mutex-sites.rs`))) ||
     (!compilesTarget && argv.includes("--print=crate-name")) ||
     (argv[0]?.endsWith("/llvm-config") === true &&
-      JSON.stringify(argv.slice(1)) === JSON.stringify(["--version", "--cxxflags", "--ldflags", "--libs", "core", "passes"]));
+      (JSON.stringify(argv.slice(1)) === JSON.stringify(["--version", "--cxxflags"]) ||
+        JSON.stringify(argv.slice(1)) === JSON.stringify(["--version", "--cxxflags", "--ldflags", "--libs", "core", "passes"])));
 }
 
 export function normalizeBuildPath(path: string, root: string): string | null {

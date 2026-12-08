@@ -103,10 +103,18 @@ def build_observer(staging):
         raise RuntimeError("The compiler observer requires Clang++ 23.1.5")
     if not qualified_opt(command("/usr/bin/opt", "--version")):
         raise RuntimeError("The compiler observer requires opt LLVM 23.1.5")
-    flags = shlex.split(command("/usr/bin/llvm-config", "--cxxflags", "--ldflags", "--libs", "core", "passes"))
+    # Do not pass --ldflags/--libs: static LLVM archives linked into observer.so duplicate cl::opt globals in opt
+    flags = shlex.split(command("/usr/bin/llvm-config", "--cxxflags"))
     observer = staging / "observer.so"
     subprocess.run(["/usr/bin/clang++", "-fPIC", "-shared", str(ROOT / "tools/capture/llvm-observer/pass.cpp"),
                     "-o", str(observer), *flags], cwd=ROOT, check=True, timeout=90)
+    probe = staging / ".observer-probe.ll"
+    probe.write_text("", encoding="utf-8")
+    try:
+        subprocess.run(["/usr/bin/opt", "-load-pass-plugin", str(observer), "-passes=no-op-module",
+                        "-disable-output", str(probe)], cwd=ROOT, check=True, timeout=30)
+    finally:
+        probe.unlink(missing_ok=True)
     return observer
 
 

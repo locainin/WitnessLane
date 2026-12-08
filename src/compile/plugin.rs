@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::assets;
 use super::c_preflight;
@@ -119,6 +120,34 @@ fn write_observer_deps(artifact: &Path, depfile: &Path, work_dir: &Path) {
     }
 }
 
+fn verify_observer_plugin(opt: &Path, plugin: &Path, work_dir: &Path) -> io::Result<()> {
+    let probe = tempfile::Builder::new()
+        .prefix(".observer-probe-")
+        .suffix(".ll")
+        .tempfile_in(work_dir)?;
+    let output = Command::new(opt)
+        .arg("-load-pass-plugin")
+        .arg(plugin)
+        .args(["-passes=no-op-module", "-disable-output"])
+        .arg(probe.path())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let detail = String::from_utf8_lossy(&output.stderr);
+    let summary = detail.trim();
+    Err(io::Error::other(format!(
+        "Compiler observer plugin failed to load in {} ({}): {}. Ensure your LLVM 23.1.5 opt supports -load-pass-plugin (shared libLLVM or a plugin-enabled build).",
+        opt.display(),
+        output.status,
+        if summary.is_empty() {
+            "no diagnostic output"
+        } else {
+            summary
+        }
+    )))
+}
+
 impl Builder<'_> {
     fn preprocess_observer_plugin(
         &mut self,
@@ -166,6 +195,7 @@ impl Builder<'_> {
         args.extend(plugin_flags);
         args.push(prefix_map);
         self.invoke(&tools.cxx, args)?;
+        verify_observer_plugin(&tools.opt, &built, self.directory)?;
         let stored = self.built_artifact(plugin_key, "observer.so", built)?;
         if let Ok(Some(fast_stored)) = self.store_fast_artifact(fast_key, "observer.so", &stored) {
             write_observer_deps(&fast_stored, depfile, self.directory);
@@ -174,19 +204,16 @@ impl Builder<'_> {
     }
 
     fn llvm_config_output(&mut self, tools: &CompilerTools) -> io::Result<String> {
+        // Pass plugins must NOT link LLVM libraries (--ldflags/--libs): on static LLVM builds
+        // (including the official LLVM 23.1.5 Linux tarball), linking libLLVM*.a into observer.so
+        // duplicates global cl::opt registrations and aborts inside opt's dlopen().
+        // Leaving LLVM symbols undefined resolves them directly against opt's loaded LLVM runtime.
         self.invoke(
             &tools.config,
-            [
-                "--version",
-                "--cxxflags",
-                "--ldflags",
-                "--libs",
-                "core",
-                "passes",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
+            ["--version", "--cxxflags"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
         )
     }
 
@@ -209,7 +236,7 @@ impl Builder<'_> {
         let normalized_prefix = format!("{prefix_option}=<work>=.");
         let prefix_map = format!("{prefix_option}={}=.", self.directory.display());
         let mut fast_inputs: Vec<&[u8]> = vec![
-            b"observer-plugin-fast-v1",
+            b"observer-plugin-fast-v2",
             flags_key.as_bytes(),
             normalized_prefix.as_bytes(),
             &source,
@@ -237,7 +264,7 @@ impl Builder<'_> {
         let (preprocessed_digest, depfile) =
             self.preprocess_observer_plugin(tools, &plugin_flags, &prefix_map)?;
         let mut plugin_inputs: Vec<&[u8]> = vec![
-            b"observer-plugin-v3",
+            b"observer-plugin-v4",
             flags_key.as_bytes(),
             normalized_prefix.as_bytes(),
             &source,

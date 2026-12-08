@@ -1,5 +1,5 @@
 /* A finding leads the inspector without crowding out the rest of the recording */
-.recorded-graph { display: flex; min-width: 0; }
+.recorded-graph { display: flex; min-width: 0; overflow: hidden; }
 .recorded-graph > .graph-pane { flex: 1 1 0; }
 .finding-scene { display: flex; flex: none; flex-direction: column; min-width: 0; max-height: clamp(18rem, 51vh, 31rem); overflow: auto; scrollbar-width: thin; padding: .8rem; border-bottom: 1px solid var(--border); }
 .finding-scene > :not(.finding-evidence) { flex: none; }

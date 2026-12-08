@@ -36,7 +36,7 @@ Point **`wl`** at a single mixed C/Rust file—no source rewrites, no custom loc
 ## See It In Action
 
 ```sh
-$ wl shutdown_cycle.c
+$ wl examples/deadlock/shutdown_cycle_ffi.rs
 Analyzing source...
 Compiling the selected source...
 Recording one execution...
@@ -87,7 +87,7 @@ Even when a process exits `0` because the allocator reused a freed address, Witn
 4. **Native Vector-Clock Data-Race Engine & Frozen Kernel Wait-Cycle Snapshots** — Replays the recorded synchronization graph (`pthread_create`/`join`, `std::thread`, mutex `unlock → lock` handoffs, barriers, and `release → acquire` / `seq_cst` atomics) with per-thread vector clocks to prove unordered overlapping byte accesses natively across C and Rust—no `--tsan-companion` required. On stall deadline, the supervisor samples `/proc/<pid>/task` (`stat`, `wchan`, `syscall`) before and after stopping the process, confirms threads remain blocked on `SYS_futex`, reads target futex words, and cross-checks them against the SHA-256-linked native lock journal to prove closed wait cycles.
 5. **Process Auditing & Honest Verdicts ([`native/loader-audit/`](native/loader-audit/))** — Audits `ld.lld` linking and tracks loaded libraries via Linux `LD_AUDIT`. Every check reports **Finding**, **No Counterexample**, **Incomplete** (when visibility/provenance is partial), or **Not Run / Unsupported**—and tags offline or unverified runs **Process-Unproved**.
 
-> Exploring the codebase? See [`src/README.md`](src/README.md) for a plain-English map of the ~50k-line architecture across the Rust CLI, analysis engine, browser GUI, and local server.
+> Want to try it right away? See [`examples/README.md`](examples/README.md) for **50 ready-to-run mixed C + Rust FFI programs** (40 cross-FFI defects + 10 false-positive controls). Exploring the codebase? See [`src/README.md`](src/README.md) for a plain-English map of the ~50k-line architecture across the Rust CLI, analysis engine, browser GUI, and local server.
 
 ---
 
@@ -151,7 +151,15 @@ cd WitnessLane
 
 ## Scope & Limitations
 
-- **Single-file mixed C/Rust on Linux x86-64:** Built for standalone single-file FFI repros (C hosting Rust or Rust hosting C), not multi-crate workspaces or `dlopen` plugins.
-- **Single-run dynamic analysis:** Observes bugs reached on the executed schedule (up to 128 threads in wait snapshots; `--deadline` 1–60s).
-- **Honest verdicts (`Incomplete` over guessing):** Runtime interposition, heap shadow tracking, and vector clocks prove defects without fragile static allow-lists, while missing process proof, dropped ring-buffer events, or unsupported primitives still surface honestly as **Incomplete** rather than falsely claiming clean.
-- **Primitives & trust model:** Covers `malloc`/`calloc`/`realloc`/`free`, Rust `std::alloc`, `pthread_create`/`join`/`detach`, `pthread_barrier_t`, `pthread_mutex_t`, `std::sync::Mutex`, and C/Rust atomics (not `Condvar`, `RwLock`, channels, or custom `#[global_allocator]`). The native target runs with your normal user permissions; the optional `--tsan-companion` runs isolated inside Linux Bubblewrap (`bwrap`).
+- **Compiled-ahead-of-time C, Rust, and mixed C/Rust on Linux x86-64:** Native coverage covers application C and Rust source supplied to WitnessLane and compiled into the target **before the target starts** (standalone single-file FFI repros—not multi-crate workspaces, separately built libraries, runtime-generated code, or `dlopen` modules). When an unobserved module may affect a participating thread or object, dependent conclusions stay **Incomplete**.
+- **Positive defect witnesses vs. whole-process clean claims:**
+  - **Local positive witness (`Finding`):** In a directly supervised capture with a verified executable and build receipt and no observed process boundary, a complete local defect witness (generation-backed heap UAF/double-free/invalid-free, mutex misuse, frozen futex wait-cycle deadlock, or launch-closed native data race) reports **`Finding`**, with any remaining whole-process coverage gap noted alongside.
+  - **Whole-process clean claim (`No Counterexample`):** Claiming absence of counterexamples with full process coverage additionally requires verified `LD_AUDIT` loaded-object closure, untruncated channels, and compiler process-boundary coverage across every compiled unit. Otherwise checks without a finding remain **`Incomplete`** rather than claiming clean.
+  - **Imported recordings:** Offline/imported traces cannot authenticate their producer and withhold automatic findings (**`Process-Unproved`**) while keeping raw diagnostics inspectable.
+- **Supported primitives:** glibc `malloc`/`calloc`/`realloc`/`free` (nonzero `realloc` sizes; no custom `#[global_allocator]` or interposed allocators), standard Rust `std::alloc`, `pthread_create`/`join`/`detach`, `pthread_barrier_t`, private `pthread_mutex_t` (default, normal, error-checking, recursive), `std::sync::Mutex` (futex backend), and C/Rust atomics.
+- **Explicitly out of scope:**
+  - Stack-variable lifetimes (use-after-return / stack-use-after-scope) and general spatial bounds checking (buffer overflows)
+  - Application-level concurrency/protocol bugs: ABA, lost updates made with legal atomics, write skew, quorum violations, and stale authorization
+  - Starvation, livelock, and deadlocks involving unmodeled synchronization (`Condvar`, `RwLock`, channels, spinlocks)
+  - Schedule exploration / exhaustive interleaving search or claims about unobserved executions (single-run dynamic analysis; up to 128 threads in wait snapshots; `--deadline` 1–60s)
+- **Trust model:** The native target runs with your normal user permissions; the optional `--tsan-companion` runs isolated inside Linux Bubblewrap (`bwrap`).

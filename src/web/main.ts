@@ -4,8 +4,7 @@
 
 import type { Inspection } from "../core/source/protocol";
 import { canonicalize, SourceError } from "../core/source/input";
-import { recordingEvidence, type Recording } from "../core/recording";
-import { maximumAnalysisBytes, readAnalysisDocument } from "../core/recording/analysis-input";
+import { MAX_RECORDING_DOCUMENT_BYTES, readRecording, recordingEvidence, type Recording } from "../core/recording";
 import { hasSession, inspectSource } from "./api";
 import { AutoInspect } from "./workspace/auto-inspect";
 import { createCaptureWorkflow } from "./capture/workflow";
@@ -174,7 +173,7 @@ function renderActiveView(): void {
     const origin = run.provenance === "supervised" ? "Captured here" : "Imported";
     const historical = run.revision === state.document.revision ? null : "Historical run";
     runContextLabel.textContent = [boundedText(run.name, 255), origin, `Recorded outcome: ${recordedOutcome(run.recording)}`,
-      historical, run.importNotice].filter(Boolean).join(" · ");
+      historical].filter(Boolean).join(" · ");
   }
   detection.hidden = !map;
   detection.textContent = mapDetection.textContent;
@@ -315,7 +314,8 @@ async function importRecording(name: string, read: () => Promise<string> | strin
   dispatch({ type: "import/started", id });
   resumeInterruptedInspection(interrupted);
   try {
-    const { recording, recordingText, retiredModels } = await readAnalysisDocument(await read(), provenance);
+    const recordingText = await read();
+    const recording = await readRecording(recordingText, provenance);
     const sources = recordingEvidence(recording).bundle.sources;
     const original = recordedSource(recording);
     if (!original) throw new Error("Recording does not include source text.");
@@ -329,8 +329,7 @@ async function importRecording(name: string, read: () => Promise<string> | strin
     if (state.importing?.id !== id || state.importing.revision !== state.document.revision) return;
     // Source and recording become visible together after validation
     const run: WorkspaceRun = { key: crypto.randomUUID(), runId: recordingEvidence(recording).bundle.runId, revision: null,
-      source: originalText, recording, text: recordingText, name, provenance, workerGeneration: null, capturePlanId: null,
-      ...(retiredModels ? { importNotice: "Retired application rules were ignored" } : {}) };
+      source: originalText, recording, text: recordingText, name, provenance, workerGeneration: null, capturePlanId: null };
     scheduler.cancelPending();
     dispatch({ type: "import/committed", id, run });
     scheduleInspection();
@@ -343,16 +342,16 @@ recordingFile.addEventListener("change", () => {
   const selected = recordingFile.files?.[0]; recordingFile.value = "";
   if (!selected) return;
   void importRecording(selected.name, async () => {
-    if (selected.size > maximumAnalysisBytes) throw new Error("Analysis input exceeds the storage limit.");
+    if (selected.size > MAX_RECORDING_DOCUMENT_BYTES) throw new Error("Recording exceeds the storage limit.");
     return decodeRecording(await selected.arrayBuffer());
   });
 });
 
 function embeddedText(node: HTMLElement): string {
   const encoded = node.textContent ?? "";
-  if (encoded.length > Math.ceil(maximumAnalysisBytes / 3) * 4) throw new Error("Analysis input exceeds the storage limit.");
+  if (encoded.length > Math.ceil(MAX_RECORDING_DOCUMENT_BYTES / 3) * 4) throw new Error("Recording exceeds the storage limit.");
   const binary = atob(encoded);
-  if (binary.length > maximumAnalysisBytes) throw new Error("Analysis input exceeds the storage limit.");
+  if (binary.length > MAX_RECORDING_DOCUMENT_BYTES) throw new Error("Recording exceeds the storage limit.");
   return decodeRecording(Uint8Array.from(binary, (char) => char.charCodeAt(0)).buffer);
 }
 

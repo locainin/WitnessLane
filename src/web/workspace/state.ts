@@ -41,7 +41,6 @@ export interface WorkspaceRun {
   revision: number | null;
   source: string;
   recording: Recording;
-  importNotice?: string;
   text: string;
   name: string;
   provenance: "imported" | "supervised";

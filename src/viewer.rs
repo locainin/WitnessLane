@@ -44,7 +44,6 @@ fn write_viewer_with_options(
     let input = crate::recording::json::from_slice(&bytes).map_err(io::Error::other)?;
     // Exported companions contain two recordings that the viewer validates separately
     if bytes.len() > usize::try_from(MAX_RECORDING).unwrap_or(usize::MAX)
-        && input.get("analysisFormat").is_none()
         && input
             .get("recordingFormat")
             .and_then(serde_json::Value::as_u64)

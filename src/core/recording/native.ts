@@ -11,7 +11,7 @@ import { canonicalJson, sha256, TraceError, validateTraceValue, type TraceBundle
 import type { RecordingProvenance } from "./input";
 import { freezeSnapshot } from "../trace/snapshot";
 import { assessProvenanceWire, provenanceEventsMatchRaw, rawHasProvenance, type ProvenanceWireAssessment } from "./provenance";
-import { RecordedBuildReceiptSchema, recordedBuildReceipt, recordedBuildReceiptV1, recordedBuildRoot,
+import { RecordedBuildReceiptSchema, recordedBuildReceipt, recordedBuildRoot,
   recordedBuildAuditAuxiliariesMatch, type RecordedBuildReceipt } from "./build-receipt";
 import { BuildProofV2Schema, buildProofConsistency, type BuildProofV2, type SemanticConsistency } from "./build-proof-v2";
 import { peerLinkProofMatchesClaims } from "./peer-link-proof";
@@ -243,29 +243,22 @@ export async function validateNativeTraceValue(input: unknown, provenance: Recor
     const receipt = parsed.data.buildReceipt;
     const audit = timeline.bundle.commandAudit;
     const root = audit && recordedBuildRoot(audit);
-    if (receipt.version === 1) {
-      const expected = audit && root && await recordedBuildReceiptV1(audit, root, receipt.dependencies, receipt.tools);
-      if (!expected || expected.sha256 !== receipt.sha256 || JSON.stringify(expected.commands) !== JSON.stringify(receipt.commands)) {
+    const { sha256: identity, ...body } = receipt;
+    const languages = timeline.bundle.sources.filter(({ id }) => id === "c" || id === "rust");
+    if (await sha256(canonicalJson(body)) !== identity ||
+        receipt.units.some((unit) => !languages.some((source) => source.id === unit.language && source.sha256 === unit.sourceSha256)) ||
+        (receipt.completeness.units && receipt.units.length !== languages.length) ||
+        (receipt.executableSha256 !== null && receipt.executableSha256 !== parsed.data.binarySha256)) {
+      throw new TraceError("Invalid recorded build receipt");
+    }
+    if (audit) {
+      const units = receipt.units.map(({ invocationSha256: _invocationSha256, ...unit }) => unit);
+      const expected = root && await recordedBuildReceipt(audit, root, receipt.dependencies, receipt.tools,
+        { units, ...(receipt.executableSha256 ? { executableSha256: receipt.executableSha256 } : {}) });
+      if (!expected || !root || !await recordedBuildAuditAuxiliariesMatch(audit, root, receipt) ||
+          expected.invocationSha256 !== receipt.invocationSha256 ||
+          canonicalJson(expected.units) !== canonicalJson(receipt.units) || expected.completeness.units !== receipt.completeness.units) {
         throw new TraceError("Invalid recorded build receipt");
-      }
-    } else {
-      const { sha256: identity, ...body } = receipt;
-      const languages = timeline.bundle.sources.filter(({ id }) => id === "c" || id === "rust");
-      if (await sha256(canonicalJson(body)) !== identity ||
-          receipt.units.some((unit) => !languages.some((source) => source.id === unit.language && source.sha256 === unit.sourceSha256)) ||
-          (receipt.completeness.units && receipt.units.length !== languages.length) ||
-          (receipt.executableSha256 !== null && receipt.executableSha256 !== parsed.data.binarySha256)) {
-        throw new TraceError("Invalid recorded build receipt");
-      }
-      if (audit) {
-        const units = receipt.units.map(({ invocationSha256: _invocationSha256, ...unit }) => unit);
-        const expected = root && await recordedBuildReceipt(audit, root, receipt.dependencies, receipt.tools,
-          { units, ...(receipt.executableSha256 ? { executableSha256: receipt.executableSha256 } : {}) });
-        if (!expected || !root || !await recordedBuildAuditAuxiliariesMatch(audit, root, receipt) ||
-            expected.invocationSha256 !== receipt.invocationSha256 ||
-            canonicalJson(expected.units) !== canonicalJson(receipt.units) || expected.completeness.units !== receipt.completeness.units) {
-          throw new TraceError("Invalid recorded build receipt");
-        }
       }
     }
   }

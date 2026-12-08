@@ -15,12 +15,6 @@ export type RecordedBuildTools = z.infer<typeof RecordedBuildToolsSchema>;
 export const RecordedBuildToolVersionsSchema = z.strictObject({ clang: digest.optional(), opt: digest.optional(),
   rustc: digest.optional(), rustDriver: digest.optional(), linker: digest.optional() });
 export type RecordedBuildToolVersions = z.infer<typeof RecordedBuildToolVersionsSchema>;
-const safeDependencyKey = z.string().min(1).max(128)
-  .refine((key) => key !== "__proto__" && key !== "constructor" && key !== "prototype");
-const RecordedBuildReceiptV1Schema = z.strictObject({ version: z.literal(1),
-  commands: z.array(z.array(z.string().min(1).max(2048)).min(1)).min(1),
-  dependencies: z.record(safeDependencyKey, digest), tools: RecordedBuildToolsSchema, sha256: digest })
-  .refine((receipt) => utf8ByteLength(JSON.stringify(receipt)) <= 65_536);
 export const RecordedBuildUnitInputSchema = z.strictObject({ language: z.enum(["c", "rust"]),
   sourceSha256: digest, irSha256: digest, compilerSha256: digest, driverSha256: digest.optional() });
 export type RecordedBuildUnitInput = z.infer<typeof RecordedBuildUnitInputSchema>;
@@ -64,7 +58,7 @@ const RecordedBuildReceiptV2Schema = z.strictObject({ version: z.literal(2),
     context.addIssue({ code: "custom", message: "Invalid build receipt completeness or identities" });
   }
 });
-export const RecordedBuildReceiptSchema = z.discriminatedUnion("version", [RecordedBuildReceiptV1Schema, RecordedBuildReceiptV2Schema]);
+export const RecordedBuildReceiptSchema = RecordedBuildReceiptV2Schema;
 export type RecordedBuildReceipt = z.infer<typeof RecordedBuildReceiptSchema>;
 
 function validRoot(root: string): boolean {
@@ -79,8 +73,7 @@ function isBuildCachePreparation(argv: readonly string[], root: string): boolean
   return (!compilesTarget && (argv.includes(`${root}/observer-pass.cpp`) || argv.includes(`${root}/rust-mutex-sites.rs`))) ||
     (!compilesTarget && argv.includes("--print=crate-name")) ||
     (argv[0]?.endsWith("/llvm-config") === true &&
-      (JSON.stringify(argv.slice(1)) === JSON.stringify(["--version", "--cxxflags"]) ||
-        JSON.stringify(argv.slice(1)) === JSON.stringify(["--version", "--cxxflags", "--ldflags", "--libs", "core", "passes"])));
+      JSON.stringify(argv.slice(1)) === JSON.stringify(["--version", "--cxxflags"]));
 }
 
 export function normalizeBuildPath(path: string, root: string): string | null {
@@ -273,30 +266,6 @@ export async function recordedBuildAuditAuxiliariesMatch(audit: CommandAudit, ro
     if (!auxiliaryCommandsMatch(unit, selected, receipt.tools) || await sha256(canonicalJson(selected)) !== unit.invocationSha256) return false;
   }
   return true;
-}
-
-// Old recordings still validate with their original path-bearing format
-export async function recordedBuildReceiptV1(audit: CommandAudit, root: string,
-  dependencies: Readonly<Record<string, string>>, tools: RecordedBuildTools): Promise<z.infer<typeof RecordedBuildReceiptV1Schema> | null> {
-  if (!validRoot(root) || recordedBuildRoot(audit) !== root || !Object.keys(dependencies).length) return null;
-  const parsedTools = RecordedBuildToolsSchema.safeParse(tools);
-  if (!parsedTools.success) return null;
-  const commands: string[][] = [];
-  for (const command of audit.commands) {
-    if (command.phase !== "build") continue;
-    const actual = unwrapBuildCommand(command.argv);
-    if (!actual?.length) return null;
-    if (isBuildCachePreparation(actual, root)) continue;
-    // Earlier receipts preserved the trailing slash on the root itself
-    const normalized = normalizeBuildArguments(command.argv, root, (value) => value === `${root}/`
-      ? "$BUILD_ROOT/" : normalizeBuildPath(value, root));
-    if (!normalized) return null;
-    commands.push(normalized);
-  }
-  const stableDependencies = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
-  const value = { version: 1 as const, commands, dependencies: stableDependencies, tools: parsedTools.data };
-  const parsed = RecordedBuildReceiptV1Schema.safeParse({ ...value, sha256: await sha256(JSON.stringify(value)) });
-  return parsed.success ? parsed.data : null;
 }
 
 export async function recordedBuildReceipt(audit: CommandAudit, root: string,

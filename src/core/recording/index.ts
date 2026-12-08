@@ -22,17 +22,13 @@ export type ValidatedRecording = Readonly<
   | { kind: "native"; trace: ValidatedNativeTrace; companion?: CompanionRecording }
 >;
 
-async function decodeRecording(input: unknown, provenance: RecordingProvenance, legacy: boolean): Promise<ValidatedRecording> {
+export const MAX_RECORDING_DOCUMENT_BYTES = MAX_RECORDING_BYTES * 2 + 256 * 1024 + 128;
+
+async function decodeRecording(input: unknown, provenance: RecordingProvenance): Promise<ValidatedRecording> {
   if (input !== null && typeof input === "object" && "recordingFormat" in input) {
     return Object.freeze({ kind: "native", ...await validateCompanionDocument(input, provenance) });
   }
   if (input === null || typeof input !== "object" || Array.isArray(input) || !("schemaVersion" in input)) throw new TraceError("Recording has no supported version");
-  if (input.schemaVersion === 1) {
-    if (!legacy) throw new TraceError("Legacy recording format. Convert it with bun scripts/convert-recording.ts INPUT OUTPUT.");
-    const trace = await validateTraceValue(input);
-    if (trace.bundle.events.some((event) => event.kind === "provenance")) throw new TraceError("Provenance observations require recording version 4");
-    return Object.freeze({ kind: "timeline", trace });
-  }
   if (input.schemaVersion === 3) {
     if ("evidence" in input) {
       const wrapper = evidenceEnvelope.safeParse(input);
@@ -49,11 +45,10 @@ async function decodeRecording(input: unknown, provenance: RecordingProvenance, 
 
 // Portable companions contain two individually bounded recordings
 function parseRecording(text: string): unknown {
-  const maximum = MAX_RECORDING_BYTES * 2 + 256 * 1024 + 128;
-  if (text.length > maximum) throw new TraceError("Recording exceeds the storage limit");
+  if (text.length > MAX_RECORDING_DOCUMENT_BYTES) throw new TraceError("Recording exceeds the storage limit");
   const size = utf8ByteLength(text);
   if (size <= MAX_RECORDING_BYTES) return readRecordingJson(text, (message) => { throw new TraceError(message); });
-  if (size > maximum) throw new TraceError("Recording exceeds the storage limit");
+  if (size > MAX_RECORDING_DOCUMENT_BYTES) throw new TraceError("Recording exceeds the storage limit");
   let input: unknown;
   try { input = JSON.parse(text) as unknown; }
   catch { throw new TraceError("Recording exceeds 8 MiB"); }
@@ -62,9 +57,8 @@ function parseRecording(text: string): unknown {
   return input;
 }
 
-// The converter validates historical bytes before producing a current envelope
 export async function validateRecording(text: string, provenance: RecordingProvenance = "imported"): Promise<ValidatedRecording> {
-  return decodeRecording(parseRecording(text), provenance, true);
+  return decodeRecording(parseRecording(text), provenance);
 }
 
 // Consumers select available evidence without relying on the serialized format
@@ -89,7 +83,7 @@ export async function readRecording(text: string, provenance: RecordingProvenanc
 }
 
 export async function readRecordingValue(input: unknown, provenance: RecordingProvenance = "imported"): Promise<Recording> {
-  return canonicalRecording(await decodeRecording(input, provenance, false));
+  return canonicalRecording(await decodeRecording(input, provenance));
 }
 
 export function recordingEvidence(recording: Recording): ValidatedTrace {

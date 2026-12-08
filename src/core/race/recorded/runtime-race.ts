@@ -49,19 +49,19 @@ interface AddressRange {
   readonly end: bigint;
 }
 
-interface AtomicRelease {
+interface AtomicWrite {
   readonly id: string;
   readonly thread: string;
-  readonly order: bigint;
   readonly address: string;
   readonly width: number;
   readonly value: string;
+  readonly isAtomic: boolean;
+  readonly isRelease: boolean;
 }
 
 interface AtomicAcquire {
   readonly id: string;
   readonly thread: string;
-  readonly order: bigint;
   readonly address: string;
   readonly width: number;
   readonly value: string;
@@ -287,31 +287,46 @@ function resolveStorage(
   return "mem";
 }
 
-function classifyAtomic(event: TraceEvent, order: bigint): { release?: AtomicRelease; acquire?: AtomicAcquire } {
+function classifyMemorySync(event: TraceEvent): { write?: AtomicWrite; acquire?: AtomicAcquire } {
   if (!event.memory) return {};
   const address = event.memory.address;
   const width = event.memory.widthBytes;
-  const out: { release?: AtomicRelease; acquire?: AtomicAcquire } = {};
-  if (event.kind === "valuewrite" && event.memory.atomicity === "atomic" && event.value !== null &&
-      event.memory.order && RELEASE_ORDERS.has(event.memory.order)) {
-    out.release = { id: event.id, thread: event.threadId, order, address, width, value: event.value };
+  const out: { write?: AtomicWrite; acquire?: AtomicAcquire } = {};
+  if (event.kind === "valuewrite" && event.value !== null) {
+    const isAtomic = event.memory.atomicity === "atomic";
+    const isRelease = isAtomic && !!event.memory.order && RELEASE_ORDERS.has(event.memory.order);
+    out.write = { id: event.id, thread: event.threadId, address, width, value: event.value, isAtomic, isRelease };
   } else if (event.kind === "valueread" && event.memory.atomicity === "atomic" && event.value !== null &&
       event.memory.order && ACQUIRE_ORDERS.has(event.memory.order)) {
-    out.acquire = { id: event.id, thread: event.threadId, order, address, width, value: event.value };
+    out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
   } else if (event.kind === "atomicrmw" && event.rmw) {
-    if (RELEASE_ORDERS.has(event.rmw.order)) {
-      out.release = { id: event.id, thread: event.threadId, order, address, width, value: event.rmw.result };
-    }
+    out.write = {
+      id: event.id,
+      thread: event.threadId,
+      address,
+      width,
+      value: event.rmw.result,
+      isAtomic: true,
+      isRelease: RELEASE_ORDERS.has(event.rmw.order),
+    };
     if (ACQUIRE_ORDERS.has(event.rmw.order) && event.value !== null) {
-      out.acquire = { id: event.id, thread: event.threadId, order, address, width, value: event.value };
+      out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
     }
   } else if (event.kind === "atomiccompareexchange" && event.atomic) {
-    if (event.atomic.success && RELEASE_ORDERS.has(event.atomic.successOrder)) {
-      out.release = { id: event.id, thread: event.threadId, order, address, width, value: event.atomic.desired };
+    if (event.atomic.success) {
+      out.write = {
+        id: event.id,
+        thread: event.threadId,
+        address,
+        width,
+        value: event.atomic.desired,
+        isAtomic: true,
+        isRelease: RELEASE_ORDERS.has(event.atomic.successOrder),
+      };
     }
     const loadOrder = event.atomic.success ? event.atomic.successOrder : event.atomic.failureOrder;
     if (ACQUIRE_ORDERS.has(loadOrder) && event.value !== null) {
-      out.acquire = { id: event.id, thread: event.threadId, order, address, width, value: event.value };
+      out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
     }
   }
   return out;
@@ -342,6 +357,7 @@ export function analyzeRuntimeDataRaces(
   if (inventory?.skipped.some((site) =>
       site.operation === "atomic-fence" ||
       site.operation === "rust-condvar-wait" ||
+      site.reason === "unsupported-order" ||
       (site.reason !== "not-selected" &&
         (site.operation === "atomic-rmw" || site.operation === "compare-exchange")))) {
     return null;
@@ -587,51 +603,161 @@ export function analyzeRuntimeDataRaces(
   const baseClocks = computeClocks(nodes, threadIndex, edges);
   if (!baseClocks) return null;
 
-  // 4. Atomic release -> acquire synchronizes-with edges
-  const releasesByKey = new Map<string, AtomicRelease[]>();
+  // 4. Atomic release -> acquire synchronizes-with edges (fail closed on ambiguity, overflow, or cycles)
+  interface LocationWriteIndex {
+    readonly byValue: Map<string, AtomicWrite[]>;
+    readonly byThread: Map<string, { write: AtomicWrite; clock: EventClock }[]>;
+    readonly releasesByThread: Map<string, { write: AtomicWrite; clock: EventClock }[]>;
+  }
+  const writeIndexByLocation = new Map<string, LocationWriteIndex>();
+  const atomicRanges = new Map<string, { start: bigint; end: bigint }>();
   const acquires: AtomicAcquire[] = [];
   for (const event of trace.orderedEvents) {
-    const order = observationOrders.get(event.id);
-    if (order === undefined) continue;
-    const classified = classifyAtomic(event, order);
-    if (classified.release) {
-      const r = classified.release;
-      const key = `${r.address}:${r.width}:${r.value}`;
-      let list = releasesByKey.get(key);
-      if (!list) {
-        list = [];
-        releasesByKey.set(key, list);
+    const evClock = baseClocks.get(event.id);
+    if (!evClock) continue;
+    if (event.memory) {
+      if (event.memory.atomicity === "unknown") return null;
+      if (event.memory.atomicity === "atomic") {
+        const key = `${event.memory.address}:${event.memory.widthBytes}`;
+        if (!atomicRanges.has(key)) {
+          const start = BigInt(event.memory.address);
+          const end = start + BigInt(event.memory.widthBytes);
+          for (const existing of atomicRanges.values()) {
+            if (start < existing.end && existing.start < end) return null;
+          }
+          atomicRanges.set(key, { start, end });
+        }
       }
-      list.push(r);
+    }
+    const classified = classifyMemorySync(event);
+    if (classified.write) {
+      const w = classified.write;
+      const locKey = `${w.address}:${w.width}`;
+      let idx = writeIndexByLocation.get(locKey);
+      if (!idx) {
+        idx = { byValue: new Map(), byThread: new Map(), releasesByThread: new Map() };
+        writeIndexByLocation.set(locKey, idx);
+      }
+      let valList = idx.byValue.get(w.value);
+      if (!valList) {
+        valList = [];
+        idx.byValue.set(w.value, valList);
+      }
+      valList.push(w);
+      let thrList = idx.byThread.get(w.thread);
+      if (!thrList) {
+        thrList = [];
+        idx.byThread.set(w.thread, thrList);
+      }
+      thrList.push({ write: w, clock: evClock });
+      if (w.isRelease) {
+        let relList = idx.releasesByThread.get(w.thread);
+        if (!relList) {
+          relList = [];
+          idx.releasesByThread.set(w.thread, relList);
+        }
+        relList.push({ write: w, clock: evClock });
+      }
     }
     if (classified.acquire) acquires.push(classified.acquire);
   }
-  for (const list of releasesByKey.values()) {
-    list.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+  if (eventsPrefixTruncated && acquires.length > 0) return null;
+
+  // Sort per-thread write arrays by their thread tick so binary search finds the latest preceding write in O(log W)
+  for (const idx of writeIndexByLocation.values()) {
+    for (const list of idx.byThread.values()) {
+      list.sort((a, b) => a.clock.counters[a.clock.thread]! - b.clock.counters[b.clock.thread]!);
+    }
+    for (const list of idx.releasesByThread.values()) {
+      list.sort((a, b) => a.clock.counters[a.clock.thread]! - b.clock.counters[b.clock.thread]!);
+    }
   }
 
+  const latestWriteBefore = (
+    list: readonly { write: AtomicWrite; clock: EventClock }[],
+    target: EventClock,
+    excludeId: string,
+  ): { write: AtomicWrite; clock: EventClock } | null => {
+    if (!list.length) return null;
+    const thread = list[0]!.clock.thread;
+    const limit = target.counters[thread]!;
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid]!.clock.counters[thread]! <= limit) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let pos = lo - 1; pos >= 0; pos--) {
+      if (list[pos]!.write.id !== excludeId) return list[pos]!;
+    }
+    return null;
+  };
+
   const atomicEdges: [string, string][] = [];
+  let atomicChecks = 0;
+  const maxAtomicChecks = 250_000;
   for (const acq of acquires) {
-    if (atomicEdges.length >= MAX_ATOMIC_EDGES) break;
-    const key = `${acq.address}:${acq.width}:${acq.value}`;
-    const candidates = releasesByKey.get(key);
-    if (!candidates?.length) continue;
+    const locKey = `${acq.address}:${acq.width}`;
+    const idx = writeIndexByLocation.get(locKey);
+    if (!idx) continue;
+    const matchingByValue = idx.byValue.get(acq.value);
+    if (!matchingByValue?.length) continue;
     const acqClock = baseClocks.get(acq.id);
     if (!acqClock) continue;
-    let bestBefore: AtomicRelease | null = null;
-    let bestAfter: AtomicRelease | null = null;
-    for (const rel of candidates) {
-      if (rel.thread === acq.thread) continue;
-      const relClock = baseClocks.get(rel.id);
-      if (!relClock || clockPrecedes(acqClock, relClock)) continue;
-      if (rel.order < acq.order) {
-        bestBefore = rel;
-      } else if (!bestAfter) {
-        bestAfter = rel;
-      }
+
+    // Precompute the latest write per thread that happens-before acq (at most one per writing thread)
+    const latestBeforeAcq: { write: AtomicWrite; clock: EventClock }[] = [];
+    for (const thrList of idx.byThread.values()) {
+      const latest = latestWriteBefore(thrList, acqClock, acq.id);
+      if (latest) latestBeforeAcq.push(latest);
     }
-    const chosen = bestBefore ?? bestAfter;
-    if (chosen) atomicEdges.push([chosen.id, acq.id]);
+
+    // Filter matching-value writes to those not causally after acq and not overwritten before acq
+    const viableMatches: AtomicWrite[] = [];
+    for (const w of matchingByValue) {
+      if (++atomicChecks > maxAtomicChecks) return null;
+      if (w.id === acq.id) continue;
+      const wClock = baseClocks.get(w.id);
+      if (!wClock || clockPrecedes(acqClock, wClock)) continue;
+      let overwritten = false;
+      for (const latest of latestBeforeAcq) {
+        if (++atomicChecks > maxAtomicChecks) return null;
+        if (latest.write.id !== w.id && clockPrecedes(wClock, latest.clock)) {
+          overwritten = true;
+          break;
+        }
+      }
+      if (!overwritten) viableMatches.push(w);
+    }
+
+    const crossThreadReleases = viableMatches.filter((w) => w.thread !== acq.thread && w.isRelease);
+    const crossThreadNonReleases = viableMatches.filter((w) => w.thread !== acq.thread && !w.isRelease);
+    const sameThreadMatches = viableMatches.filter((w) => w.thread === acq.thread);
+
+    if (crossThreadReleases.length === 0) {
+      // Unmodeled C11/C++20 release sequence: an atomic non-release write that does not strictly precede a cross-thread release
+      const possibleReleaseSeq = crossThreadNonReleases.some((w) => {
+        if (!w.isAtomic) return false;
+        const wClock = baseClocks.get(w.id)!;
+        for (const [relThread, relList] of idx.releasesByThread) {
+          if (relThread === acq.thread || !relList.length) continue;
+          // The earliest release on relThread is the easiest to NOT strictly follow w; check if any release is not strictly after w
+          for (const rel of relList) {
+            if (++atomicChecks > maxAtomicChecks) return true;
+            if (rel.write.id !== w.id && !clockPrecedes(wClock, rel.clock)) return true;
+          }
+        }
+        return false;
+      });
+      if (possibleReleaseSeq) return null;
+      continue;
+    }
+    if (crossThreadReleases.length > 1 || sameThreadMatches.length > 0 || crossThreadNonReleases.length > 0) {
+      return null;
+    }
+    if (atomicEdges.length >= MAX_ATOMIC_EDGES) return null;
+    atomicEdges.push([crossThreadReleases[0]!.id, acq.id]);
   }
 
   let clocks = baseClocks;
@@ -640,17 +766,8 @@ export function analyzeRuntimeDataRaces(
     for (const [src, dsts] of edges) withAtomics.set(src, new Set(dsts));
     for (const [src, dst] of atomicEdges) addEdge(withAtomics, src, dst);
     const updated = computeClocks(nodes, threadIndex, withAtomics);
-    if (updated) {
-      clocks = updated;
-    } else {
-      // Fall back to adding only strictly observationOrder-respecting atomic edges
-      const safeAtomics = new Map<string, Set<string>>();
-      for (const [src, dsts] of edges) safeAtomics.set(src, new Set(dsts));
-      for (const [src, dst] of atomicEdges) {
-        if (nodes.get(src)!.localOrder < nodes.get(dst)!.localOrder) addEdge(safeAtomics, src, dst);
-      }
-      clocks = computeClocks(nodes, threadIndex, safeAtomics) ?? baseClocks;
-    }
+    if (!updated) return null;
+    clocks = updated;
   }
 
   // When the events channel truncated at the replay byte limit, restrict findings to the
@@ -705,7 +822,9 @@ export function analyzeRuntimeDataRaces(
       ? `heap:${directHeap.allocationId}`
       : resolveStorage(start, end, accessClock, heapByPage);
     const mode: NativeAccess["mode"] = event.kind === "valueread" ? "read"
-      : event.kind === "valuewrite" ? "write" : "read-write";
+      : event.kind === "valuewrite" ? "write"
+      : event.kind === "atomiccompareexchange" && event.atomic && !event.atomic.success ? "read"
+      : "read-write";
     const atomicity: NativeAccess["atomicity"] = event.memory.atomicity === "atomic" ? "atomic" : "non-atomic";
     accesses.push({
       kind: "access",

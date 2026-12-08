@@ -44,9 +44,11 @@ interface HeapSpan {
   freeClock: EventClock | null;
 }
 
-interface AddressRange {
+interface SyncObjectRange {
   readonly start: bigint;
   readonly end: bigint;
+  readonly createNodeId: string;
+  destroyNodeId: string | null;
 }
 
 interface AtomicWrite {
@@ -143,9 +145,20 @@ function addEdge(edges: Map<string, Set<string>>, from: string, to: string): voi
   set.add(to);
 }
 
-function overlapsAny(start: bigint, end: bigint, ranges: readonly AddressRange[]): boolean {
+function overlapsActiveSyncObject(
+  start: bigint,
+  end: bigint,
+  accessClock: EventClock,
+  ranges: readonly SyncObjectRange[],
+  clocks: ReadonlyMap<string, EventClock>,
+): boolean {
   for (const range of ranges) {
-    if (start < range.end && range.start < end) return true;
+    if (start >= range.end || range.start >= end) continue;
+    const createClock = clocks.get(range.createNodeId);
+    if (createClock && clockPrecedes(accessClock, createClock)) continue;
+    const destroyClock = range.destroyNodeId ? clocks.get(range.destroyNodeId) : undefined;
+    if (destroyClock && clockPrecedes(destroyClock, accessClock)) continue;
+    return true;
   }
   return false;
 }
@@ -363,9 +376,16 @@ export function analyzeRuntimeDataRaces(
     return null;
   }
 
+  // Even when the events channel truncated at the byte cap, never ignore recorded native/memory drops
+  if (eventsPrefixTruncated && trace.orderedEvents.some((event) =>
+      event.kind === "status" && event.status !== null && /dropped records:\s*[1-9]/.test(event.status))) {
+    return null;
+  }
+
   const sites = new Set(trace.bundle.siteMap.map(({ id }) => id));
   const journal = decodeNativeChannel(channels.native, sites, false);
-  const journalRecords: readonly NativeObservation[] = journal.status === "valid" ? journal.records : [];
+  if (journal.status !== "valid") return null;
+  const journalRecords: readonly NativeObservation[] = journal.records;
   const observationOrders = journalReplayOrders(trace, channels, journalRecords);
   if (!observationOrders) return null;
 
@@ -392,24 +412,43 @@ export function analyzeRuntimeDataRaces(
 
   const pid = trace.bundle.process.nativeId;
   const journalNodeIds = new Map<number, string>();
-  const syncObjectRanges: AddressRange[] = [];
+  const syncObjectRanges: SyncObjectRange[] = [];
+  const lockRangeByKey = new Map<string, SyncObjectRange>();
   for (const [idx, record] of journalRecords.entries()) {
-    if (record.pid !== pid || !record.observationOrder) continue;
-    if (record.kind === "lock-created") {
-      const start = BigInt(record.address);
-      const size = BigInt(record.size);
-      if (start > 0n && size > 0n) syncObjectRanges.push({ start, end: start + size });
-    }
+    if (record.pid !== pid) continue;
+    if (!record.observationOrder) return null;
     const thread = threadByNative.get(record.tid) ?? `native:${record.tid}`;
     const id = `j:${idx}`;
     journalNodeIds.set(idx, id);
     registerNode({ id, thread, localOrder: asThreadLocalOrder(BigInt(record.observationOrder)) });
+    if (record.kind === "lock-created") {
+      const start = BigInt(record.address);
+      const size = BigInt(record.size);
+      if (start > 0n && size > 0n) {
+        const range: SyncObjectRange = { start, end: start + size, createNodeId: id, destroyNodeId: null };
+        syncObjectRanges.push(range);
+        lockRangeByKey.set(`${record.pid}:${record.lockId}`, range);
+      }
+    } else if (record.kind === "lock-destroyed" || record.kind === "lock-observation-end") {
+      const range = lockRangeByKey.get(`${record.pid}:${record.lockId}`);
+      if (range && range.destroyNodeId === null && record.status === "0") range.destroyNodeId = id;
+    }
   }
 
+  const barrierRangeByLifetime = new Map<string, SyncObjectRange>();
   for (const event of trace.orderedEvents) {
     if (event.kind === "barrierinit" && event.barrier) {
       const start = BigInt(event.barrier.address);
-      if (start > 0n) syncObjectRanges.push({ start, end: start + 32n });
+      if (start > 0n) {
+        const range: SyncObjectRange = { start, end: start + 32n, createNodeId: event.id, destroyNodeId: null };
+        syncObjectRanges.push(range);
+        const key = event.barrier.lifetime ?? event.barrier.address;
+        barrierRangeByLifetime.set(key, range);
+      }
+    } else if (event.kind === "barrierdestroy" && event.barrier && event.barrier.status === "0") {
+      const key = event.barrier.lifetime ?? event.barrier.address;
+      const range = barrierRangeByLifetime.get(key);
+      if (range && range.destroyNodeId === null) range.destroyNodeId = event.id;
     }
   }
 
@@ -443,25 +482,30 @@ export function analyzeRuntimeDataRaces(
     const nodeId = journalNodeIds.get(idx);
     if (!nodeId || !("threadToken" in record) || record.threadToken === "0") continue;
     if (record.kind === "thread-create-start") {
+      if (createStartByToken.has(record.threadToken)) return null;
       createStartByToken.set(record.threadToken, nodeId);
     } else if (record.kind === "thread-start") {
+      if (childStartByToken.has(record.threadToken)) return null;
       const thread = threadByNative.get(record.tid) ?? `native:${record.tid}`;
       childStartByToken.set(record.threadToken, { nodeId, thread });
     } else if (record.kind === "thread-function-return") {
+      if (childEndByToken.has(record.threadToken)) return null;
       childEndByToken.set(record.threadToken, nodeId);
     } else if (record.kind === "join-end" && record.status === "0") {
       joinEnds.push({ token: record.threadToken, nodeId });
     }
   }
 
-  for (const [token, createNode] of createStartByToken) {
-    const child = childStartByToken.get(token);
-    if (child) addEdge(edges, createNode, child.nodeId);
+  for (const [token, child] of childStartByToken) {
+    const createNode = createStartByToken.get(token);
+    if (!createNode) return null;
+    addEdge(edges, createNode, child.nodeId);
   }
   for (const { token, nodeId } of joinEnds) {
     const child = childStartByToken.get(token);
     const childEnd = (child ? threadLastNode.get(child.thread) : undefined) ?? childEndByToken.get(token);
-    if (childEnd) addEdge(edges, childEnd, nodeId);
+    if (!childEnd) return null;
+    addEdge(edges, childEnd, nodeId);
   }
 
   // Also preserve explicit timeline join relations
@@ -588,6 +632,7 @@ export function analyzeRuntimeDataRaces(
 
   // 3. Pthread barrier arrive -> leave edges
   const barriers = nativeBarrierCandidates(trace, channels);
+  if (barriers.status === "incomplete" && !barriers.historyValid) return null;
   if (barriers.historyValid) {
     for (const round of barriers.candidates) {
       for (const arrival of round.arrivals) {
@@ -777,6 +822,10 @@ export function analyzeRuntimeDataRaces(
     const endedThreads = new Set(
       trace.orderedEvents.filter((event) => event.kind === "threadend").map((event) => event.threadId),
     );
+    // If any journal-only thread never even recorded a timeline event, truncated thread evidence is missing
+    for (const thread of threadNodes.keys()) {
+      if (thread.startsWith("native:")) return null;
+    }
     for (const thread of trace.bundle.threads) {
       if (endedThreads.has(thread.id)) continue;
       let maxTs: ProcessTimestampNs | null = null;
@@ -816,7 +865,7 @@ export function analyzeRuntimeDataRaces(
     const width = event.memory.widthBytes;
     if (start === 0n || width <= 0) continue;
     const end = start + BigInt(width);
-    if (overlapsAny(start, end, syncObjectRanges)) continue;
+    if (overlapsActiveSyncObject(start, end, accessClock, syncObjectRanges, clocks)) continue;
     const directHeap = directHeapAllocByAccess.get(`${event.threadId}:${event.sequence}`);
     const storage = directHeap && directHeap.address === event.memory.address && directHeap.widthBytes === width
       ? `heap:${directHeap.allocationId}`

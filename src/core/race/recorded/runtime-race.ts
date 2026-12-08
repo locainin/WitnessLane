@@ -104,14 +104,14 @@ export function analyzeRuntimeDataRaces(
   const completed = forEachRacePair(accesses, (left, right) => {
     const first = left.id < right.id ? left : right;
     const second = left.id < right.id ? right : left;
-    const range = racePairOverlap(first, second);
-    if (!range) return true;
     const firstClock = clocks.get(first.id)!;
     const secondClock = clocks.get(second.id)!;
     evaluatedPairs++;
     if (clockPrecedes(firstClock, secondClock) || clockPrecedes(secondClock, firstClock)) return true;
     const pairKey = first.site <= second.site ? `${first.site}|${second.site}` : `${second.site}|${first.site}`;
     if (seenSitePairs.has(pairKey)) return true;
+    const range = racePairOverlap(first, second);
+    if (!range) return true;
     seenSitePairs.add(pairKey);
     if (findings.length >= MAX_FINDINGS) return false;
     findings.push({

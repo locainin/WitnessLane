@@ -1,5 +1,5 @@
 // Infers sound atomic release -> acquire synchronizes-with edges from recorded observations
-// Fails closed on mixed-size atomics, ambiguous writers, release sequences, and cycles
+// Fails closed on mixed-size atomics, ambiguous writers, uneliminated initial values, release sequences, and cycles
 
 import { clockPrecedes, type EventClock } from "../../native/coherence";
 import type { TraceEvent, ValidatedTrace } from "../../../trace";
@@ -218,10 +218,12 @@ export function inferAtomicSyncEdges(
       continue;
     }
 
-    // Fail closed if multiple writes or same-thread/non-release writes compete with this release
+    // Fail closed if multiple writes, same-thread/non-release writes, or an uneliminated initial value
+    // (no recorded write causally preceding acq) compete with this release
     if (crossThreadReleases.length > 1 ||
         sameThreadMatches.length > 0 ||
-        crossThreadNonReleases.length > 0) {
+        crossThreadNonReleases.length > 0 ||
+        latestBeforeAcq.length === 0) {
       return null;
     }
     if (atomicEdges.length >= MAX_ATOMIC_EDGES) return null;

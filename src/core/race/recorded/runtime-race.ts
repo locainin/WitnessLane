@@ -101,7 +101,7 @@ export function analyzeRuntimeDataRaces(
   const findings: NativeRaceFinding[] = [];
   const seenSitePairs = new Set<string>();
   let evaluatedPairs = 0;
-  forEachRacePair(accesses, (left, right) => {
+  const completed = forEachRacePair(accesses, (left, right) => {
     const first = left.id < right.id ? left : right;
     const second = left.id < right.id ? right : left;
     const range = racePairOverlap(first, second);
@@ -128,6 +128,9 @@ export function analyzeRuntimeDataRaces(
     });
     return true;
   });
+
+  // Never report a clean/zero-finding result when the scanner hit its candidate or work budget
+  if (!completed && findings.length === 0) return null;
 
   findings.sort((a, b) => (a.firstEventId < b.firstEventId ? -1 : a.firstEventId > b.firstEventId ? 1 :
     a.secondEventId < b.secondEventId ? -1 : a.secondEventId > b.secondEventId ? 1 : 0));

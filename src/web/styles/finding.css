@@ -1,0 +1,111 @@
+/* A finding leads the inspector without crowding out the rest of the recording */
+.recorded-graph { display: flex; min-width: 0; }
+.recorded-graph > .graph-pane { flex: 1 1 0; }
+.finding-scene { display: flex; flex: none; flex-direction: column; min-width: 0; max-height: clamp(18rem, 51vh, 31rem); overflow: auto; scrollbar-width: thin; padding: .8rem; border-bottom: 1px solid var(--border); }
+.finding-scene > :not(.finding-evidence) { flex: none; }
+.finding-scene:has(.finding-accesses) { max-height: clamp(20rem, 62vh, 33rem); }
+.finding-scene[hidden] { display: none; }
+.finding-scene-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: .45rem .8rem; }
+.finding-scene-heading > div { min-width: 0; }
+.finding-scene-heading h2 { color: var(--ink); font-size: 1.05rem; line-height: 1.25; }
+.finding-scene-heading span { color: var(--muted); font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+.finding-scene p { margin-top: .35rem; color: var(--muted); font-size: var(--text-caption); line-height: 1.45; overflow-wrap: anywhere; }
+.race-diagram { margin: .45rem 0 0; padding: .55rem .65rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--surface-raised); }
+.race-diagram figcaption { display: flex; align-items: center; gap: .45rem; color: var(--ink); font-size: .87rem; font-weight: 700; }
+.race-shared-bar, .race-diagram figcaption::before { background: repeating-linear-gradient(125deg, var(--error) 0 2px, var(--error-bg) 2px 5px); }
+.race-diagram figcaption::before { content: ""; width: 1rem; height: .65rem; border: 1px solid var(--error); border-radius: 2px; }
+.race-axis { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: .3rem; margin: .3rem 0; color: var(--muted); font-size: .65rem; }
+.race-row + .race-row { margin-top: .45rem; }
+.race-track { position: relative; margin: .18rem 0; height: .65rem; border-inline: 1px solid var(--border); background: var(--canvas); }
+.race-track span { position: absolute; height: 100%; }
+.race-access-bar { background: var(--link); }
+.race-row button { display: block; max-width: 100%; overflow-wrap: anywhere; text-align: left; }
+.finding-subject { margin-top: .4rem; padding: .45rem; border: 1px solid var(--border); border-left: 3px solid var(--warning); border-radius: .3rem; background: var(--surface-raised); }
+.finding-scene h3 { color: var(--ink); font-size: .72rem; line-height: 1.4; overflow-wrap: anywhere; }
+.finding-scene button { min-height: 1.8rem; margin-top: .3rem; padding: .25rem .45rem; font-size: .67rem; }
+.finding-scene .finding-context { margin-top: 0; color: var(--link); }
+
+/* A shared zero-centered scale compares the recorded check values */
+.check-comparison { margin: .65rem 0 0; padding: .5rem; border: 1px solid var(--border); border-left: 3px solid var(--error); border-radius: .3rem; background: var(--surface-raised); }
+.check-comparison figcaption { color: var(--ink); font-size: .7rem; font-weight: 700; }
+.check-values { display: grid; gap: .5rem; margin: .5rem 0 .2rem; padding: 0; list-style: none; }
+.check-value-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .5rem; font-size: .69rem; line-height: 1.3; }
+.check-value-label span { color: var(--muted); }
+.check-value-label strong { overflow-wrap: anywhere; color: var(--ink); font-family: ui-monospace, monospace; }
+.check-track { position: relative; height: .55rem; margin: .3rem .3rem 0; border-top: 1px solid var(--border); }
+.check-track::before { position: absolute; top: -.25rem; left: 50%; height: .5rem; border-left: 1px solid var(--muted); content: ""; }
+.check-marker { position: absolute; top: -.3rem; left: var(--check-position); width: .55rem; height: .55rem; transform: translateX(-50%); border: 2px solid var(--surface-raised); border-radius: 50%; background: var(--error); box-shadow: 0 0 0 1px var(--error); }
+.check-value-expected .check-marker { border-radius: 0; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.check-axis { color: var(--muted); font-size: .62rem; text-align: center; }
+.detail-pane .check-comparison p { margin-top: .35rem; font-size: .66rem; }
+
+/* Wait relationships follow the validated waiter, lock, and owner sequence */
+.wait-cycle-diagram { margin: .7rem 0 0; }
+.wait-cycle-diagram figcaption { color: var(--ink); font-size: .8rem; font-weight: 700; }
+.wait-cycle-edges { display: grid; gap: .25rem; margin: .35rem 0 0; padding: 0; list-style: none; }
+.wait-cycle-edge { position: relative; padding: .45rem .45rem .45rem .55rem; border-radius: .3rem; }
+.wait-cycle-edge + .wait-cycle-edge { border-top: 1px solid var(--graph-border); }
+.wait-cycle-edge[aria-current="step"], .wait-cycle-diagram[data-step="cycle"] .wait-cycle-edge {
+  background: var(--selection-bg); box-shadow: inset 2px 0 var(--selected);
+}
+.wait-cycle-flow { display: grid; grid-template-columns: minmax(0, 1fr) .9rem minmax(0, 1fr) .9rem minmax(0, 1fr); align-items: stretch; }
+.wait-cycle-flow > span:not(.wait-cycle-node) { align-self: center; color: var(--muted); font-size: .85rem; text-align: center; }
+.wait-cycle-node { display: flex; min-width: 0; flex-direction: column; gap: .2rem; padding: .35rem; border: 1px solid var(--border); border-radius: .25rem; background: var(--canvas); }
+.wait-cycle-node > span { color: var(--muted); font-size: .58rem; line-height: 1.2; }
+.wait-cycle-node strong { color: var(--link); font-size: .69rem; line-height: 1.2; overflow-wrap: anywhere; }
+.wait-cycle-node .wait-cycle-lock { color: var(--warning); }
+.wait-cycle-metadata { margin-top: .25rem; color: var(--muted); font-size: .62rem; overflow-wrap: anywhere; }
+.wait-cycle-description { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.finding-scene .wait-cycle-ending { margin-top: .55rem; color: var(--ink); font-weight: 700; }
+
+/* Routes show the observed request and its available context */
+.join-evidence, .pending-lock-evidence { margin: .65rem 0 0; padding: .55rem .65rem; border: 1px solid var(--border); border-radius: .3rem; background: var(--surface-raised); }
+.join-evidence figcaption, .pending-lock-evidence figcaption { color: var(--ink); font-size: .73rem; font-weight: 750; }
+.join-evidence > p, .pending-lock-evidence > p { color: var(--muted); font-size: .65rem; line-height: 1.4; }
+.join-evidence ol, .pending-lock-evidence ol { margin: .5rem 0 0; padding: 0; list-style: none; }
+.join-observation, .pending-lock-observation { min-width: 0; padding: .5rem 0; border-top: 1px solid var(--border); }
+.join-observation h3 { margin: 0; color: var(--ink); font-size: .68rem; }
+.join-route, .pending-lock-route { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .5rem; margin-top: .35rem; }
+.join-party, .pending-lock-party { min-width: 0; }
+.join-party span, .join-party strong, .pending-lock-party span, .pending-lock-party strong { display: block; overflow-wrap: anywhere; }
+.join-party span, .pending-lock-party span { color: var(--muted); font-size: .6rem; }
+.join-party strong, .pending-lock-party strong { margin-top: .12rem; color: var(--ink); font: 650 .67rem ui-monospace, monospace; }
+.join-arrow, .pending-lock-arrow { color: var(--link); font-size: 1rem; }
+.join-evidence .join-status { margin: .35rem 0 0; color: var(--muted); font-size: .65rem; }
+.pending-lock-observation p { margin: .35rem 0 0; color: var(--muted); font-size: .65rem; overflow-wrap: anywhere; }
+.join-evidence .join-pending .join-status { color: var(--warning); }
+.join-evidence .join-failed .join-status { color: var(--error); }
+.join-evidence button, .pending-lock-evidence button { max-width: 100%; min-height: 1.8rem; margin-top: .35rem; padding: .25rem .45rem; overflow-wrap: anywhere; font-size: .65rem; text-align: left; }
+
+/* Recent check context keeps source and observed operations easy to scan */
+.check-history { margin-top: .8rem; }
+.check-history .check-source { display: grid; gap: .2rem; margin-top: .4rem; color: var(--muted); font-size: .65rem; }
+.check-source code { overflow-wrap: anywhere; color: var(--ink); white-space: pre-wrap; }
+.check-history-list { display: grid; gap: .2rem; margin-top: .5rem; }
+.check-history-event { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) auto; gap: .4rem; align-items: start; width: 100%; min-width: 0; padding: .35rem .4rem; border: 0; border-left: 2px solid var(--thread-ink, var(--border)); border-radius: 0; background: var(--surface-raised); text-align: left; }
+.check-history-event:hover, .check-history-event:focus-visible { background: var(--selection-bg); }
+.check-history-thread { color: var(--thread-ink, var(--ink)); font-size: .65rem; font-weight: 700; }
+.check-history-operation { display: grid; min-width: 0; gap: .1rem; overflow-wrap: anywhere; }
+.check-history-operation strong { color: var(--ink); font-size: .68rem; }
+.check-history-operation small { color: var(--muted); font-size: .62rem; }
+.check-history-value { max-width: 9rem; overflow-wrap: anywhere; color: var(--ink); font-size: .68rem; text-align: right; }
+
+/* Report steps highlight evidence without moving the event cursor */
+.finding-walkthrough { margin-top: .65rem; padding: .55rem .65rem; border-radius: .35rem; background: var(--surface-raised); }
+.finding-scene .finding-evidence { min-height: 6rem; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; scrollbar-width: thin; overflow-anchor: none; }
+.finding-scene .finding-step-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .4rem; margin-top: .45rem; color: var(--ink); font-size: var(--text-evidence); font-weight: 650; }
+.finding-step-progress { color: var(--link); font-size: .68rem; font-variant-numeric: tabular-nums; }
+.finding-step-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+.finding-scene .finding-step-controls button { min-width: 0; margin-top: 0; overflow-wrap: anywhere; }
+.finding-walkthrough > p:last-child { font-size: .67rem; }
+.race-row[aria-current="step"] { outline: 2px solid var(--link); outline-offset: .2rem; border-radius: .15rem; }
+.finding-access { display: grid; gap: .25rem; padding: .4rem; }
+.finding-access + .finding-access { border-top: 1px solid var(--border); }
+.finding-access[aria-current="step"] { outline: 2px solid var(--link); outline-offset: -.1rem; border-radius: .15rem; }
+.finding-access h3 { margin: 0; }
+.finding-access code { color: var(--muted); overflow-wrap: anywhere; }
+.finding-access button { max-width: 100%; text-align: left; }
+.race-diagram[data-overlap="none"] figcaption::before { display: none; }
+.race-diagram[data-step="access"] .race-shared-bar { opacity: .3; }
+.race-diagram[data-step="shared"] .race-shared-bar { outline: 2px solid var(--error); }
+.finding-scene .wait-cycle-edge button + button { margin-left: .3rem; }

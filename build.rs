@@ -103,6 +103,7 @@ fn build_viewer_scripts(output: &Path) {
     for (entry, name) in [
         ("src/web/main.ts", "viewer.js"),
         ("src/web/review/analysis-worker.ts", "analysis-worker.js"),
+        ("src/web/theme-init.ts", "theme-init.js"),
     ] {
         let status = Command::new("bun")
             .args([

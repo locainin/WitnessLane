@@ -1,0 +1,72 @@
+.map-upper { display: flex; flex: 7 1 0; min-height: 0; }
+.graph-host, .graph-pane { min-width: 0; min-height: 0; height: 100%; }
+.graph-pane { display: flex; position: relative; flex-direction: column; background: var(--surface-raised); }
+.graph-tools { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .9rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+.graph-tools > div:first-child { min-width: 0; }
+.graph-tools h2 { font-size: var(--text-control); }
+.graph-tools span { display: block; margin-top: .18rem; color: var(--muted); font-size: var(--text-caption); }
+.camera-tools { display: flex; flex-wrap: wrap; gap: .3rem; }
+.graph-key { display: flex; flex: none; flex-wrap: wrap; gap: .15rem .7rem; align-items: center; padding: .15rem .65rem; color: var(--muted); background: var(--surface); font-size: var(--text-caption); line-height: 1.2; }
+.graph-key-item { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
+.graph-canvas { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.graph-key-line { display: block; flex: none; width: 1.75rem; height: 2px; background: var(--border); }
+.graph-key-line.key-candidate { background: repeating-linear-gradient(to right, var(--border) 0 8px, transparent 8px 11px, var(--border) 11px 13px, transparent 13px 16px); }
+.graph-key-line.key-unresolved { background: repeating-linear-gradient(to right, var(--border) 0 2px, transparent 2px 6px); }
+.graph-key-line.key-recorded { background: repeating-linear-gradient(to right, var(--border) 0 8px, transparent 8px 11px); }
+.graph-call-chooser { position: absolute; z-index: 5; inset: auto .5rem 2.4rem auto; width: min(22rem, calc(100% - 1rem)); max-height: min(22rem, 75%); overflow: auto; overscroll-behavior: contain; padding: .6rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--surface); color: var(--ink); box-shadow: 0 4px 18px var(--shadow); }
+.graph-call-chooser[hidden] { display: none; }
+.graph-call-chooser-head, .graph-call-chooser-pages { display: flex; justify-content: space-between; align-items: center; gap: .4rem; }
+.graph-call-chooser p { margin: .3rem 0; font-size: var(--text-caption); }
+.graph-call-chooser-list { display: grid; gap: .25rem; }
+.graph-call-chooser-list button { text-align: left; }
+.camera-tools button, .map-filters button { min-height: 1.8rem; padding: .25rem .5rem; font-size: var(--text-caption); }
+.map-filters { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: .8rem; padding: .4rem .9rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+.map-filters label { color: var(--muted); font-size: .68rem; white-space: nowrap; }
+.map-filters input { vertical-align: middle; accent-color: var(--accent); }
+.graph-viewport { flex: 1; min-width: 0; min-height: 0; overflow: auto; cursor: grab; background-color: var(--canvas); background-image: radial-gradient(var(--grid-dot) .8px, transparent .8px); background-size: 18px 18px; }
+.graph-viewport svg { display: block; max-width: none; }
+/* Keep touch panning available outside the draggable heading */
+.node-select > :is(.node-heading, .node-title, .language-badge, .strip-c, .strip-rust, .node-role) { touch-action: none; }
+.graph-footer { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; gap: .15rem .7rem; min-width: 0; padding: .125rem .65rem; border-top: 1px solid var(--border); background: var(--surface); }
+.graph-count, .graph-activity { min-width: 0; font-size: var(--text-caption); line-height: 1.3; overflow-wrap: anywhere; }
+.graph-count { color: var(--muted); }
+.node-box { fill: var(--surface); stroke: var(--graph-border); stroke-width: 1.2; }
+.node-heading { fill: var(--surface-raised); stroke: none; }
+.node-external .node-heading, .node-unresolved .node-heading { fill: var(--surface-raised); }
+.node-title { fill: var(--ink); font: 700 14px ui-monospace, monospace; }
+.node-row, .node-detail { fill: var(--ink); font: 13px ui-monospace, monospace; }
+.language-badge { fill: var(--language-c); font: 800 11px ui-sans-serif, sans-serif; }
+.badge-rust { fill: var(--language-rust); }
+.strip-c { fill: var(--language-c); }
+.strip-rust { fill: var(--language-rust); }
+.node-pin-outline { fill: none; stroke: transparent; stroke-width: 2; stroke-dasharray: 6 3; pointer-events: none; }
+.node-select.pinned .node-pin-outline { stroke: var(--pinned); }
+.node-role { fill: var(--ink); font: 700 11px ui-sans-serif, sans-serif; }
+.node-build-unconfirmed, .edge-build-unconfirmed { fill: var(--warning); font: 700 11px ui-sans-serif, sans-serif; }
+.edge-build-unconfirmed { stroke: var(--surface); stroke-width: 4px; paint-order: stroke; }
+.pin-control { cursor: pointer; }
+.pin-control rect { fill: var(--surface); stroke: var(--border); }
+.pin-control[aria-pressed="true"] rect { fill: var(--selection-bg); stroke: var(--pinned); stroke-width: 2; }
+.pin-label { fill: var(--ink); font: 700 11px ui-sans-serif, sans-serif; text-anchor: middle; }
+.lock-label { fill: var(--ink); font: 700 11px ui-sans-serif, sans-serif; text-anchor: middle; }
+.position-lock { cursor: pointer; }
+.position-lock rect { fill: var(--surface); stroke: var(--border); }
+.position-lock[aria-pressed="true"] rect { fill: var(--surface-raised); stroke-width: 2; }
+.node-heading, .node-title { cursor: grab; }
+.recorded-thread-label { fill: var(--thread-ink, var(--ink)); stroke: var(--surface); stroke-width: 3px; paint-order: stroke; font: 800 12px ui-sans-serif, sans-serif; text-anchor: middle; pointer-events: none; }
+.transfer-token rect { fill: var(--thread-ink, var(--ink)); stroke: var(--surface); stroke-width: 2; }
+.transfer-token text { fill: var(--thread-token-text); text-anchor: middle; font: 700 11px ui-monospace, monospace; }
+.row-rule { stroke: var(--graph-border); }
+.row-dot { fill: var(--surface); stroke: var(--border); stroke-width: 1.4; }
+.edge-line { fill: none; stroke: var(--border); stroke-width: 1.5; }
+.edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; }
+.status-candidate .edge-line { stroke-dasharray: 8 3 2 3; }
+.status-unresolved .edge-line { stroke-dasharray: 2 4; }
+.edge-binding .edge-line { stroke: var(--warning); }
+.edge-recorded-call .edge-line { stroke: var(--thread-ink, var(--border)); stroke-width: 2; stroke-dasharray: 8 3; }
+.source-arrow { fill: var(--ink); }
+.recorded-arrow { fill: context-stroke; }
+.graph-edge, .node-select, .graph-port { cursor: pointer; }
+.graph-edge.selected .edge-line { stroke: var(--accent); stroke-width: 3; }
+.node-select.selected .node-box { stroke: var(--selected); stroke-width: 2; }
+.graph-port.selected .row-dot { fill: var(--accent); stroke: var(--accent); }

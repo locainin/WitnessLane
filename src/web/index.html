@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WitnessLane · Boundary Explorer</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">W</span>
+        <div><h1>WitnessLane</h1><p>BOUNDARY EXPLORER / SOURCE &amp; RECORDING</p></div>
+      </div>
+      <div class="actions" role="group" aria-label="Source actions">
+        <button id="open" type="button">Open source</button>
+        <input id="file" type="file" hidden>
+        <button id="capture" class="primary" type="button" disabled>Analyze &amp; Record</button>
+        <button id="cancel-capture" type="button" hidden>Cancel capture</button>
+        <div id="worker-status"></div>
+        <button id="open-recording" type="button">Import recording</button>
+        <input id="recording-file" type="file" accept=".json,application/json" hidden>
+        <button id="export-recording" type="button" disabled>Export recording</button>
+        <details class="more-actions">
+          <summary>More</summary>
+          <div class="more-menu">
+            <button id="inspect" type="button">Reanalyze</button>
+            <div id="target-config" class="target-config">
+              <label for="target-env">Target environment</label>
+              <textarea id="target-env" rows="3" spellcheck="false" maxlength="9248"
+                aria-describedby="target-env-hint target-env-error" placeholder="WL_NAME=value"></textarea>
+              <small id="target-env-hint">One WL_ entry per line. Values are saved with the recording.</small>
+              <small id="target-env-error" class="capture-setting-error" hidden></small>
+              <details id="capture-settings" class="capture-settings">
+                <summary>Capture settings</summary>
+                <label><input id="capture-tsan" type="checkbox" autocomplete="off" aria-describedby="capture-tsan-status"> Enable ThreadSanitizer for this capture</label>
+                <small id="capture-tsan-status" hidden>ThreadSanitizer is unavailable in the active worker.</small>
+                <label for="capture-deadline">Target deadline</label>
+                <div class="capture-setting-input"><input id="capture-deadline" type="number" min="1" max="60" step="1" placeholder="10" aria-describedby="capture-deadline-error"><span>seconds</span></div>
+                <small id="capture-deadline-error" class="capture-setting-error" hidden></small>
+                <label for="capture-archive">Raw event archive</label>
+                <div class="capture-setting-input"><input id="capture-archive" type="number" min="0" max="256" step="1" placeholder="0" aria-describedby="capture-archive-error"><span>MiB</span></div>
+                <small id="capture-archive-error" class="capture-setting-error" hidden></small>
+                <small>A raw archive is optional and remains available during this session.</small>
+                <label for="capture-focus">Observe</label>
+                <select id="capture-focus" aria-describedby="capture-focus-error">
+                  <option value="all">All supported operations</option>
+                  <option value="atomic">Atomic operations</option>
+                  <option value="source-lines">Selected source lines</option>
+                </select>
+                <small id="capture-focus-error" class="capture-setting-error" hidden></small>
+                <label id="capture-lines-label" for="capture-lines" hidden>Source lines</label>
+                <input id="capture-lines" type="text" inputmode="numeric" maxlength="640" placeholder="e.g. 12, 27, 31" aria-describedby="capture-lines-error" hidden>
+                <small id="capture-lines-error" class="capture-setting-error" hidden></small>
+              </details>
+            </div>
+            <label for="theme-select">Theme</label>
+            <select id="theme-select">
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="system">System</option>
+            </select>
+          </div>
+        </details>
+      </div>
+    </header>
+
+    <main>
+      <details id="source-drawer" class="source-drawer">
+        <summary><span>Source</span><span class="drawer-hint">Read only</span></summary>
+        <pre id="source" aria-label="Source file" tabindex="0"></pre>
+      </details>
+      <div class="overview">
+        <p id="detection" aria-label="Detection summary">Awaiting inspection</p>
+        <p id="status" role="status" aria-live="polite"></p>
+        <p id="capture-status" aria-live="polite"></p>
+        <button id="open-capture" type="button" hidden>Open capture result</button>
+        <section id="run-history" aria-label="Run history"><h2>Run history</h2><p id="history-notice" aria-live="polite"></p><div id="run-list"></div></section>
+      </div>
+      <section class="workbench" aria-label="Inspection workspace">
+        <div class="workbench-head">
+          <div class="tabs main-tabs" role="tablist" aria-label="Workspace views">
+            <button id="map-tab" type="button" role="tab" aria-selected="true" aria-controls="map-view">Source</button>
+            <button id="replay-tab" type="button" role="tab" aria-selected="false" aria-controls="replay-view">Replay</button>
+          </div>
+          <section id="run-context" aria-label="Selected run context" hidden>
+            <p id="run-context-label"></p>
+          </section>
+          <span class="workspace-caption">EVIDENCE WORKSPACE</span>
+        </div>
+        <section id="map-view" class="view" role="tabpanel" aria-labelledby="map-tab">
+          <div id="results">
+            <p class="empty-workspace">Open a source file to explore its relationships</p>
+          </div>
+        </section>
+        <section id="replay-view" class="view" role="tabpanel" aria-labelledby="replay-tab" hidden></section>
+      </section>
+    </main>
+  </body>
+</html>

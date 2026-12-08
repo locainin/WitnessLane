@@ -8,7 +8,8 @@ import { freezeSnapshot } from "../../trace/snapshot";
 type LockRecord = Extract<NativeObservation, { lockId: string }>;
 type Created = Extract<LockRecord, { kind: "lock-created" }>;
 type Acquired = Extract<LockRecord, { kind: "lock-acquired" }>;
-type Release = Extract<LockRecord, { kind: "lock-release-start" | "lock-released" | "lock-release-failed" }>;
+type ReleaseStart = Extract<LockRecord, { kind: "lock-release-start" }>;
+type ReleaseEnd = Extract<LockRecord, { kind: "lock-released" | "lock-release-failed" }>;
 const maxLifetimeComparisons = 65_536;
 
 interface ObservationRef {
@@ -34,10 +35,10 @@ export type NativeMutexHandoffs =
   | { readonly status: "partial"; readonly edges: readonly NativeMutexHandoff[]; readonly reason: string }
   | { readonly status: "incomplete"; readonly edges: readonly []; readonly reason: string };
 
-interface LockState { creation: Created | null; acquisitions: Acquired[]; releases: Map<string, { start: Release; end: Release; owner: Acquired }>;
+interface LockState { creation: Created | null; acquisitions: Acquired[]; releases: Map<string, { start: ReleaseStart; end: ReleaseEnd; owner: Acquired }>;
   operations: number; destruction: LockRecord | null }
 interface ThreadLock { pending: string | null; owner: Acquired | null; depth: number;
-  release: { start: Release; owner: Acquired } | null }
+  release: { start: ReleaseStart; owner: Acquired } | null }
 
 function reference(item: LockRecord): ObservationRef {
   return { tid: item.tid, seq: item.seq, observationOrder: item.observationOrder!, site: item.site };

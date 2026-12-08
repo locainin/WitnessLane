@@ -8,7 +8,7 @@ import { freezeSnapshot } from "../../trace/snapshot";
 
 type MutexRecord = Extract<NativeObservation, { lockId: string }>;
 type Created = Extract<MutexRecord, { kind: "lock-created" }>;
-type Released = Extract<MutexRecord, { kind: "lock-release-start" | "lock-released" | "lock-release-failed" }>;
+type ReleaseStart = Extract<MutexRecord, { kind: "lock-release-start" }>;
 
 export interface MutexJournalRef {
   readonly tid: string;
@@ -225,7 +225,7 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
       }
     }
   }, { taintOnLockViolation: true });
-  const pending = new Map<string, Released>();
+  const pending = new Map<string, ReleaseStart>();
   const requests = new Map<string, MutexRecord>();
   const held = new Set<string>();
   const threadEdges = buildThreadOrderEdges(records, invalidThreads);

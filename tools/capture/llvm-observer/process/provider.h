@@ -192,7 +192,7 @@ ProcessEffects processEffectSummary(StringRef source) {
       sys::path::parent_path(path) != sys::path::parent_path(source)) failProcessEffectSummary();
   auto contents = MemoryBuffer::getFile(path);
   if (!contents || (*contents)->getBufferSize() > 1024 * 1024 ||
-      toHex(SHA256::hash(arrayRefFromStringRef((*contents)->getBuffer())), true) != hash) failProcessEffectSummary();
+      sha256Hex((*contents)->getBuffer()) != hash) failProcessEffectSummary();
   auto document = json::parse((*contents)->getBuffer());
   if (!document) failProcessEffectSummary();
   const auto *root = document->getAsObject();

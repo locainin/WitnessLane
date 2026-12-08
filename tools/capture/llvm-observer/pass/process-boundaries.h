@@ -203,12 +203,12 @@ void emitProcessProviderSummary(const ProcessBoundaryState &state, const Observe
         << "\",\"obligations\":" << state.obligations.size()
         << ",\"cObligations\":" << state.mixedAnalysis->c.size()
         << ",\"rustObligations\":" << state.mixedAnalysis->rust.size()
-        << ",\"cObligationsSha256\":\"" << toHex(SHA256::hash(arrayRefFromStringRef(state.mixedCRows)), true)
-        << "\",\"rustObligationsSha256\":\"" << toHex(SHA256::hash(arrayRefFromStringRef(state.mixedRustRows)), true)
+        << ",\"cObligationsSha256\":\"" << sha256Hex(state.mixedCRows)
+        << "\",\"rustObligationsSha256\":\"" << sha256Hex(state.mixedRustRows)
         << "\",\"cPeerObligations\":" << state.mixedAnalysis->cPeers.size()
         << ",\"rustPeerObligations\":" << state.mixedAnalysis->rustPeers.size()
-        << ",\"cPeerObligationsSha256\":\"" << toHex(SHA256::hash(arrayRefFromStringRef(state.mixedCPeerRows)), true)
-        << "\",\"rustPeerObligationsSha256\":\"" << toHex(SHA256::hash(arrayRefFromStringRef(state.mixedRustPeerRows)), true) << "\"}\n";
+        << ",\"cPeerObligationsSha256\":\"" << sha256Hex(state.mixedCPeerRows)
+        << "\",\"rustPeerObligationsSha256\":\"" << sha256Hex(state.mixedRustPeerRows) << "\"}\n";
     } else {
       json::Object incomplete{{"reason", state.mixedAnalysis->reason.substr(0, 512)},
         {"summarySha256", state.summaries.digest}, {"version", 2}};

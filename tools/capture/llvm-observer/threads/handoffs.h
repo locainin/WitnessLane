@@ -126,7 +126,7 @@ constexpr StringLiteral witnessRuntimeSha256 = "480db561e81ae45b7d3250d60f4397f2
 std::optional<std::string> mixedSourceHash(StringRef path) {
   auto file = MemoryBuffer::getFile(path, /*IsText=*/true);
   if (!file || (*file)->getBufferSize() > 65536) return std::nullopt;
-  return toHex(SHA256::hash(arrayRefFromStringRef((*file)->getBuffer())), /*LowerCase=*/true);
+  return sha256Hex((*file)->getBuffer());
 }
 
 bool mixedSourceMatches(const DIFile *file, StringRef path) {

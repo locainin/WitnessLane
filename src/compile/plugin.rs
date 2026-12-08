@@ -125,7 +125,10 @@ fn verify_observer_plugin(opt: &Path, plugin: &Path, work_dir: &Path) -> io::Res
         .prefix(".observer-probe-")
         .suffix(".ll")
         .tempfile_in(work_dir)?;
+    // LD_BIND_NOW=1 forces eager resolution of every PLT symbol at dlopen() time so
+    // any symbol missing from a static opt binary fails here instead of mid-capture.
     let output = Command::new(opt)
+        .env("LD_BIND_NOW", "1")
         .arg("-load-pass-plugin")
         .arg(plugin)
         .args(["-passes=no-op-module", "-disable-output"])

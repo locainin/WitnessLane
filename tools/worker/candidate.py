@@ -111,8 +111,11 @@ def build_observer(staging):
     probe = staging / ".observer-probe.ll"
     probe.write_text("", encoding="utf-8")
     try:
+        # LD_BIND_NOW=1 forces eager PLT resolution so any symbol missing from opt fails here.
+        probe_env = dict(os.environ)
+        probe_env["LD_BIND_NOW"] = "1"
         subprocess.run(["/usr/bin/opt", "-load-pass-plugin", str(observer), "-passes=no-op-module",
-                        "-disable-output", str(probe)], cwd=ROOT, check=True, timeout=30)
+                        "-disable-output", str(probe)], cwd=ROOT, env=probe_env, check=True, timeout=30)
     finally:
         probe.unlink(missing_ok=True)
     return observer

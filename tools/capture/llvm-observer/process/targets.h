@@ -334,7 +334,7 @@ void checkNakedPreflight(const Module &module) {
       report_fatal_error("naked preflight path is invalid");
     auto contents = MemoryBuffer::getFile(path);
     if (!contents || (*contents)->getBufferSize() > limit || hash.size() != 64 ||
-        toHex(SHA256::hash(arrayRefFromStringRef((*contents)->getBuffer())), true) != hash)
+        sha256Hex((*contents)->getBuffer()) != hash)
       report_fatal_error("naked preflight file failed verification");
     return std::move(*contents);
   };

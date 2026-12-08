@@ -387,6 +387,6 @@ std::optional<InertCProof> inertCCompanion(Module &rust, StringRef irPath) {
   if (StringRef(unit->getSourceFileName()) != source) return {};
   auto file = MemoryBuffer::getFile(source, /*IsText=*/true);
   if (!file || (*file)->getBufferSize() > 65536) return {};
-  return InertCProof{toHex(SHA256::hash(arrayRefFromStringRef((*file)->getBuffer())), /*LowerCase=*/true),
-    toHex(SHA256::hash(arrayRefFromStringRef((*ir)->getBuffer())), /*LowerCase=*/true)};
+  return InertCProof{sha256Hex((*file)->getBuffer()),
+    sha256Hex((*ir)->getBuffer())};
 }

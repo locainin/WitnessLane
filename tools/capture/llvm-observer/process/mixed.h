@@ -46,7 +46,7 @@ std::unique_ptr<MemoryBuffer> mixedProcessBytes(StringRef path, StringRef expect
   };
   if (fstat(descriptor, &after) || lstat(path.str().c_str(), &named) || !same(before, after) ||
       !same(before, named) || bytes.size() != static_cast<uint64_t>(before.st_size) ||
-      toHex(SHA256::hash(arrayRefFromStringRef(bytes)), true) != expected)
+      sha256Hex(bytes) != expected)
     report_fatal_error("mixed process IR identity changed");
   return MemoryBuffer::getMemBufferCopy(bytes, path);
 }

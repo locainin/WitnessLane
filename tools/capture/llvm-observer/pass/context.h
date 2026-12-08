@@ -105,6 +105,7 @@ struct ObserverHooks {
   IntegerType *u32 = nullptr;
   IntegerType *u64 = nullptr;
   FunctionCallee memory;
+  FunctionCallee memRange;
   FunctionCallee compare;
   FunctionCallee rmw;
   FunctionCallee predicate;
@@ -112,6 +113,7 @@ struct ObserverHooks {
   FunctionCallee indirectCall;
   FunctionCallee moduleLoad;
   FunctionCallee heapAllocate;
+  FunctionCallee heapDirectEnter;
   FunctionCallee heapFreeAttempt;
   FunctionCallee heapNonHeapFreeAttempt;
   FunctionCallee heapFreeComplete;
@@ -144,6 +146,7 @@ ObserverHooks declareObserverCoreHooks(Module &module) {
   auto *u32 = hooks.u32;
   auto *u64 = hooks.u64;
   hooks.memory = module.getOrInsertFunction("__wl_record_memory", voidTy, u32, u32, u32, u64, u64);
+  hooks.memRange = module.getOrInsertFunction("__wl_record_memrange", voidTy, u32, u32, u64, u64);
   hooks.compare = module.getOrInsertFunction("__wl_record_compare_exchange", voidTy,
     u32, u32, u64, u64, u64, u64, u32, u32, u32, u32);
   hooks.rmw = module.getOrInsertFunction("__wl_record_atomic_rmw", voidTy,
@@ -154,6 +157,7 @@ ObserverHooks declareObserverCoreHooks(Module &module) {
   hooks.indirectCall = module.getOrInsertFunction("__wl_record_indirect_call", voidTy, u32, u64);
   hooks.moduleLoad = module.getOrInsertFunction("__wl_record_module_load", voidTy, u32, u32, u64);
   hooks.heapAllocate = module.getOrInsertFunction("__wl_heap_allocate", u64, u32, u64, u64, u32, u32);
+  hooks.heapDirectEnter = module.getOrInsertFunction("__wl_heap_direct_enter", voidTy);
   hooks.heapFreeAttempt = module.getOrInsertFunction("__wl_heap_free_attempt", u64, u32, u64, u64, u32);
   hooks.heapNonHeapFreeAttempt = module.getOrInsertFunction("__wl_heap_non_heap_free_attempt", u64, u32, u64, u32, u32);
   hooks.heapFreeComplete = module.getOrInsertFunction("__wl_heap_free_complete", voidTy, u32, u64, u32);

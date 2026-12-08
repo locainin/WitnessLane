@@ -188,6 +188,7 @@ export function compilerSites(adapted: GenericResult, value: CompilerInventory):
   const locations = { c: compilerLocations(adapted.source.c), rust: compilerLocations(adapted.source.rust) };
   const remappedC = hasCLineRemap(adapted.source.c);
   const sourceSites = new Map(adapted.metadata.siteMap.map((site) => [site.id, site]));
+  const addedClosedSites = new Set<string>();
   const add = (language: Language, line: number, column: number, id: string, label: string, required: boolean, closedSite?: string) => {
     const source = adapted.source[language];
     const { starts, at } = locations[language];
@@ -208,15 +209,25 @@ export function compilerSites(adapted: GenericResult, value: CompilerInventory):
     }
     if (closedSite) {
       const authored = sourceSites.get(closedSite);
-      // The replaced wrapper name is not copied text, but carries its exact original source site
-      if (!authored?.original || authored.language !== "c" || authored.sourceId !== "c" ||
-          authored.label !== (closedSite.startsWith("c-lock-release-") ? "lock-release" :
-            closedSite.startsWith("c-lock-init-") ? "lock-init" :
-              closedSite.startsWith("c-lock-destroy-") ? "lock-destroy" : "lock-request") ||
-          range.start < authored.range.start || range.end > authored.range.end) {
-        throw new Error("Closed mutex observation has an invalid source binding");
+      const authoredLabel = closedSite.startsWith("c-lock-release-") ? "lock-release" :
+        closedSite.startsWith("c-lock-init-") ? "lock-init" :
+          closedSite.startsWith("c-lock-destroy-") ? "lock-destroy" : "lock-request";
+      // Macro-expanded pthread calls keep their direct copied original mapping and bind a synthetic authored site
+      if (!authored && original && language === "c") {
+        if (!addedClosedSites.has(closedSite)) {
+          addedClosedSites.add(closedSite);
+          result.push({ id: closedSite, label: authoredLabel, language: "c", sourceId: "c", range, original,
+            callableId: null, resourceId: null });
+        }
+      } else {
+        // The replaced wrapper name is not copied text, but carries its exact original source site
+        if (!authored?.original || authored.language !== "c" || authored.sourceId !== "c" ||
+            authored.label !== authoredLabel ||
+            range.start < authored.range.start || range.end > authored.range.end) {
+          throw new Error("Closed mutex observation has an invalid source binding");
+        }
+        original = authored.original;
       }
-      original = authored.original;
     }
     result.push({ id, label, language, sourceId: language, range, original,
       callableId: null, resourceId: null });
@@ -232,6 +243,35 @@ export function compilerSites(adapted: GenericResult, value: CompilerInventory):
     // Keep the existing site bound while retaining skipped inventory separately
     if (result.length + adapted.metadata.siteMap.length >= 4096) break;
     add(site.language, site.line, site.column, compilerSkippedSiteId(site, index), `Unsupported ${site.operation}`, false);
+  }
+  // Register process-wide runtime wrapper sites for link-interposed pthread, heap, and Rust mutex calls,
+  // except on #line-remapped C-only files that emitted no source-mapped sites (avoid fabricated links).
+  const omitRemappedWrapSites = remappedC && adapted.source.rust.trim().length === 0 &&
+    result.length === 0 && adapted.metadata.siteMap.length === 0;
+  if (!omitRemappedWrapSites) {
+    const wrapLanguage: Language = adapted.source.c.trim().length > 0 ? "c" : "rust";
+    const wrapSites: readonly [string, string][] = [
+      ["wl-wrap-thread-create", "thread-create"],
+      ["wl-wrap-thread-join", "join"],
+      ["wl-wrap-thread-detach", "thread-detach"],
+      ["wl-wrap-mutex-init", "lock-init"],
+      ["wl-wrap-mutex-lock", "lock-request"],
+      ["wl-wrap-mutex-trylock", "lock-request"],
+      ["wl-wrap-mutex-unlock", "lock-release"],
+      ["wl-wrap-mutex-destroy", "lock-destroy"],
+      ["wl-wrap-heap-alloc", "heap allocation"],
+      ["wl-wrap-heap-free", "heap release"],
+      ["wl-wrap-heap-access", "heap access"],
+      ["wl-wrap-rust-mutex-lock", "Rust mutex lock"],
+      ["wl-wrap-rust-mutex-trylock", "Rust mutex try_lock"],
+      ["wl-wrap-rust-mutex-unlock", "Rust mutex unlock"],
+    ];
+    for (const [id, label] of wrapSites) {
+      if (result.length + adapted.metadata.siteMap.length >= 4096) break;
+      result.push({ id, label, language: wrapLanguage, sourceId: wrapLanguage,
+        range: { start: 0, end: 0, startLine: 1, endLine: 1 }, original: null,
+        callableId: null, resourceId: null });
+    }
   }
   if (result.length + adapted.metadata.siteMap.length > 4096) throw new Error("Compiler site inventory exceeds the recording limit");
   return result;

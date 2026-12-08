@@ -55,7 +55,7 @@ export async function buildRuntimeHelpers(context: BuildContext, tools: RuntimeT
   const [rustSourceName, rustIrName, rustArchiveName] = auxiliaryFiles["rust-runtime"];
   const rustSource = rust ? await digest(file(rustSourceName), sourceLimit) : null;
   const flags = ["-std=c11", "-g", "-O1", "-pthread", "-fno-omit-frame-pointer",
-    ...(tools.profile === "observe-tsan" ? ["-fsanitize=thread"] : []), "-I", context.scratch];
+    ...(tools.profile === "observe-tsan" ? ["-fsanitize=thread"] : ["-DWL_LINK_WRAP_PTHREAD", "-DWL_LINK_WRAP_MALLOC"]), "-I", context.scratch];
   const units: BuildAuxiliaryUnit[] = [];
   const irPaths = new Map<BuildAuxiliaryUnit["role"], string>();
   for (const [index, role] of nativeUnits.entries()) {

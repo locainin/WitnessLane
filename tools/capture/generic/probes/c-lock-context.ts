@@ -93,7 +93,7 @@ function isDefaultArrayInitializer(value: SyntaxNode | null): boolean {
 
 function isDefaultDeclaration(node: SyntaxNode, declaration: SyntaxNode): boolean {
   if (node.parent?.type !== "translation_unit" || node.childForFieldName("type")?.text !== "pthread_mutex_t" ||
-      !node.namedChildren.some((part) => part.type === "storage_class_specifier" && part.text === "static") ||
+      node.namedChildren.some((part) => part.type === "storage_class_specifier" && part.text === "extern") ||
       declaration.type !== "init_declarator") return false;
   const target = declaration.childForFieldName("declarator");
   const value = declaration.childForFieldName("value");

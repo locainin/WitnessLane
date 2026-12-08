@@ -166,18 +166,73 @@ async function link(context: BuildContext, units: SourceUnits, tools: CompilerTo
   const objects = [...(units.c ? [join(context.scratch, "c.o")] : []), ...(units.rust ? [join(context.scratch, "rust.o")] : []),
     ...["recorder.o", "witness-events.o", "locks.o", "lock-threads.o", "lock-barriers.o", "observer-bridge.o"].map((name) => join(context.scratch, name))];
   const linkContext = audit ? { ...context, env: { ...context.env, ...audit.env } } : context;
+  const pthreadWrapFlags = tools.profile === "observe-tsan" ? [] : [
+    "pthread_create", "pthread_join", "pthread_detach",
+    "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock",
+    "pthread_mutex_unlock", "pthread_mutex_destroy",
+    "malloc", "calloc", "realloc", "free",
+  ].map((sym) => `-Wl,--wrap=${sym}`);
   if (!units.rust) {
-    await buildCommand(linkContext, [tools.clang, transport, ...objects, "-pthread", ...(audit ? [`-fuse-ld=${audit.wrapper}`] : []),
+    await buildCommand(linkContext, [tools.clang, transport, ...objects, "-pthread", ...pthreadWrapFlags, ...(audit ? [`-fuse-ld=${audit.wrapper}`] : []),
       ...(tools.profile === "observe-tsan" ? ["-fsanitize=thread"] : []), "-o", output]);
   } else {
     const launcher = join(context.scratch, "observer-launcher.rs");
-    await writeFile(launcher, `#![no_main]\nextern crate witness_runtime;\n${metadata ? "extern crate witness_compiler;\n" : ""}`,
+    const launcherAlloc = metadata ? "" : [
+      "struct __WitnessLaneGlobalAlloc;",
+      "unsafe extern \"C\" {",
+      "    fn __wl_rust_untracked_alloc_sized(address: u64, size: u64);",
+      "    fn __wl_rust_untracked_dealloc(address: u64);",
+      "    fn __wl_rust_alloc_guard_enter();",
+      "    fn __wl_rust_alloc_guard_leave();",
+      "    fn __wl_rust_quarantine_dealloc(address: u64, size: u64) -> i32;",
+      "}",
+      "unsafe impl std::alloc::GlobalAlloc for __WitnessLaneGlobalAlloc {",
+      "    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {",
+      "        unsafe { __wl_rust_alloc_guard_enter(); }",
+      "        let ptr = unsafe { std::alloc::System.alloc(layout) };",
+      "        unsafe { __wl_rust_alloc_guard_leave(); }",
+      "        if !ptr.is_null() { unsafe { __wl_rust_untracked_alloc_sized(ptr as usize as u64, layout.size() as u64); } }",
+      "        ptr",
+      "    }",
+      "    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {",
+      "        unsafe { __wl_rust_alloc_guard_enter(); }",
+      "        let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };",
+      "        unsafe { __wl_rust_alloc_guard_leave(); }",
+      "        if !ptr.is_null() { unsafe { __wl_rust_untracked_alloc_sized(ptr as usize as u64, layout.size() as u64); } }",
+      "        ptr",
+      "    }",
+      "    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {",
+      "        if !ptr.is_null() { unsafe { __wl_rust_untracked_dealloc(ptr as usize as u64); } }",
+      "        unsafe { __wl_rust_alloc_guard_enter(); }",
+      "        let next = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };",
+      "        unsafe { __wl_rust_alloc_guard_leave(); }",
+      "        if !next.is_null() { unsafe { __wl_rust_untracked_alloc_sized(next as usize as u64, new_size as u64); } }",
+      "        next",
+      "    }",
+      "    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {",
+      "        if !ptr.is_null() {",
+      "            if unsafe { __wl_rust_quarantine_dealloc(ptr as usize as u64, layout.size() as u64) } != 0 {",
+      "                return;",
+      "            }",
+      "        }",
+      "        unsafe { __wl_rust_alloc_guard_enter(); }",
+      "        unsafe { std::alloc::System.dealloc(ptr, layout) };",
+      "        unsafe { __wl_rust_alloc_guard_leave(); }",
+      "    }",
+      "}",
+      "#[global_allocator]",
+      "static __WITNESSLANE_GLOBAL_ALLOC: __WitnessLaneGlobalAlloc = __WitnessLaneGlobalAlloc;",
+      "",
+    ].join("\n");
+    await writeFile(launcher, `#![no_main]\nextern crate witness_runtime;\n${metadata ? "extern crate witness_compiler;\n" : ""}${launcherAlloc}`,
       { flag: "wx", mode: 0o644 });
-    // Pre-link keeps recorder setup ahead of authored preinitializers
+    // Pre-link keeps recorder setup ahead of authored preinitializers and places
+    // authored and runtime objects ahead of libstd/libgcc archives so GNU ld resolves our __wrap_* symbols first
     await buildCommand(linkContext, [tools.rustc, ...rustFlags(tools), "--extern", `witness_runtime=${join(context.scratch, "libwitness_runtime.rlib")}`,
       ...(metadata ? ["--extern", `witness_compiler=${metadata}`] : []),
-      launcher, `-Zpre-link-arg=${transport}`, ...objects.map((object) => `-Clink-arg=${object}`), `-Clink-arg=${join(context.scratch, "libwitness_runtime.rlib")}`,
-      "-Clink-arg=-pthread", ...(audit ? [`-Clink-arg=-fuse-ld=${audit.wrapper}`] : []),
+      launcher, `-Zpre-link-arg=${transport}`, ...objects.map((object) => `-Zpre-link-arg=${object}`),
+      `-Clink-arg=${join(context.scratch, "libwitness_runtime.rlib")}`,
+      "-Clink-arg=-pthread", ...pthreadWrapFlags.map((flag) => `-Clink-arg=${flag}`), ...(audit ? [`-Clink-arg=-fuse-ld=${audit.wrapper}`] : []),
       ...(tools.profile === "observe-tsan" ? ["-Clink-arg=-fsanitize=thread"] : []), "-o", output]);
   }
   return output;

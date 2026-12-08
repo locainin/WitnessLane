@@ -125,9 +125,9 @@ export function collectRecords(runId: string, sites: Map<string, TraceBundle["si
       [...sites.keys()].some((id) => /^g-[cr]-rmwaddr[128]?-\d+$/.test(id)) : kind === "comparison" ?
       [...sites.keys()].some((id) => /^g-[cr]-comparison-\d+$/.test(id)) : kind === "callsite" ?
       [...sites.keys()].some((id) => /^g-[cr]-(?:callsite|module-load|indirect-call)-\d+$/.test(id)) : kind === "heapallocate" ?
-      [...sites.keys()].some((id) => /^g-[cr]-heap-alloc-\d+$/.test(id)) : kind === "heapaccess" ?
-      [...sites.keys()].some((id) => /^g-[cr]-heap-access-\d+$/.test(id)) : kind === "heapfreeattempt" || kind === "heapfreecomplete" ?
-      [...sites.keys()].some((id) => /^g-[cr]-heap-free-\d+$/.test(id)) : kind === "provenance" ? state.provenanceSeen : true), notes: policy.inferBarrierRelations === false
+      [...sites.keys()].some((id) => /^g-[cr]-heap-alloc-\d+$/.test(id) || id === "wl-wrap-heap-alloc") : kind === "heapaccess" ?
+      [...sites.keys()].some((id) => /^g-[cr]-heap-access-\d+$/.test(id) || id === "wl-wrap-heap-access") : kind === "heapfreeattempt" || kind === "heapfreecomplete" ?
+      [...sites.keys()].some((id) => /^g-[cr]-heap-free-\d+$/.test(id) || id === "wl-wrap-heap-free") : kind === "provenance" ? state.provenanceSeen : true), notes: policy.inferBarrierRelations === false
       ? "Syntax-selected observations are incomplete and barrier generations are not established"
       : "Reviewed sites only; these observations are not all executed instructions or a total memory order" },
     threads: [...state.threads.values()], calls: [...state.calls.values()], events: state.events,

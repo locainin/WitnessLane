@@ -57,7 +57,7 @@ bool instrumentCallControlAndSync(Module &module, Function &function, CallBase *
       unsigned id = emitter.site("pthread", function, location->getLine(), location->getColumn(), -1,
         false, false, 0, "", "", decision.operation, false, "", "", 0, nullptr, decision.closedSite);
       observePthreadCall(*call, module, decision.operation, "g-c-pthread-" + std::to_string(id),
-        true, false, decision.closedDynamic, true);
+        true, false, decision.closedDynamic, decision.popSiteArg);
     }
     return true;
   }
@@ -262,6 +262,24 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
   if (rustPointer) emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
 }
 
+static bool isNonEscapingLocalAlloca(const Value *ptr) {
+  const auto *alloca = dyn_cast<AllocaInst>(ptr);
+  if (!alloca) return false;
+  for (const User *user : alloca->users()) {
+    if (const auto *load = dyn_cast<LoadInst>(user)) {
+      if (load->getPointerOperand() != alloca) return false;
+    } else if (const auto *store = dyn_cast<StoreInst>(user)) {
+      if (store->getPointerOperand() != alloca || store->getValueOperand() == alloca) return false;
+    } else if (const auto *ii = dyn_cast<IntrinsicInst>(user)) {
+      const auto id = ii->getIntrinsicID();
+      if (id != Intrinsic::lifetime_start && id != Intrinsic::lifetime_end) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 void instrumentAtomicAndMemory(const Module &module, const Function &function, Instruction *instruction, CallBase *call,
                                const DILocation *location, bool wrappedVolatile, Value *wrappedAddress,
                                Value *wrappedValue, unsigned wrappedKind, const ObserverConfig &config,
@@ -323,17 +341,26 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   StringRef ordering;
   unsigned kind = 0;
   if (auto *load = dyn_cast<LoadInst>(instruction)) {
-    if (!load->getType()->isIntegerTy() && !(load->isAtomic() && load->getType()->isPointerTy())) {
+    Type *ty = load->getType();
+    const bool nonIntScalar = ty->isPointerTy() || ty->isFloatTy() || ty->isDoubleTy();
+    if (!ty->isIntegerTy() && !(!load->isAtomic() && nonIntScalar) && !(load->isAtomic() && ty->isPointerTy())) {
       emitter.skip(function, location->getLine(), location->getColumn(), "load", "non-integer");
+      return;
+    }
+    if (!load->isAtomic() && nonIntScalar && isNonEscapingLocalAlloca(load->getPointerOperand())) {
       return;
     }
     address = load->getPointerOperand(); value = load; kind = 4;
     isAtomic = load->isAtomic(); isVolatile = load->isVolatile();
     if (isAtomic) ordering = toIRString(load->getOrdering());
   } else if (auto *store = dyn_cast<StoreInst>(instruction)) {
-    if (!store->getValueOperand()->getType()->isIntegerTy() &&
-        !(store->isAtomic() && store->getValueOperand()->getType()->isPointerTy())) {
+    Type *ty = store->getValueOperand()->getType();
+    const bool nonIntScalar = ty->isPointerTy() || ty->isFloatTy() || ty->isDoubleTy();
+    if (!ty->isIntegerTy() && !(!store->isAtomic() && nonIntScalar) && !(store->isAtomic() && ty->isPointerTy())) {
       emitter.skip(function, location->getLine(), location->getColumn(), "store", "non-integer");
+      return;
+    }
+    if (!store->isAtomic() && nonIntScalar && isNonEscapingLocalAlloca(store->getPointerOperand())) {
       return;
     }
     address = store->getPointerOperand(); value = store->getValueOperand(); kind = 5;
@@ -412,8 +439,43 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     if (compare->getCompareOperand()->getType()->isPointerTy())
       emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
     return;
-  } else if (isa<MemIntrinsic>(instruction)) {
-    emitter.skip(function, location->getLine(), location->getColumn(), "memory-intrinsic", "unsupported-operation");
+  } else if (auto *mem = dyn_cast<MemIntrinsic>(instruction)) {
+    if (config.atomicOnly || (config.focusedLines && config.lines.find(location->getLine()) == config.lines.end())) {
+      emitter.skip(function, location->getLine(), location->getColumn(), "memory-intrinsic", "not-selected");
+      return;
+    }
+    Value *dest = mem->getRawDest();
+    Value *len = mem->getLength();
+    const DataLayout &dl = module.getDataLayout();
+    if (!dest || !len || !dest->getType()->isPointerTy() || !len->getType()->isIntegerTy() ||
+        dl.getPointerTypeSizeInBits(dest->getType()) > 64) {
+      emitter.skip(function, location->getLine(), location->getColumn(), "memory-intrinsic", "unsupported-operation");
+      return;
+    }
+    if (auto *transfer = dyn_cast<MemTransferInst>(mem)) {
+      Value *src = transfer->getRawSource();
+      if (!src || !src->getType()->isPointerTy() || dl.getPointerTypeSizeInBits(src->getType()) > 64) {
+        emitter.skip(function, location->getLine(), location->getColumn(), "memory-intrinsic", "unsupported-operation");
+        return;
+      }
+    }
+    Instruction *insertion = instruction->getNextNode();
+    if (!insertion) {
+      emitter.skip(function, location->getLine(), location->getColumn(), "memory-intrinsic", "unsupported-control-flow");
+      return;
+    }
+    IRBuilder<> after(insertion);
+    Value *lenU64 = after.CreateZExtOrTrunc(after.CreateFreeze(len), u64);
+    if (auto *transfer = dyn_cast<MemTransferInst>(mem)) {
+      unsigned readId = emitter.site("valueread", function, location->getLine(), location->getColumn(), -1,
+        false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, transfer->getRawSource());
+      Value *srcAddr = after.CreatePtrToInt(after.CreateFreeze(transfer->getRawSource()), u64);
+      after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 4), ConstantInt::get(u32, readId), srcAddr, lenU64});
+    }
+    unsigned writeId = emitter.site("valuewrite", function, location->getLine(), location->getColumn(), -1,
+      false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, dest);
+    Value *destAddr = after.CreatePtrToInt(after.CreateFreeze(dest), u64);
+    after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 5), ConstantInt::get(u32, writeId), destAddr, lenU64});
     return;
   } else if (wrappedVolatile) {
     address = wrappedAddress; value = wrappedValue; kind = wrappedKind;

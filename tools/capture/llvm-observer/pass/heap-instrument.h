@@ -156,7 +156,8 @@ void instrumentRustAllocatorScope(Function &function, CallBase *call, const DILo
                                   const ObserverConfig &config, const ObserverHooks &hooks,
                                   const RustAllocatorGraph &rustAllocator, ObserverEmitter &emitter,
                                   std::set<std::pair<unsigned, unsigned>> &allocatorLocations,
-                                  AllocaInst *&rustAllocSlot, DenseSet<BasicBlock *> &rustAllocUnwinds) {
+                                  AllocaInst *&rustAllocSlot, AllocaInst *&rustAllocActive,
+                                  DenseSet<BasicBlock *> &rustAllocUnwinds) {
   const Function *allocatorTarget = call ? call->getCalledFunction() : nullptr;
   if (!config.isRust || !allocatorTarget || !rustAllocator.reachable.contains(allocatorTarget)) return;
   const DILocation *source = location;
@@ -190,16 +191,22 @@ void instrumentRustAllocatorScope(Function &function, CallBase *call, const DILo
       -1, false, false, 0, "", "", "", false, "", "", 0, nullptr, "", 0, "rust-global") : 0;
     IRBuilder<> before(call);
     Value *previous = before.CreateCall(hooks.rustAllocEnter, {ConstantInt::get(hooks.u32, allocId), ConstantInt::get(hooks.u32, freeId)});
+    Type *i1Ty = Type::getInt1Ty(function.getContext());
     if (auto *invoke = dyn_cast<InvokeInst>(call)) {
       if (!rustAllocSlot) {
         IRBuilder<> entry(&*function.getEntryBlock().getFirstInsertionPt());
         rustAllocSlot = entry.CreateAlloca(hooks.u64, nullptr, "wl.rust.alloc");
         entry.CreateStore(ConstantInt::get(hooks.u64, 0), rustAllocSlot);
+        rustAllocActive = entry.CreateAlloca(i1Ty, nullptr, "wl.rust.alloc.active");
+        entry.CreateStore(ConstantInt::getFalse(i1Ty), rustAllocActive);
       }
       before.CreateStore(previous, rustAllocSlot);
+      before.CreateStore(ConstantInt::getTrue(i1Ty), rustAllocActive);
       rustAllocUnwinds.insert(invoke->getUnwindDest());
     }
     IRBuilder<> after(normalAfter);
+    if (isa<InvokeInst>(call) && rustAllocActive)
+      after.CreateStore(ConstantInt::getFalse(i1Ty), rustAllocActive);
     after.CreateCall(hooks.rustAllocLeave, {previous});
   } else if (allocatorLocations.insert({source->getLine(), source->getColumn()}).second) {
     emitter.skip(function, source->getLine(), source->getColumn(), "rust-global-allocator", "unsupported-control-flow");
@@ -335,6 +342,8 @@ bool instrumentHeapInstruction(Module &module, Function &function, Instruction *
        oldAddress, oldBase, token, address, size, heapLanguage});
     if (heap.escaped.count(instruction)) emitter.skip(function, location->getLine(), location->getColumn(), "heap-access", "unsupported-provenance");
   } else if (direct && heap.allocations.count(instruction) && direct->getNextNode()) {
+    IRBuilder<> beforeAlloc(direct);
+    beforeAlloc.CreateCall(hooks.heapDirectEnter);
     IRBuilder<> after(direct->getNextNode());
     unsigned id = emitter.site("heapallocate", function, location->getLine(), location->getColumn(), -1, false, false);
     Value *address = after.CreatePtrToInt(after.CreateFreeze(direct), u64);

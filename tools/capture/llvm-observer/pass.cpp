@@ -127,6 +127,7 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
   std::vector<Instruction *> original;
   std::set<std::pair<unsigned, unsigned>> allocatorLocations;
   AllocaInst *rustAllocSlot = nullptr;
+  AllocaInst *rustAllocActive = nullptr;
   DenseSet<BasicBlock *> rustAllocUnwinds;
   bool mustTail = false;
   collectFunctionInstructions(function, original, mustTail);
@@ -171,7 +172,7 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
       rustVolatileCall(*call, wrappedAddress, wrappedValue, wrappedKind);
     const DILocation *location = instruction->getDebugLoc().get();
     instrumentRustAllocatorScope(function, call, location, config, hooks, heapState.rustAllocator,
-      emitter, allocatorLocations, rustAllocSlot, rustAllocUnwinds);
+      emitter, allocatorLocations, rustAllocSlot, rustAllocActive, rustAllocUnwinds);
     if (location && !config.sourceMatches(location->getFile()) && config.isRust) {
       // Rust can inline atomic and volatile methods through the core library
       const auto *load = dyn_cast<LoadInst>(instruction);
@@ -193,15 +194,20 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
     instrumentAtomicAndMemory(module, function, instruction, call, location, wrappedVolatile, wrappedAddress,
       wrappedValue, wrappedKind, config, hooks, emitter);
   }
-  if (rustAllocSlot) {
+  if (rustAllocSlot && rustAllocActive) {
+    Type *i1Ty = Type::getInt1Ty(function.getContext());
     for (BasicBlock *cleanup : rustAllocUnwinds) {
       Instruction *insertion = nullptr;
       if (auto *lpad = cleanup->getLandingPadInst()) insertion = lpad->getNextNode();
       else insertion = &*cleanup->getFirstInsertionPt();
       if (!insertion) continue;
-      IRBuilder<> after(insertion);
-      Value *saved = after.CreateLoad(hooks.u64, rustAllocSlot);
-      after.CreateCall(hooks.rustAllocLeave, {saved});
+      IRBuilder<> check(insertion);
+      Value *active = check.CreateLoad(i1Ty, rustAllocActive);
+      Instruction *thenTerm = SplitBlockAndInsertIfThen(active, insertion, false);
+      IRBuilder<> leave(thenTerm);
+      leave.CreateStore(ConstantInt::getFalse(i1Ty), rustAllocActive);
+      Value *saved = leave.CreateLoad(hooks.u64, rustAllocSlot);
+      leave.CreateCall(hooks.rustAllocLeave, {saved});
     }
   }
   if (config.isRust && heapState.rustAllocator.complete && allocatorLocations.empty() &&

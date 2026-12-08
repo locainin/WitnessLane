@@ -68,10 +68,21 @@ export function accept(state: State, raw: RawRecord): boolean {
     const token = heapSequence(raw.heap);
     const allocationThread = heapAllocationThread(raw.heap);
     const foreign = allocationThread !== undefined && allocationThread !== raw.tid;
+    const isWrapHeap = (raw.site === "wl-wrap-heap-alloc" && raw.kind === "heapallocate") ||
+      (raw.site === "wl-wrap-heap-free" && (raw.kind === "heapfreeattempt" || raw.kind === "heapfreecomplete")) ||
+      (raw.site === "wl-wrap-heap-access" && raw.kind === "heapaccess");
+    const isRuntimeUafAccess = raw.heap.kind === "heapaccess" && compiler !== undefined &&
+      (compiler.kind === "valueread" || compiler.kind === "valuewrite" ||
+        compiler.kind === "atomicrmw" || compiler.kind === "atomiccompareexchange");
     const expected = raw.kind === "heapallocate" ? "heapallocate" : raw.kind === "heapaccess" ? "heapaccess" : "heapfree";
-    if (!compiler || compiler.kind !== expected || allocationThread === raw.tid ||
-        (foreign ? !state.qualifiedAllocations.has(`event-${allocationThread}-${token}`) :
-          token && token !== "0" && BigInt(token) >= BigInt(raw.seq)) ||
+    const orderInvalid = allocationThread === raw.tid ||
+      (foreign ? !state.qualifiedAllocations.has(`event-${allocationThread}-${token}`) :
+        !!(token && token !== "0" && BigInt(token) >= BigInt(raw.seq)));
+    if (orderInvalid) {
+      state.reasons.push("invalid heap observation or compiler site");
+      return false;
+    }
+    if (!isWrapHeap && !isRuntimeUafAccess && (!compiler || compiler.kind !== expected ||
         ((raw.heap.kind === "heapallocate" || raw.heap.kind === "heapfreeattempt") &&
           (compiler.kind === "heapallocate" || compiler.kind === "heapfree") &&
           raw.heap.payload.allocator !== null && raw.heap.payload.allocator !== compiler.allocator) ||
@@ -79,7 +90,7 @@ export function accept(state: State, raw: RawRecord): boolean {
           raw.heap.payload.provenance !== compiler.provenance)) ||
         (raw.heap.kind === "heapaccess" && (compiler.kind !== "heapaccess" ||
           compiler.widthBytes !== raw.heap.payload.widthBytes || compiler.operation !== raw.heap.payload.mode ||
-          raw.heap.payload.atomicity !== (compiler.atomic ? "atomic" : "non-atomic")))) {
+          raw.heap.payload.atomicity !== (compiler.atomic ? "atomic" : "non-atomic"))))) {
       state.reasons.push("invalid heap observation or compiler site");
       return false;
     }

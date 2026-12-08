@@ -23,6 +23,7 @@ export interface RawRecord {
   parent: string;
   value: string;
   extra: string;
+  scopeDropped?: string;
   observationOrder?: string;
   atomic?: ReturnType<typeof compareFields.parse>;
   rmw?: ReturnType<typeof AtomicRmwPayloadSchema.parse>;
@@ -45,6 +46,7 @@ export function parseLine(line: string, state: State): RawRecord | null {
     if (!raw || typeof raw.kind !== "string" || !kinds.has(raw.kind) || typeof raw.site !== "string") return null;
     if (raw.pid !== undefined && (!validNumber(raw.pid) || raw.pid === "0")) return null;
     if (![raw.tid, raw.seq, raw.ns, raw.scope, raw.parent, raw.value, raw.extra].every(validNumber)) return null;
+    if (raw.scopeDropped !== undefined && (raw.kind !== "status" || !validNumber(raw.scopeDropped))) return null;
     // Each payload is valid only for its matching event kind
     if (raw.kind === "atomiccompareexchange") {
       const parsed = compareFields.safeParse(raw.atomic);

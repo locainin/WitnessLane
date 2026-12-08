@@ -87,9 +87,11 @@ bool rustFenceCall(CallBase &call) {
     (subprogram->getName() == "fence" || subprogram->getName() == "compiler_fence");
 }
 
-// Pointer bits are observations only and do not carry allocation provenance
+// Pointer and float bits are observations only and do not carry allocation provenance
 unsigned atomicValueBits(const DataLayout &layout, Type *type, bool boolean = false) {
   if (type->isPointerTy()) return layout.isNonIntegralPointerType(type) ? 0 : layout.getPointerTypeSizeInBits(type);
+  if (type->isFloatTy()) return 32;
+  if (type->isDoubleTy()) return 64;
   if (!type->isIntegerTy()) return 0;
   unsigned bits = type->getIntegerBitWidth();
   return boolean && bits == 1 ? 8 : bits;
@@ -97,7 +99,14 @@ unsigned atomicValueBits(const DataLayout &layout, Type *type, bool boolean = fa
 
 Value *atomicValue(IRBuilder<> &builder, Value *value, Type *wide) {
   auto *stable = builder.CreateFreeze(value);
-  return stable->getType()->isPointerTy() ? builder.CreatePtrToInt(stable, wide) : builder.CreateZExtOrTrunc(stable, wide);
+  if (stable->getType()->isPointerTy()) return builder.CreatePtrToInt(stable, wide);
+  if (stable->getType()->isFloatTy()) {
+    return builder.CreateZExt(builder.CreateBitCast(stable, Type::getInt32Ty(builder.getContext())), wide);
+  }
+  if (stable->getType()->isDoubleTy()) {
+    return builder.CreateBitCast(stable, wide);
+  }
+  return builder.CreateZExtOrTrunc(stable, wide);
 }
 
 int rustOrder(Value *value) {
@@ -267,9 +276,10 @@ void observePthreadCall(CallBase &call, Module &module, StringRef operation, Str
 bool checkedZeroBefore(const CallBase &call, const Instruction &target,
                        const DominatorTree &dominators, unsigned &work);
 
-// Single canonical mapping from C witness_mutex_* source wrapper names to pthread operations
-StringRef closedMutexWrapperOp(StringRef name, bool *isDynamicOut = nullptr) {
+// Single canonical mapping from C witness_mutex_* source wrapper names (or macro-expanded pthread_mutex_*) to pthread operations
+StringRef closedMutexWrapperOp(StringRef name, bool *isDynamicOut = nullptr, bool *isRawOut = nullptr) {
   if (isDynamicOut) *isDynamicOut = false;
+  if (isRawOut) *isRawOut = false;
   if (name == "witness_mutex_init") return "pthread_mutex_init";
   if (name == "witness_mutex_destroy") return "pthread_mutex_destroy";
   if (name == "witness_mutex_lock_default") return "pthread_mutex_lock";
@@ -278,7 +288,18 @@ StringRef closedMutexWrapperOp(StringRef name, bool *isDynamicOut = nullptr) {
   if (name == "witness_mutex_lock") { if (isDynamicOut) *isDynamicOut = true; return "pthread_mutex_lock"; }
   if (name == "witness_mutex_trylock") { if (isDynamicOut) *isDynamicOut = true; return "pthread_mutex_trylock"; }
   if (name == "witness_mutex_unlock") { if (isDynamicOut) *isDynamicOut = true; return "pthread_mutex_unlock"; }
+  if (name == "pthread_mutex_init" || name == "pthread_mutex_destroy" ||
+      name == "pthread_mutex_lock" || name == "pthread_mutex_trylock" || name == "pthread_mutex_unlock") {
+    if (isRawOut) *isRawOut = true;
+    return name;
+  }
   return "";
+}
+
+bool closedGlobalLinkage(const GlobalVariable *global, const Module *peer) {
+  if (!global || global->isDeclaration()) return false;
+  if (global->hasLocalLinkage()) return true;
+  return global->hasExternalLinkage() && (!peer || !peer->getNamedValue(global->getName()));
 }
 
 bool closedMutexElementGep(const Value *candidate, const GlobalVariable *arrayGlobal,
@@ -306,10 +327,10 @@ bool closedMutexElementGep(const Value *candidate, const GlobalVariable *arrayGl
   return false;
 }
 
-// Verify that a peer function uses its parameter only in declared lock/trylock/unlock calls
+// Verify that a peer function uses its parameter only in declared lock/trylock/unlock calls (or nested local helpers)
 bool closedMutexPeerUseOnly(const Function &callee, unsigned argIndex, unsigned &work,
-                            SmallVectorImpl<const CallBase *> *callsOut = nullptr) {
-  if (callee.isDeclaration() || argIndex >= callee.arg_size() || callee.hasFnAttribute(Attribute::Naked)) return false;
+                            SmallVectorImpl<const CallBase *> *callsOut = nullptr, unsigned depth = 0) {
+  if (depth >= 4 || callee.isDeclaration() || argIndex >= callee.arg_size() || callee.hasFnAttribute(Attribute::Naked)) return false;
   const Argument *param = callee.getArg(argIndex);
   if (!param->getType()->isPointerTy()) return false;
   SmallVector<const Value *, 16> pending{param};
@@ -346,16 +367,100 @@ bool closedMutexPeerUseOnly(const Function &callee, unsigned argIndex, unsigned 
         }
         continue;
       }
-      if (const auto *call = dyn_cast<CallBase>(u); call && !call->hasOperandBundles() && call->arg_size() == 1 &&
-          call->getArgOperand(0) == val) {
+      if (const auto *call = dyn_cast<CallBase>(u); call && !call->hasOperandBundles()) {
         const Function *target = call->getCalledFunction();
         const StringRef targetName = target ? target->getName() : "";
-        if (target && target->isDeclaration() &&
+        if (call->arg_size() == 1 && call->getArgOperand(0) == val && target && target->isDeclaration() &&
             (targetName == "pthread_mutex_lock" || targetName == "pthread_mutex_trylock" ||
              targetName == "pthread_mutex_unlock") &&
             supportedPthreadCall(*call, *target, targetName)) {
           if (callsOut) callsOut->push_back(call);
           continue;
+        }
+        if (target && !target->isDeclaration() && target != &callee &&
+            (target->hasLocalLinkage() || targetName.starts_with("_R"))) {
+          bool matched = false;
+          bool ok = true;
+          for (unsigned i = 0; i < call->arg_size(); ++i) {
+            if (call->getArgOperand(i) != val) continue;
+            matched = true;
+            if (!closedMutexPeerUseOnly(*target, i, work, callsOut, depth + 1)) { ok = false; break; }
+          }
+          if (matched && ok) continue;
+        }
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+// Verify that a local C helper uses its parameter only in observed mutex calls (or nested verified local helpers)
+bool closedMutexLocalHelperUseOnly(const Function &callee, unsigned argIndex, unsigned &work,
+                                   SmallVectorImpl<const CallBase *> *callsOut = nullptr,
+                                   const Module *peer = nullptr, unsigned depth = 0) {
+  if (depth >= 4 || callee.isDeclaration() || !callee.hasLocalLinkage() ||
+      argIndex >= callee.arg_size() || callee.hasFnAttribute(Attribute::Naked)) return false;
+  const Argument *param = callee.getArg(argIndex);
+  if (!param->getType()->isPointerTy()) return false;
+  SmallVector<const Value *, 16> pending{param};
+  SmallPtrSet<const Value *, 32> seen;
+  while (!pending.empty()) {
+    const Value *val = pending.pop_back_val();
+    if (!seen.insert(val).second) continue;
+    if (seen.size() > 256) return false;
+    for (const User *u : val->users()) {
+      if (!work) return false;
+      --work;
+      if (isa<DbgInfoIntrinsic>(u)) continue;
+      if (const auto *bc = dyn_cast<BitCastInst>(u); bc && bc->getOperand(0) == val) { pending.push_back(bc); continue; }
+      if (const auto *fr = dyn_cast<FreezeInst>(u); fr && fr->getOperand(0) == val) { pending.push_back(fr); continue; }
+      if (const auto *st = dyn_cast<StoreInst>(u); st && st->isSimple() && st->getValueOperand() == val) {
+        const auto *slot = dyn_cast<AllocaInst>(st->getPointerOperand());
+        if (!slot || slot->getFunction() != &callee) return false;
+        for (const User *su : slot->users()) {
+          if (!work) return false;
+          --work;
+          if (su == st || isa<DbgInfoIntrinsic>(su)) continue;
+          if (const auto *ld = dyn_cast<LoadInst>(su); ld && ld->isSimple() && ld->getPointerOperand() == slot) {
+            pending.push_back(ld);
+            continue;
+          }
+          if (const auto *lt = dyn_cast<CallBase>(su)) {
+            const Function *lf = lt->getCalledFunction();
+            if (lf && lf->isIntrinsic() &&
+                (lf->getIntrinsicID() == Intrinsic::lifetime_start || lf->getIntrinsicID() == Intrinsic::lifetime_end))
+              continue;
+          }
+          return false;
+        }
+        continue;
+      }
+      if (const auto *call = dyn_cast<CallBase>(u); call && !call->hasOperandBundles() && !call->arg_empty()) {
+        const Function *target = call->getCalledFunction();
+        if (!target) return false;
+        bool isRaw = false;
+        const StringRef op = closedMutexWrapperOp(target->getName(), nullptr, &isRaw);
+        const bool initUse = op == "pthread_mutex_init";
+        const unsigned expectedArgs = isRaw ? (initUse ? 2U : 1U) : (initUse ? 3U : 2U);
+        if (!op.empty() && call->getArgOperand(0) == val && call->arg_size() == expectedArgs) {
+          bool duplicate = false;
+          for (unsigned i = 1; i < call->arg_size(); ++i)
+            if (call->getArgOperand(i) == val) duplicate = true;
+          if (!duplicate && (!isRaw || supportedPthreadCall(*call, *target, op))) {
+            if (callsOut) callsOut->push_back(call);
+            continue;
+          }
+        }
+        if (!target->isDeclaration() && target->hasLocalLinkage() && target != &callee) {
+          bool matched = false;
+          bool ok = true;
+          for (unsigned i = 0; i < call->arg_size(); ++i) {
+            if (call->getArgOperand(i) != val) continue;
+            matched = true;
+            if (!closedMutexLocalHelperUseOnly(*target, i, work, callsOut, peer, depth + 1)) { ok = false; break; }
+          }
+          if (matched && ok) continue;
         }
       }
       return false;
@@ -374,11 +479,24 @@ bool closedMutexObservedCall(const User *user, const Value *operand, const Modul
     for (unsigned index = 1; index < operation->arg_size(); ++index)
       if (operation->getArgOperand(index) == operand) duplicate = true;
     if (!duplicate) {
-      const StringRef op = closedMutexWrapperOp(callee->getName());
+      bool isRaw = false;
+      const StringRef op = closedMutexWrapperOp(callee->getName(), nullptr, &isRaw);
       const bool initUse = op == "pthread_mutex_init";
-      if (!op.empty() && operation->arg_size() == (initUse ? 3U : 2U))
+      const unsigned expectedArgs = isRaw ? (initUse ? 2U : 1U) : (initUse ? 3U : 2U);
+      if (!op.empty() && operation->arg_size() == expectedArgs &&
+          (!isRaw || supportedPthreadCall(*operation, *callee, op)))
         return true;
     }
+  }
+  // Allow passing a closed C mutex pointer to a verified local C helper function
+  if (work && !callee->isDeclaration() && callee->hasLocalLinkage()) {
+    bool matchedAny = false;
+    for (unsigned index = 0; index < operation->arg_size(); ++index) {
+      if (operation->getArgOperand(index) != operand) continue;
+      matchedAny = true;
+      if (!closedMutexLocalHelperUseOnly(*callee, index, *work, nullptr, peer)) return false;
+    }
+    return matchedAny;
   }
   // Allow passing a C mutex pointer to a verified peer function that only locks/trylocks/unlocks it
   if (peer && work && callee->isDeclaration()) {
@@ -417,7 +535,7 @@ bool closedMutexPointerTable(const Value *storage, const DataLayout &layout, uns
     if (!table || !closedMutexElementGep(gep, table, layout, ptrSize)) return false;
   }
   const auto *arrayTy = dyn_cast<ArrayType>(table->getValueType());
-  if (!arrayTy || !arrayTy->getElementType()->isPointerTy() || !table->hasLocalLinkage() ||
+  if (!arrayTy || !arrayTy->getElementType()->isPointerTy() || !closedGlobalLinkage(table, peer) ||
       table->isThreadLocal() || !table->hasDefinitiveInitializer()) return false;
   const auto *initArray = dyn_cast<ConstantArray>(table->getInitializer());
   if (!initArray || initArray->getNumOperands() == 0 || initArray->getNumOperands() > 64) return false;
@@ -453,7 +571,7 @@ bool closedMutexPointerTable(const Value *storage, const DataLayout &layout, uns
     const Value *entry = initArray->getOperand(idx)->stripPointerCasts();
     if (!seen.insert(entry).second) continue;
     if (const auto *target = dyn_cast<GlobalVariable>(entry)) {
-      if (!target->hasLocalLinkage() || target->isThreadLocal() ||
+      if (!closedGlobalLinkage(target, peer) || target->isThreadLocal() ||
           !target->hasDefinitiveInitializer() || !target->getInitializer()->isNullValue()) return false;
       for (const User *targetUser : target->users()) {
         if (!work) return false;
@@ -561,7 +679,7 @@ bool closedStructMutexField(const Value *storage, const DataLayout &layout, unsi
     fieldOffset = offset.getZExtValue();
   }
   auto *structTy = dyn_cast<StructType>(global->getValueType());
-  if (!structTy || !global->hasLocalLinkage() || global->isThreadLocal() ||
+  if (!structTy || !closedGlobalLinkage(global, peer) || global->isThreadLocal() ||
       !global->hasDefinitiveInitializer()) return false;
   const StructLayout *structLayout = layout.getStructLayout(structTy);
   uint64_t fieldSize = 0;
@@ -642,7 +760,7 @@ std::optional<ClosedMutexStorage> classifyClosedMutexStorage(const Value *rawSto
   }
   if (!info.pointerTable && !info.structField) {
     if (info.global) {
-      if (!info.global->hasLocalLinkage() || info.global->isThreadLocal() ||
+      if (!closedGlobalLinkage(info.global, peer) || info.global->isThreadLocal() ||
           !info.global->hasDefinitiveInitializer() || !info.global->getInitializer()->isNullValue())
         return std::nullopt;
     } else if (!allowAllocaInit || !isa<AllocaInst>(info.storage)) {
@@ -704,22 +822,77 @@ std::optional<ClosedMutexStorage> classifyClosedMutexStorage(const Value *rawSto
 
 struct ClosedMutexDecision {
   StringRef operation;
-  StringRef closedSite;
+  std::string closedSite;
   bool closedDynamic = false;
   bool peerClosed = false;
+  bool popSiteArg = true;
 };
 
-// Decide closed-custody status for one unrewritten C witness_mutex_* call
+// Whole-module closed C custody proof: if a C-only module has zero indirect calls, zero inline asm,
+// zero dynamic loader hooks, and only calls verified side-effect-safe externals, no unobserved code
+// can lock or unlock any pthread_mutex_t in the process (including heap/stack/struct mutexes).
+bool cModuleClosedMutexSafe(const Module &module, const Module *peer) {
+  if (peer || !module.getModuleInlineAsm().empty()) return false;
+  for (const GlobalVariable &global : module.globals()) {
+    if (!global.hasSection()) continue;
+    const StringRef sec = global.getSection();
+    if (sec.starts_with(".init_array") || sec.starts_with(".preinit_array") ||
+        sec.starts_with(".fini_array") || sec.starts_with(".ctors") || sec.starts_with(".dtors"))
+      return false;
+  }
+  for (const Function &fn : module) {
+    if (fn.isDeclaration()) {
+      const StringRef name = fn.getName();
+      if (!closedMutexWrapperOp(name).empty() && fn.hasAddressTaken()) return false;
+      continue;
+    }
+    for (const BasicBlock &block : fn) for (const Instruction &inst : block) {
+      const auto *call = dyn_cast<CallBase>(&inst);
+      if (!call) continue;
+      if (call->isInlineAsm() || isa<CallBrInst>(call)) return false;
+      const Function *callee = call->getCalledFunction();
+      if (!callee) return false;
+      if (!callee->isDeclaration() || callee->isIntrinsic()) continue;
+      const StringRef name = callee->getName();
+      if (!closedMutexWrapperOp(name).empty()) continue;
+      if (name.starts_with("witness_") || name.starts_with("__witnesslane_") || name.starts_with("__wl_") ||
+          name.starts_with("pthread_mutexattr_") || name.starts_with("pthread_barrier_") ||
+          name.starts_with("pthread_barrierattr_")) continue;
+      if (name == "pthread_create" || name == "pthread_join" || name == "pthread_detach" ||
+          name == "malloc" || name == "calloc" || name == "realloc" || name == "free" ||
+          name == "abort" || name == "exit" || name == "_exit" ||
+          name == "printf" || name == "fprintf" || name == "puts" || name == "fputs" || name == "snprintf" ||
+          name == "memset" || name == "memcpy" || name == "memmove" || name == "memcmp" ||
+          name == "nanosleep" || name == "usleep" || name == "sleep" || name == "sched_yield" ||
+          name == "__assert_fail" || name == "__errno_location" || name == "getenv") continue;
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string rawClosedSiteName(StringRef operation, unsigned counter) {
+  const StringRef prefix = operation == "pthread_mutex_init" ? "c-lock-init-" :
+    operation == "pthread_mutex_unlock" ? "c-lock-release-" :
+    operation == "pthread_mutex_destroy" ? "c-lock-destroy-" : "c-lock-request-";
+  return (prefix + std::to_string(900000U + counter)).str();
+}
+
+// Decide closed-custody status for one unrewritten C witness_mutex_* (or macro-expanded pthread_mutex_*) call
 std::optional<ClosedMutexDecision> closedMutexCallDecision(const CallBase &call, DenseMap<const Value *, bool> &custody,
-                                                           unsigned &work, const Module *peer) {
+                                                           unsigned &work, const Module *peer, unsigned *rawCounter = nullptr) {
   const Function *target = call.getCalledFunction();
   if (!target) return std::nullopt;
   bool dynamic = false;
-  const StringRef operation = closedMutexWrapperOp(target->getName(), &dynamic);
+  bool isRaw = false;
+  const StringRef operation = closedMutexWrapperOp(target->getName(), &dynamic, &isRaw);
+  if (isRaw && !rawCounter) return std::nullopt;
   const bool init = operation == "pthread_mutex_init";
-  if (operation.empty() || call.arg_size() != (init ? 3U : 2U) ||
+  const unsigned expectedArgs = isRaw ? (init ? 2U : 1U) : (init ? 3U : 2U);
+  if (operation.empty() || call.arg_size() != expectedArgs ||
       call.hasOperandBundles() || (!isa<CallInst>(call) && !isa<InvokeInst>(call)))
     return std::nullopt;
+  if (isRaw && !supportedPthreadCall(call, *target, operation)) return std::nullopt;
   const auto info = classifyClosedMutexStorage(call.getArgOperand(0), call.getModule()->getDataLayout(), init, custody, work, peer);
   if (!info) return std::nullopt;
   if (info->arrayGlobal && (dynamic || !info->allNullAttrInits)) return std::nullopt;
@@ -740,12 +913,18 @@ std::optional<ClosedMutexDecision> closedMutexCallDecision(const CallBase &call,
       if (!destroy) closedDynamic = true;
     }
   }
-  StringRef site;
   const bool unlock = operation == "pthread_mutex_unlock";
-  if (!getConstantStringInfo(call.getArgOperand(init ? 2 : 1), site) ||
-      !site.starts_with(init ? "c-lock-init-" : unlock ? "c-lock-release-" : destroy ? "c-lock-destroy-" : "c-lock-request-"))
-    return std::nullopt;
-  return ClosedMutexDecision{operation, site, closedDynamic, false};
+  std::string closedSite;
+  if (isRaw) {
+    closedSite = rawClosedSiteName(operation, ++(*rawCounter));
+  } else {
+    StringRef site;
+    if (!getConstantStringInfo(call.getArgOperand(init ? 2 : 1), site) ||
+        !site.starts_with(init ? "c-lock-init-" : unlock ? "c-lock-release-" : destroy ? "c-lock-destroy-" : "c-lock-request-"))
+      return std::nullopt;
+    closedSite = site.str();
+  }
+  return ClosedMutexDecision{operation, std::move(closedSite), closedDynamic, false, !isRaw};
 }
 
 // Pre-pass computing closed mutex decisions across an unmutated module (both C custody and Rust peer custody)
@@ -755,7 +934,21 @@ DenseMap<const CallBase *, ClosedMutexDecision> computeClosedMutexDecisions(
     const Module *peer, SourceMatches sourceMatches, unsigned &work) {
   DenseMap<const CallBase *, ClosedMutexDecision> decisions;
   DenseMap<const Value *, bool> custody;
+  unsigned rawCounter = 0;
   if (isC && cEligible) {
+    const bool moduleClosed = cModuleClosedMutexSafe(module, peer);
+    bool moduleHasAttrInit = false;
+    if (moduleClosed) {
+      for (const Function &fn : module) for (const BasicBlock &bb : fn) for (const Instruction &inst : bb) {
+        const auto *c = dyn_cast<CallBase>(&inst);
+        const Function *t = c ? c->getCalledFunction() : nullptr;
+        if (!t) continue;
+        const StringRef op = closedMutexWrapperOp(t->getName());
+        if (op == "pthread_mutex_init" && c->arg_size() >= 2 && !isa<ConstantPointerNull>(c->getArgOperand(1))) {
+          moduleHasAttrInit = true;
+        }
+      }
+    }
     for (const Function &function : module) {
       if (function.isDeclaration() || function.getName().starts_with("__witnesslane_check_eq_")) continue;
       const auto *subprogram = function.getSubprogram();
@@ -765,8 +958,99 @@ DenseMap<const CallBase *, ClosedMutexDecision> computeClosedMutexDecisions(
         if (!call) continue;
         const DILocation *location = instruction.getDebugLoc().get();
         if (!location || !sourceMatches(location->getFile())) continue;
-        if (auto decision = closedMutexCallDecision(*call, custody, work, peer))
-          decisions[call] = *decision;
+        if (auto decision = closedMutexCallDecision(*call, custody, work, peer, &rawCounter)) {
+          decisions[call] = std::move(*decision);
+        }
+      }
+    }
+    // Promote verified local C helper calls when all callers pass closed-custody mutexes
+    {
+      const DataLayout &cLayout = module.getDataLayout();
+      for (const Function &function : module) {
+        if (function.isDeclaration() || !function.hasLocalLinkage() || function.use_empty()) continue;
+        const auto *subprogram = function.getSubprogram();
+        if (!subprogram || !sourceMatches(subprogram->getFile())) continue;
+        SmallVector<const CallBase *, 8> callers;
+        bool directOnly = true;
+        for (const User *u : function.users()) {
+          const auto *cCall = dyn_cast<CallBase>(u);
+          if (!cCall || cCall->getCalledFunction() != &function || cCall->hasOperandBundles()) {
+            directOnly = false;
+            break;
+          }
+          callers.push_back(cCall);
+        }
+        if (!directOnly || callers.empty()) continue;
+        for (unsigned argIdx = 0; argIdx < function.arg_size(); ++argIdx) {
+          if (!function.getArg(argIdx)->getType()->isPointerTy()) continue;
+          SmallVector<const CallBase *, 8> helperOps;
+          if (!closedMutexLocalHelperUseOnly(function, argIdx, work, &helperOps, peer) || helperOps.empty()) continue;
+          bool allClosed = true;
+          bool anyDynamic = false;
+          for (const CallBase *cCall : callers) {
+            auto info = classifyClosedMutexStorage(cCall->getArgOperand(argIdx), cLayout, false, custody, work, peer);
+            if (!info || !info->global) { allClosed = false; break; }
+            if (!info->allNullAttrInits) anyDynamic = true;
+          }
+          if (!allClosed) continue;
+          for (const CallBase *opCall : helperOps) {
+            if (decisions.contains(opCall)) continue;
+            const Function *callee = opCall->getCalledFunction();
+            bool dynamic = false, isRaw = false;
+            const StringRef op = callee ? closedMutexWrapperOp(callee->getName(), &dynamic, &isRaw) : "";
+            if (op.empty() || op == "pthread_mutex_destroy") continue;
+            const bool init = op == "pthread_mutex_init";
+            const bool unlock = op == "pthread_mutex_unlock";
+            std::string closedSite;
+            if (isRaw) closedSite = rawClosedSiteName(op, ++rawCounter);
+            else {
+              StringRef site;
+              if (!getConstantStringInfo(opCall->getArgOperand(init ? 2 : 1), site) ||
+                  !site.starts_with(init ? "c-lock-init-" : unlock ? "c-lock-release-" : "c-lock-request-")) continue;
+              closedSite = site.str();
+            }
+            decisions[opCall] = ClosedMutexDecision{op, std::move(closedSite), !init && anyDynamic, false, !isRaw};
+          }
+        }
+      }
+    }
+    if (moduleClosed) {
+      for (const Function &function : module) {
+        if (function.isDeclaration() || function.getName().starts_with("__witnesslane_check_eq_")) continue;
+        const auto *subprogram = function.getSubprogram();
+        if (!subprogram || !sourceMatches(subprogram->getFile())) continue;
+        for (const BasicBlock &block : function) for (const Instruction &instruction : block) {
+          const auto *call = dyn_cast<CallBase>(&instruction);
+          if (!call || decisions.contains(call)) continue;
+          const DILocation *location = instruction.getDebugLoc().get();
+          if (!location || !sourceMatches(location->getFile())) continue;
+          // Whole-module closed C custody covers heap, stack, struct, array-attr, helper, and macro mutexes
+          const Function *target = call->getCalledFunction();
+          if (!target) continue;
+          bool dynamic = false;
+          bool isRaw = false;
+          const StringRef operation = closedMutexWrapperOp(target->getName(), &dynamic, &isRaw);
+          const bool init = operation == "pthread_mutex_init";
+          const bool destroy = operation == "pthread_mutex_destroy";
+          const unsigned expectedArgs = isRaw ? (init ? 2U : 1U) : (init ? 3U : 2U);
+          // Never grant closedDestroySite to non-static storage via module fallback
+          if (operation.empty() || destroy || call->arg_size() != expectedArgs ||
+              call->hasOperandBundles() || (!isa<CallInst>(call) && !isa<InvokeInst>(call))) continue;
+          if (isRaw && !supportedPthreadCall(*call, *target, operation)) continue;
+          const bool unlock = operation == "pthread_mutex_unlock";
+          std::string closedSite;
+          if (isRaw) {
+            closedSite = rawClosedSiteName(operation, ++rawCounter);
+          } else {
+            StringRef site;
+            if (!getConstantStringInfo(call->getArgOperand(init ? 2 : 1), site) ||
+                !site.starts_with(init ? "c-lock-init-" : unlock ? "c-lock-release-" : "c-lock-request-"))
+              continue;
+            closedSite = site.str();
+          }
+          const bool closedDynamic = !init && moduleHasAttrInit && (dynamic || isRaw);
+          decisions[call] = ClosedMutexDecision{operation, std::move(closedSite), closedDynamic, false, !isRaw};
+        }
       }
     }
     return decisions;

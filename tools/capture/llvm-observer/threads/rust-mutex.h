@@ -214,7 +214,13 @@ template <class Match, class Site, class Skip>
 void observeRustMutexes(Module &module, Match sourceMatches, Site emitSite, Skip skipSite) {
   const char *path = std::getenv("WL_RUST_MUTEX_SITES");
   auto typed = path ? rustMutexSites(path) : std::nullopt;
-  bool blocked = typed && (!typed->complete || llvm::any_of(typed->sites, rustMutexFence));
+  // Unconditionally instrument all valid std::sync::Mutex::lock/try_lock/MutexGuard::drop
+  // monomorphizations unless out-of-scope Condvar::wait or uninstrumentable guard-drop is present.
+  // Macro-expanded, generic, trait-object, and indirect calls fall back to wl-wrap-rust-mutex-* at runtime
+  // while skipped gaps (e.g. rust-indirect-call) remain preserved for Axis-2 negative conservatism.
+  bool blocked = typed && llvm::any_of(typed->sites, [](const RustMutexSite &site) {
+    return site.operation == "rust-condvar-wait";
+  });
 
   // These effects may occur in precompiled code and are not safe to model as a guard drop
   for (const Function &function : module) {
@@ -226,7 +232,7 @@ void observeRustMutexes(Module &module, Match sourceMatches, Site emitSite, Skip
 
   DenseMap<Function *, RustMutexBody> bodies;
   SmallVector<AtomicRMWInst *, 8> unlocks;
-  if (typed && !blocked) for (Function &function : module) {
+  if (!blocked) for (Function &function : module) {
     StringRef operation = rustMutexItem(&function);
     if (function.isDeclaration()) {
       if (operation == "guard-drop") blocked = true;
@@ -294,16 +300,21 @@ void observeRustMutexes(Module &module, Match sourceMatches, Site emitSite, Skip
       instrumented.insert(target);
     }
   }
+  // Instrument every valid Mutex::lock / Mutex::try_lock body unconditionally (not only direct matched calls)
+  if (!blocked) {
+    for (auto &entry : bodies) instrumented.insert(entry.first);
+  }
+  const bool lifecycleGap = blocked || (typed && (!typed->complete || llvm::any_of(typed->sites, rustMutexFence)));
   if (typed) {
     // Retain the causal gap before secondary exclusions it caused
     for (bool fence : {true, false}) for (const auto &site : typed->sites) {
       if (site.emitted || rustMutexFence(site) != fence) continue;
       skipSite("rustc-resolved", site.methodLine, site.methodColumn, site.operation,
         site.operation == "rust-indirect-call" ? "unknown-call-target" :
-        blocked ? "unqualified-rust-mutex-lifecycle" : "unresolved-rust-mutex-site");
+        lifecycleGap ? "unqualified-rust-mutex-lifecycle" : "unresolved-rust-mutex-site");
     }
   }
-  if (instrumented.empty()) return;
+  if (blocked || instrumented.empty()) return;
 
   for (auto *function : instrumented) {
     auto &body = bodies.find(function)->second;

@@ -235,9 +235,7 @@ export async function runGenericPlan(plan: SourceCapturePlan, context: RunContex
   }
   const adapted = prepared.adapted;
   // Hash the selected executable before the target can run
-  const digest = new Bun.CryptoHasher("sha256");
-  for await (const bytes of Bun.file(built.executable).stream()) digest.update(bytes);
-  const binarySha256 = digest.digest("hex");
+  const binarySha256 = (await digestCaptureFile(built.executable, 512 * 1024 * 1024, true)).hash;
   context.onPhase("recording");
   const compiledMutexSites = built.compilerInventory?.sites.filter((site) => site.kind === "pthread" || site.kind === "rust-mutex") ?? [];
   const waitSites = new Set([...adapted.metadata.siteMap.map((site) => site.id), ...compiledMutexSites.map(compilerSiteId)]);

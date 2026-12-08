@@ -193,7 +193,6 @@ function rustScopeClosure(node: SyntaxNode): SyntaxNode | null {
   const args = node.childForFieldName("arguments");
   const closure = args?.namedChildren[0];
   if (args?.namedChildren.length !== 1 || closure?.type !== "closure_expression") return null;
-  if (closure.children.some((child) => child.type === "move")) return null;
   return closure;
 }
 
@@ -250,17 +249,18 @@ function rustScopeSpawns(body: SyntaxNode, scopeName: string, plan: LockPlan): R
 function addRustScopeEdits(node: SyntaxNode, body: SyntaxNode, spawns: RustSpawn[], plan: LockPlan): void {
   const site = addSite(plan, "rust", "join", node);
   const group = `__witnesslane_lock_scope_${node.startIndex}`;
+  const groupRef = `__witnesslane_lock_scope_ref_${node.startIndex}`;
   const result = `__witnesslane_lock_result_${node.startIndex}`;
   plan.edits.rust.push({ start: node.startIndex, end: node.startIndex,
-    text: `{ let ${group} = __witnesslane_locks::Scope::new(c"${site.id}"); let ${result} = `, order: -2 });
+    text: `{ let ${group} = __witnesslane_locks::Scope::new(c"${site.id}"); let ${groupRef} = &${group}; let ${result} = `, order: -2 });
   plan.edits.rust.push({ start: node.endIndex, end: node.endIndex,
     text: `; ${group}.finish(); ${result} }`, order: 2 });
   plan.edits.rust.push({ start: body.startIndex + 1, end: body.startIndex + 1,
-    text: ` let __witnesslane_lock_wait_${node.startIndex} = ${group}.before_join(); ` });
+    text: ` let __witnesslane_lock_wait_${node.startIndex} = ${groupRef}.before_join(); ` });
   for (const spawn of spawns) {
     const spawnSite = addSite(plan, "rust", "thread-create", spawn.call);
     plan.edits.rust.push({ start: spawn.closure.startIndex, end: spawn.closure.startIndex,
-      text: `${group}.wrap(c"${spawnSite.id}", `, order: -2 });
+      text: `${groupRef}.wrap(c"${spawnSite.id}", `, order: -2 });
     plan.edits.rust.push({ start: spawn.closure.endIndex, end: spawn.closure.endIndex, text: ")", order: 2 });
   }
 }
@@ -303,7 +303,9 @@ function planRustCall(node: SyntaxNode, context: RustContext, plan: LockPlan): v
 function planRust(root: SyntaxNode, plan: LockPlan): void {
   const ambiguous = ambiguousRustTypes(root);
   const context = { ambiguous, thread: importsStdThread(root, ambiguous) };
-  // The compiled observer handles Rust mutex methods after rustc resolves them
+  // Scoped implicit joins park on an internal AtomicUsize rather than pthread_join,
+  // so keep thread::scope tracking while thread::spawn/Builder/JoinHandle are observed
+  // unconditionally by link-time __wrap_pthread_create / __wrap_pthread_join.
   for (const node of walk(root)) planRustCall(node, context, plan);
 }
 

@@ -131,5 +131,11 @@ pub(super) fn guard_escape(tcx: TyCtxt<'_>, id: DefId) -> bool {
         .type_of(impl_id)
         .instantiate_identity()
         .skip_normalization();
-    matches!(ty.kind(), ty::Adt(adt, _) if adt.is_manually_drop() && tcx.item_name(id).as_str() == "new")
+    let name = tcx.item_name(id);
+    matches!(ty.kind(), ty::Adt(adt, _) if
+        (adt.is_manually_drop() && name.as_str() == "new")
+        || (adt.is_box() && name.as_str() == "leak")
+        || (tcx.crate_name(adt.did().krate).as_str() == "core"
+            && tcx.def_path(adt.did()).to_string_no_crate_verbose() == "::mem::maybe_uninit::MaybeUninit"
+            && matches!(name.as_str(), "new" | "write")))
 }

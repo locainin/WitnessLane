@@ -10,9 +10,11 @@ bool containsInlineAssembly(const Module &module) {
 // Other processes and replacement programs do not share the capture coverage
 bool processBoundaryName(StringRef name) {
   static constexpr StringLiteral operations[] = {
-    "fork", "_Fork", "__fork", "__libc_fork", "forkpty", "vfork", "__vfork", "clone", "__clone", "clone3", "daemon",
+    "fork", "_Fork", "__fork", "__libc_fork", "forkpty", "vfork", "__vfork", "__libc_vfork",
+    "clone", "__clone", "clone3", "daemon",
     "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "execveat", "fexecve",
-    "posix_spawn", "posix_spawnp", "system", "popen", "popen64", "wordexp", "syscall", "__syscall"};
+    "posix_spawn", "posix_spawnp", "pidfd_spawn", "pidfd_spawnp",
+    "system", "__libc_system", "popen", "popen64", "_IO_popen", "wordexp", "syscall", "__syscall"};
   if (std::any_of(std::begin(operations), std::end(operations), [&](StringRef operation) { return name == operation; }))
     return true;
   // Rust's public process methods enter the precompiled standard library

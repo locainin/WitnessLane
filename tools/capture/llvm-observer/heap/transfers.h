@@ -390,6 +390,132 @@ std::optional<HeapPublication> heapPublishedPointer(Function &worker, const Call
   return found;
 }
 
+// A local struct arg with one non-mutated pointer field can carry one allocation into a worker
+std::optional<HeapPublication> heapStructArgPointer(Function &worker, const CallInst &create,
+                                                     const DataLayout &layout) {
+  const auto *structSlot = dyn_cast<AllocaInst>(create.getArgOperand(3)->stripPointerCasts());
+  if (!structSlot || !structSlot->isStaticAlloca() || structSlot->getFunction() != create.getFunction())
+    return std::nullopt;
+  const Function *caller = create.getFunction();
+  DominatorTree callerDom(*const_cast<Function *>(caller));
+  // Locate a unique pointer field stored into structSlot before create with no escaping uses of structSlot
+  const uint64_t ptrSize = layout.getPointerSize();
+  struct FieldWrite { const StoreInst *store; uint64_t offset; };
+  SmallVector<FieldWrite, 4> ptrWrites;
+  SmallVector<std::pair<uint64_t, uint64_t>, 8> allWriteRanges;
+  unsigned work = 0;
+  SmallVector<std::pair<const Value *, uint64_t>, 16> pending{{structSlot, 0}};
+  SmallPtrSet<const Value *, 32> seen;
+  while (!pending.empty()) {
+    auto [val, off] = pending.pop_back_val();
+    if (!seen.insert(val).second) continue;
+    for (const User *user : val->users()) {
+      if (++work > siteLimit * 8) return std::nullopt;
+      if (isa<DbgInfoIntrinsic>(user)) continue;
+      if (const auto *bc = dyn_cast<BitCastInst>(user); bc && bc->getOperand(0) == val) {
+        pending.push_back({bc, off});
+        continue;
+      }
+      if (const auto *gep = dyn_cast<GetElementPtrInst>(user); gep && gep->getPointerOperand() == val) {
+        APInt delta(64, 0);
+        if (!gep->accumulateConstantOffset(layout, delta) || delta.isNegative()) return std::nullopt;
+        pending.push_back({gep, off + delta.getZExtValue()});
+        continue;
+      }
+      if (const auto *st = dyn_cast<StoreInst>(user); st && st->isSimple() && st->getPointerOperand() == val &&
+          st->getValueOperand() != val) {
+        const TypeSize sz = layout.getTypeStoreSize(st->getValueOperand()->getType());
+        if (sz.isScalable()) return std::nullopt;
+        allWriteRanges.push_back({off, off + sz.getFixedValue()});
+        if (st->getValueOperand()->getType()->isPointerTy() && callerDom.dominates(st, &create)) {
+          ptrWrites.push_back({st, off});
+        }
+        continue;
+      }
+      if (const auto *ld = dyn_cast<LoadInst>(user); ld && ld->isSimple() && ld->getPointerOperand() == val) {
+        continue;
+      }
+      if (const auto *fill = dyn_cast<MemSetInst>(user); fill && !fill->isVolatile() && fill->getRawDest() == val) {
+        const auto *len = dyn_cast<ConstantInt>(fill->getLength());
+        if (!len) return std::nullopt;
+        allWriteRanges.push_back({off, off + len->getZExtValue()});
+        continue;
+      }
+      if (const auto *call = dyn_cast<CallBase>(user)) {
+        if (call == &create && off == 0 && call->getArgOperand(3) == val) continue;
+        const Function *callee = call->getCalledFunction();
+        if (callee && callee->isIntrinsic() &&
+            (callee->getIntrinsicID() == Intrinsic::lifetime_start ||
+             callee->getIntrinsicID() == Intrinsic::lifetime_end)) continue;
+      }
+      return std::nullopt;
+    }
+  }
+  if (ptrWrites.size() != 1) return std::nullopt;
+  const FieldWrite &fw = ptrWrites.front();
+  // Ensure no other write overlaps the pointer field
+  unsigned overlapCount = 0;
+  for (auto [start, end] : allWriteRanges) {
+    if (start < fw.offset + ptrSize && end > fw.offset) ++overlapCount;
+  }
+  if (overlapCount != 1) return std::nullopt;
+
+  // Now trace worker arg0 (through O0 local stack spills) to a single LoadInst at fw.offset
+  SmallVector<std::pair<const Value *, uint64_t>, 16> wPending{{worker.getArg(0), 0}};
+  SmallPtrSet<const Value *, 32> wSeen;
+  const LoadInst *fieldLoad = nullptr;
+  while (!wPending.empty()) {
+    auto [val, off] = wPending.pop_back_val();
+    if (!wSeen.insert(val).second) continue;
+    for (const User *user : val->users()) {
+      if (++work > siteLimit * 16) return std::nullopt;
+      if (isa<DbgInfoIntrinsic>(user)) continue;
+      if (const auto *bc = dyn_cast<BitCastInst>(user); bc && bc->getOperand(0) == val) {
+        wPending.push_back({bc, off});
+        continue;
+      }
+      if (const auto *gep = dyn_cast<GetElementPtrInst>(user); gep && gep->getPointerOperand() == val) {
+        APInt delta(64, 0);
+        if (!gep->accumulateConstantOffset(layout, delta) || delta.isNegative()) return std::nullopt;
+        wPending.push_back({gep, off + delta.getZExtValue()});
+        continue;
+      }
+      if (const auto *st = dyn_cast<StoreInst>(user); st && st->isSimple() && st->getValueOperand() == val) {
+        const auto *slot = dyn_cast<AllocaInst>(st->getPointerOperand());
+        if (!slot || slot->getFunction() != &worker || !slot->isStaticAlloca()) return std::nullopt;
+        for (const User *su : slot->users()) {
+          if (su == st || isa<DbgInfoIntrinsic>(su)) continue;
+          if (const auto *ld = dyn_cast<LoadInst>(su); ld && ld->isSimple() && ld->getPointerOperand() == slot) {
+            wPending.push_back({ld, off});
+            continue;
+          }
+          if (const auto *lt = dyn_cast<CallBase>(su)) {
+            const Function *lf = lt->getCalledFunction();
+            if (lf && lf->isIntrinsic() &&
+                (lf->getIntrinsicID() == Intrinsic::lifetime_start || lf->getIntrinsicID() == Intrinsic::lifetime_end))
+              continue;
+          }
+          return std::nullopt;
+        }
+        continue;
+      }
+      if (const auto *ld = dyn_cast<LoadInst>(user); ld && ld->isSimple() && ld->getPointerOperand() == val) {
+        if (off == fw.offset && ld->getType()->isPointerTy()) {
+          if (fieldLoad) return std::nullopt;
+          fieldLoad = ld;
+          continue;
+        }
+        const TypeSize sz = layout.getTypeStoreSize(ld->getType());
+        if (!sz.isScalable() && (off + sz.getFixedValue() <= fw.offset || off >= fw.offset + ptrSize)) continue;
+        return std::nullopt;
+      }
+      return std::nullopt;
+    }
+  }
+  if (!fieldLoad) return std::nullopt;
+  return HeapPublication{fw.store, fieldLoad};
+}
+
 // A worker is eligible only when every reference starts it through a proved wrapper
 template <typename SourceMatches>
 HeapThreadTransfers heapThreadTransfers(Module &module, const DenseSet<const Instruction *> &qualifiedCreates,
@@ -417,6 +543,18 @@ HeapThreadTransfers heapThreadTransfers(Module &module, const DenseSet<const Ins
       result.uses[&worker] = std::move(proof->accesses);
       for (const Instruction *call : creates) result.creates[call] = proof->alignmentMask;
       continue;
+    }
+    if (creates.size() == 1) {
+      const auto *create = cast<CallInst>(creates.front());
+      if (auto structArg = heapStructArgPointer(worker, *create, module.getDataLayout())) {
+        proof = heapTransferUses(worker, nullptr, module, true, &transfers.calls, structArg->load);
+        if (proof && !proof->alignmentMask) {
+          result.uses[&worker] = std::move(proof->accesses);
+          result.creates[create] = 0;
+          result.publications[structArg->store] = create;
+          continue;
+        }
+      }
     }
     if (!publicationScope || creates.size() != 1) continue;
     const auto *create = cast<CallInst>(creates.front());

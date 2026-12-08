@@ -142,7 +142,9 @@ export function rustWorkerLocationEdits(root: SyntaxNode, source: string, edits:
     const expression = outerCall(node);
     const name = names[count++];
     if (!body || !spawn || !expression || !name || !/^\s*(?:move\s*)?\|\|\s*$/.test(source.slice(node.startIndex, body.startIndex)) ||
-        remaining.some((edit) => edit.start >= expression.startIndex && edit.start <= expression.endIndex)) return null;
+        remaining.some((edit) => edit.start >= expression.startIndex && edit.start <= expression.endIndex &&
+          !(edit.end <= node.startIndex && edit.text.length === edit.end - edit.start &&
+            !edit.text.includes("\n") && /^\s*__wl_sp_\d+$/.test(edit.text)))) return null;
     let complexity = 0;
     for (const item of walk(expression)) {
       if (++complexity > 80) return null;

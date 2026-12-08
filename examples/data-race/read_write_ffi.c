@@ -41,7 +41,7 @@ int main(void) {
     uint32_t total = 0;
     for (uint32_t round = 0; round < ACCESS_ROUNDS; ++round) {
         // INTENTIONAL UB: volatile does not order this read with the writer
-        volatile uint32_t *value = &shared_value;
+        const volatile uint32_t *value = &shared_value;
         total += *value;
     }
 

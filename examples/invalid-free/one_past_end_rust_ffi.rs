@@ -53,8 +53,9 @@ static void stop_after_allocator_rejection(int signal_number) {
 uint32_t lb_one_past_offset(uint8_t *base) {
     if (signal(SIGABRT, stop_after_allocator_rejection) == SIG_ERR) return 0;
 
-    // The xor pair keeps the result data-dependent across the FFI boundary
-    uint8_t mask = *(volatile uint8_t *)&base[0] ^ *(volatile uint8_t *)&base[1];
-    return (uint32_t)(mask ^ mask) + UINT32_C(48);
+    // Keeps the offset data-dependent across the FFI boundary without tautological xor
+    uint8_t first = *(const volatile uint8_t *)&base[0];
+    uint8_t second = *(const volatile uint8_t *)&base[1];
+    return (uint32_t)((first ^ second) & UINT8_C(0)) + UINT32_C(48);
 }
 */

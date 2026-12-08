@@ -49,14 +49,9 @@ fn main() {
 
 enum { WRITE_ROUNDS = 128 };
 
-union shared_word {
-    uint32_t wide;
-    uint16_t halves[2];
-};
-
 void lb_partial_race(unsigned char *storage) {
-    union shared_word *word = (union shared_word *)storage;
-    volatile uint16_t *half = &word->halves[1];
+    uint16_t *halves = (uint16_t *)(void *)storage;
+    volatile uint16_t *half = &halves[1];
     for (uint16_t round = 0; round < WRITE_ROUNDS; ++round) {
         // INTENTIONAL UB: the Rust writer also covers these two bytes
         *half = round;

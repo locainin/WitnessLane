@@ -111,15 +111,23 @@ do_update() {
     status="$(git status --porcelain)"
     [[ -z "$status" ]] || die "uncommitted changes present; commit or stash them before updating."
     log "Updating (${behind} new commit(s))..."
-    git pull --ff-only
+    git pull --ff-only -- "$remote" "${upstream#"$remote"/}"
     do_install
 }
 
 do_uninstall() {
     [[ -n "$PREFIX" && "$PREFIX" != "/" ]] || die "refusing to uninstall from invalid prefix '${PREFIX}'"
-    local cache_base state_base cache_dir state_dir
-    cache_base="${XDG_CACHE_HOME:-${HOME:-}/.cache}"
-    state_base="${XDG_STATE_HOME:-${HOME:-}/.local/state}"
+    local cache_base="" state_base="" cache_dir state_dir
+    if [[ -n "${XDG_CACHE_HOME:-}" ]]; then
+        cache_base="$XDG_CACHE_HOME"
+    elif [[ -n "${HOME:-}" ]]; then
+        cache_base="${HOME}/.cache"
+    fi
+    if [[ -n "${XDG_STATE_HOME:-}" ]]; then
+        state_base="$XDG_STATE_HOME"
+    elif [[ -n "${HOME:-}" ]]; then
+        state_base="${HOME}/.local/state"
+    fi
     rm -f -- "${PREFIX}/bin/wl" "${PREFIX}/bin/wl-linker-audit"
     if [[ "$cache_base" == /* ]]; then
         cache_dir="${cache_base}/witnesslane"

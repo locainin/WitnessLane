@@ -14,6 +14,7 @@ static _Thread_local uint64_t next_scope;
 static _Thread_local uint64_t scopes[WITNESS_STACK_LIMIT];
 static _Thread_local unsigned depth;
 static _Thread_local uint64_t omitted_depth;
+static _Atomic uint64_t witness_scope_dropped;
 
 static const char *kind_name(enum witness_kind kind) {
     switch (kind) {
@@ -233,6 +234,7 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
         if (omitted_depth || depth == WITNESS_STACK_LIMIT || next_scope == UINT64_MAX) {
             if (omitted_depth != UINT64_MAX) ++omitted_depth;
             atomic_fetch_add_explicit(&witness_events_dropped, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&witness_scope_dropped, 1, memory_order_relaxed);
             return 0;
         }
         current = scopes[depth++] = ++next_scope;
@@ -241,6 +243,7 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
             // Saturation keeps context unknown instead of popping a real frame
             if (omitted_depth != UINT64_MAX) --omitted_depth;
             atomic_fetch_add_explicit(&witness_events_dropped, 1, memory_order_relaxed);
+            atomic_fetch_add_explicit(&witness_scope_dropped, 1, memory_order_relaxed);
             return 0;
         }
         if (!depth) {
@@ -432,6 +435,10 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
 #if defined(__GLIBC__) && defined(__x86_64__)
         if (order == 1 && witness_events_libc_provider_build_id[0]) buf_qstr(&buf, ",\"libcThreadProviderBuildId\":", witness_events_libc_provider_build_id);
 #endif
+    }
+    if (kind == WITNESS_STATUS) {
+        uint64_t scope_drops = atomic_load_explicit(&witness_scope_dropped, memory_order_relaxed);
+        if (scope_drops > 0) buf_qu64(&buf, ",\"scopeDropped\":", scope_drops);
     }
     buf_str(&buf, "}\n");
     // The collector rejects damaged records if concurrent writes interleave

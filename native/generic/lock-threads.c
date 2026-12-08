@@ -29,6 +29,20 @@ struct thread_entry {
 
 static struct thread_entry *threads;
 static uint64_t next_thread_token;
+static _Thread_local uint64_t bound_next_token;
+static _Thread_local const char *bound_next_site;
+
+int witness_thread_bind_next_token(uint64_t token, const char *site) {
+#if defined(WL_LINK_WRAP_PTHREAD)
+    bound_next_token = token;
+    bound_next_site = site;
+    return 1;
+#else
+    (void)token;
+    (void)site;
+    return 0;
+#endif
+}
 
 // Only this ABI defines pthread_t as an unsigned long handle
 #if defined(__GLIBC__) && defined(__x86_64__) && !defined(__ILP32__)
@@ -92,7 +106,7 @@ static void thread_end(void *argument) {
         retired = entry;
     }
     witness_locks_registry_unlock();
-    free(retired);
+    WL_REAL_FREE(retired);
     errno = saved_errno;
 }
 
@@ -118,6 +132,7 @@ void witness_thread_observe(const char *site, uint64_t token, uint64_t parent, i
 void witness_join_observe(const char *site, uint64_t token, int started) {
     if (!witness_recording_allowed()) return;
     witness_register_thread(site);
+    if (started) witness_locks_flush_held();
     record_thread(started ? "join-start" : "join-end", site, token, 0, 0, 0);
 }
 
@@ -144,7 +159,7 @@ static void *thread_start(void *argument) {
 static int thread_create(pthread_t *thread, const pthread_attr_t *attr,
                          void *(*start)(void *), void *argument, const char *site, int certified,
                          uint64_t heap_sequence) {
-    if (!witness_recording_allowed()) return pthread_create(thread, attr, start, argument);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_CREATE(thread, attr, start, argument);
     int saved_errno = errno;
     int libc = certified && witness_locks_qualified_thread_provider(0);
     witness_register_thread(site);
@@ -155,11 +170,11 @@ static int thread_create(pthread_t *thread, const pthread_attr_t *attr,
             detached = 1;
         }
     }
-    struct thread_entry *entry = calloc(1, sizeof(*entry));
+    struct thread_entry *entry = WL_REAL_CALLOC(1, sizeof(*entry));
     if (entry == NULL) {
         witness_locks_fail();
         errno = saved_errno;
-        return pthread_create(thread, attr, start, argument);
+        return WL_REAL_PTHREAD_CREATE(thread, attr, start, argument);
     }
     entry->start = start;
     entry->argument = argument;
@@ -169,24 +184,34 @@ static int thread_create(pthread_t *thread, const pthread_attr_t *attr,
     entry->retire_on_return = detached;
     atomic_init(&entry->tid, 0);
     if (!witness_locks_registry_lock()) {
-        free(entry);
+        WL_REAL_FREE(entry);
         errno = saved_errno;
-        return pthread_create(thread, attr, start, argument);
+        return WL_REAL_PTHREAD_CREATE(thread, attr, start, argument);
     }
-    if (next_thread_token == UINT64_MAX) {
+    uint64_t token = 0;
+    if (bound_next_token != 0) {
+        token = bound_next_token;
+        if (bound_next_site != NULL) {
+            site = bound_next_site;
+            entry->site = site;
+        }
+        bound_next_token = 0;
+        bound_next_site = NULL;
+    } else if (next_thread_token == UINT64_MAX) {
         witness_locks_fail();
         witness_locks_registry_unlock();
-        free(entry);
+        WL_REAL_FREE(entry);
         errno = saved_errno;
-        return pthread_create(thread, attr, start, argument);
+        return WL_REAL_PTHREAD_CREATE(thread, attr, start, argument);
+    } else {
+        token = ++next_thread_token;
     }
-    uint64_t token = ++next_thread_token;
     uint64_t parent = entry->parent;
     entry->token = token;
     // Register the handle before the new thread reports its native identity
     record_thread("thread-create-start", site, token, 0, parent, 0);
     errno = saved_errno;
-    int result = pthread_create(thread, attr, thread_start, entry);
+    int result = WL_REAL_PTHREAD_CREATE(thread, attr, thread_start, entry);
     int target_errno = errno;
     record_thread_provider("thread-create-end", site, token, 0, parent, result, libc && result == 0);
 #if WITNESS_GLIBC_THREAD_BITS
@@ -214,11 +239,11 @@ static int thread_create(pthread_t *thread, const pthread_attr_t *attr,
 #if WITNESS_GLIBC_THREAD_BITS
     while (retired != NULL) {
         struct thread_entry *next = retired->next;
-        free(retired);
+        WL_REAL_FREE(retired);
         retired = next;
     }
 #endif
-    if (result != 0) free(entry);
+    if (result != 0) WL_REAL_FREE(entry);
     errno = target_errno;
     return result;
 }
@@ -240,7 +265,7 @@ int __witnesslane_compiled_thread_create_heap(pthread_t *thread, const pthread_a
 }
 
 static int thread_join(pthread_t thread, void **value, const char *site, int certified) {
-    if (!witness_recording_allowed()) return pthread_join(thread, value);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_JOIN(thread, value);
     int saved_errno = errno;
     int libc = certified && witness_locks_qualified_thread_provider(1);
     witness_register_thread(site);
@@ -248,7 +273,7 @@ static int thread_join(pthread_t thread, void **value, const char *site, int cer
     uint64_t target = 0;
     if (!witness_locks_registry_lock()) {
         errno = saved_errno;
-        return pthread_join(thread, value);
+        return WL_REAL_PTHREAD_JOIN(thread, value);
     }
     for (const struct thread_entry *entry = threads; entry != NULL; entry = entry->next) {
         if (thread_matches(entry, thread)) {
@@ -258,9 +283,10 @@ static int thread_join(pthread_t thread, void **value, const char *site, int cer
         }
     }
     witness_locks_registry_unlock();
+    witness_locks_flush_held();
     record_thread("join-start", site, token, target, 0, 0);
     errno = saved_errno;
-    int result = pthread_join(thread, value);
+    int result = WL_REAL_PTHREAD_JOIN(thread, value);
     int target_errno = errno;
     struct thread_entry *retired = NULL;
     if (token != 0 && witness_locks_registry_lock()) {
@@ -280,7 +306,7 @@ static int thread_join(pthread_t thread, void **value, const char *site, int cer
         witness_locks_registry_unlock();
     }
     record_thread_provider("join-end", site, token, target, 0, result, libc && result == 0);
-    if (retired != NULL) free(retired);
+    if (retired != NULL) WL_REAL_FREE(retired);
     errno = target_errno;
     return result;
 }
@@ -294,18 +320,18 @@ int __witnesslane_compiled_thread_join(pthread_t thread, void **value, const cha
 }
 
 int witness_thread_detach(pthread_t thread, const char *site) {
-    if (!witness_recording_allowed()) return pthread_detach(thread);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_DETACH(thread);
     int saved_errno = errno;
     witness_register_thread(site);
     struct thread_entry *retired = NULL;
     if (!witness_locks_registry_lock()) {
         errno = saved_errno;
-        return pthread_detach(thread);
+        return WL_REAL_PTHREAD_DETACH(thread);
     }
     struct thread_entry **link = &threads;
     while (*link != NULL && !thread_matches(*link, thread)) link = &(*link)->next;
     errno = saved_errno;
-    int result = pthread_detach(thread);
+    int result = WL_REAL_PTHREAD_DETACH(thread);
     int target_errno = errno;
     if (result == 0 && *link != NULL) {
         struct thread_entry *entry = *link;
@@ -316,7 +342,42 @@ int witness_thread_detach(pthread_t thread, const char *site) {
         }
     }
     witness_locks_registry_unlock();
-    free(retired);
+    WL_REAL_FREE(retired);
     errno = target_errno;
     return result;
 }
+
+#if defined(WL_LINK_WRAP_PTHREAD) || defined(__CPPCHECK__)
+static _Thread_local int wl_thread_wrap_depth;
+
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                          void *(*start)(void *), void *argument) {
+    if (wl_thread_wrap_depth || !witness_recording_allowed()) {
+        return WL_REAL_PTHREAD_CREATE(thread, attr, start, argument);
+    }
+    wl_thread_wrap_depth++;
+    int res = thread_create(thread, attr, start, argument, "wl-wrap-thread-create", 1, 0);
+    wl_thread_wrap_depth--;
+    return res;
+}
+
+int __wrap_pthread_join(pthread_t thread, void **value) {
+    if (wl_thread_wrap_depth || !witness_recording_allowed()) {
+        return WL_REAL_PTHREAD_JOIN(thread, value);
+    }
+    wl_thread_wrap_depth++;
+    int res = thread_join(thread, value, "wl-wrap-thread-join", 1);
+    wl_thread_wrap_depth--;
+    return res;
+}
+
+int __wrap_pthread_detach(pthread_t thread) {
+    if (wl_thread_wrap_depth || !witness_recording_allowed()) {
+        return WL_REAL_PTHREAD_DETACH(thread);
+    }
+    wl_thread_wrap_depth++;
+    int res = witness_thread_detach(thread, "wl-wrap-thread-detach");
+    wl_thread_wrap_depth--;
+    return res;
+}
+#endif

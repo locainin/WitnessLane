@@ -1,6 +1,7 @@
 // Record bounded loader events without calling the target runtime
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <link.h>
 #include <poll.h>
@@ -168,6 +169,40 @@ unsigned int la_objclose(uintptr_t *cookie) {
     return 0;
 }
 
+#ifdef WL_AUDIT_CONTROL_FD
+static int control_wait(struct pollfd *wait) {
+    for (;;) {
+        long ready = system_call(SYS_poll, (long)wait, 1, 5000, 0, 0, 0);
+        if (ready == -EINTR) continue;
+        return ready == 1;
+    }
+}
+
+static int control_read_exact(unsigned char *buffer, size_t size) {
+    size_t done = 0;
+    struct pollfd wait = { .fd = WL_AUDIT_CONTROL_FD, .events = POLLIN };
+    while (done < size) {
+        if (!control_wait(&wait)) return 0;
+        long count = system_call(SYS_read, WL_AUDIT_CONTROL_FD, (long)(buffer + done), (long)(size - done), 0, 0, 0);
+        if (count == -EINTR) continue;
+        if (count <= 0) return 0;
+        done += (size_t)count;
+    }
+    return 1;
+}
+
+static int control_write_exact(const unsigned char *buffer, size_t size) {
+    size_t done = 0;
+    while (done < size) {
+        long count = system_call(SYS_write, WL_AUDIT_CONTROL_FD, (long)(buffer + done), (long)(size - done), 0, 0, 0);
+        if (count == -EINTR) continue;
+        if (count <= 0) return 0;
+        done += (size_t)count;
+    }
+    return 1;
+}
+#endif
+
 void la_preinit(uintptr_t *cookie) {
     test_stop(3);
     emit(event_preinit, (uint64_t)*cookie, 0, 0, 0, NULL);
@@ -179,17 +214,14 @@ void la_preinit(uintptr_t *cookie) {
             uint32_t pid;
             uint32_t tid;
         } message = { .magic = UINT64_C(0x314b4341484c57) };
-        struct pollfd wait = { .fd = WL_AUDIT_CONTROL_FD, .events = POLLIN };
-        char release = 0;
+        unsigned char release = 0;
         // Bound both waits without changing any target timer
-        if (system_call(SYS_poll, (long)&wait, 1, 5000, 0, 0, 0) != 1 ||
-            system_call(SYS_read, WL_AUDIT_CONTROL_FD, (long)message.run_id, sizeof(message.run_id), 0, 0, 0) != sizeof(message.run_id))
+        if (!control_read_exact(message.run_id, sizeof(message.run_id)))
             (void)system_call(SYS_exit_group, 125, 0, 0, 0, 0, 0);
         message.pid = (uint32_t)system_call(SYS_getpid, 0, 0, 0, 0, 0, 0);
         message.tid = (uint32_t)system_call(SYS_gettid, 0, 0, 0, 0, 0, 0);
-        if (system_call(SYS_write, WL_AUDIT_CONTROL_FD, (long)&message, sizeof(message), 0, 0, 0) != sizeof(message) ||
-            system_call(SYS_poll, (long)&wait, 1, 5000, 0, 0, 0) != 1 ||
-            system_call(SYS_read, WL_AUDIT_CONTROL_FD, (long)&release, 1, 0, 0, 0) != 1 || release != 1)
+        if (!control_write_exact((const unsigned char *)&message, sizeof(message)) ||
+            !control_read_exact(&release, 1) || release != 1)
             (void)system_call(SYS_exit_group, 125, 0, 0, 0, 0, 0);
         (void)system_call(SYS_close, WL_AUDIT_CONTROL_FD, 0, 0, 0, 0, 0);
     }

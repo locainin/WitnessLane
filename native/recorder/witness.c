@@ -19,6 +19,44 @@
 #include "libc-build-id.h"
 #endif
 
+#ifdef WL_LINK_WRAP_PTHREAD
+extern int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+extern int __real_pthread_join(pthread_t, void **);
+extern int __real_pthread_mutex_init(pthread_mutex_t *, const pthread_mutexattr_t *);
+extern int __real_pthread_mutex_lock(pthread_mutex_t *);
+extern int __real_pthread_mutex_trylock(pthread_mutex_t *);
+extern int __real_pthread_mutex_unlock(pthread_mutex_t *);
+extern int __real_pthread_mutex_destroy(pthread_mutex_t *);
+#define WL_REAL_PTHREAD_CREATE __real_pthread_create
+#define WL_REAL_PTHREAD_JOIN __real_pthread_join
+#define WL_REAL_PTHREAD_MUTEX_INIT __real_pthread_mutex_init
+#define WL_REAL_PTHREAD_MUTEX_LOCK __real_pthread_mutex_lock
+#define WL_REAL_PTHREAD_MUTEX_TRYLOCK __real_pthread_mutex_trylock
+#define WL_REAL_PTHREAD_MUTEX_UNLOCK __real_pthread_mutex_unlock
+#define WL_REAL_PTHREAD_MUTEX_DESTROY __real_pthread_mutex_destroy
+#else
+#define WL_REAL_PTHREAD_CREATE pthread_create
+#define WL_REAL_PTHREAD_JOIN pthread_join
+#define WL_REAL_PTHREAD_MUTEX_INIT pthread_mutex_init
+#define WL_REAL_PTHREAD_MUTEX_LOCK pthread_mutex_lock
+#define WL_REAL_PTHREAD_MUTEX_TRYLOCK pthread_mutex_trylock
+#define WL_REAL_PTHREAD_MUTEX_UNLOCK pthread_mutex_unlock
+#define WL_REAL_PTHREAD_MUTEX_DESTROY pthread_mutex_destroy
+#endif
+
+#ifdef WL_LINK_WRAP_MALLOC
+extern void *__real_malloc(size_t);
+extern void *__real_calloc(size_t, size_t);
+extern void __real_free(void *);
+#define WL_REAL_MALLOC __real_malloc
+#define WL_REAL_CALLOC __real_calloc
+#define WL_REAL_FREE __real_free
+#else
+#define WL_REAL_MALLOC malloc
+#define WL_REAL_CALLOC calloc
+#define WL_REAL_FREE free
+#endif
+
 // Each thread owns its sequence and stack; target accesses never hold a recorder lock
 #define WITNESS_THREAD_LIMIT 4096
 _Thread_local uint64_t witness_events_sequence;
@@ -128,7 +166,8 @@ static int is_process_boundary_symbol(const char *name) {
         "vfork", "__vfork", "__libc_vfork",
         "clone", "__clone", "clone3", "daemon",
         "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "execveat", "fexecve",
-        "posix_spawn", "posix_spawnp", "system", "popen", "popen64", "wordexp",
+        "posix_spawn", "posix_spawnp", "pidfd_spawn", "pidfd_spawnp",
+        "system", "__libc_system", "popen", "popen64", "_IO_popen", "wordexp",
         "syscall", "__syscall", "dlopen", "dlmopen",
     };
     for (size_t i = 0; i < sizeof(boundary_names) / sizeof(boundary_names[0]); ++i) {
@@ -202,8 +241,8 @@ static int qualified_libc_threads(void) {
     const void *libc = witness_glibc_provider();
     int qualified = libc && PROVIDER(dlopen) == libc && PROVIDER(dlinfo) == libc && PROVIDER(dlclose) == libc &&
         PROVIDER(dladdr) == libc && PROVIDER(getenv) == libc && PROVIDER(puts) == libc && PROVIDER(abort) == libc &&
-        PROVIDER(pthread_create) == libc && PROVIDER(pthread_join) == libc &&
-        PROVIDER(pthread_mutex_lock) == libc && PROVIDER(pthread_mutex_unlock) == libc && PROVIDER(syscall) == libc;
+        PROVIDER(WL_REAL_PTHREAD_CREATE) == libc && PROVIDER(WL_REAL_PTHREAD_JOIN) == libc &&
+        PROVIDER(WL_REAL_PTHREAD_MUTEX_LOCK) == libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_UNLOCK) == libc && PROVIDER(syscall) == libc;
 #undef PROVIDER
     return qualified;
 #else
@@ -281,13 +320,13 @@ static int qualified_c_thread_custody_libc(void) {
     const void *libc = witness_glibc_provider();
     int qualified = libc && PROVIDER(pthread_barrier_init) == libc && PROVIDER(pthread_barrier_wait) == libc &&
         PROVIDER(pthread_barrier_destroy) == libc && PROVIDER(pthread_barrierattr_getpshared) == libc &&
-        PROVIDER(pthread_mutex_init) == libc && PROVIDER(pthread_mutex_destroy) == libc &&
+        PROVIDER(WL_REAL_PTHREAD_MUTEX_INIT) == libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_DESTROY) == libc &&
         PROVIDER(pthread_mutexattr_init) == libc && PROVIDER(pthread_mutexattr_settype) == libc &&
         PROVIDER(pthread_mutexattr_destroy) == libc &&
-        PROVIDER(pthread_mutex_trylock) == libc && PROVIDER(pthread_mutexattr_gettype) == libc &&
+        PROVIDER(WL_REAL_PTHREAD_MUTEX_TRYLOCK) == libc && PROVIDER(pthread_mutexattr_gettype) == libc &&
         PROVIDER(pthread_mutexattr_getpshared) == libc && PROVIDER(pthread_mutexattr_getrobust) == libc &&
-        PROVIDER(pthread_mutexattr_getprotocol) == libc && PROVIDER(malloc) == libc && PROVIDER(calloc) == libc &&
-        PROVIDER(free) == libc && PROVIDER(getpid) == libc && PROVIDER(snprintf) == libc && PROVIDER(write) == libc;
+        PROVIDER(pthread_mutexattr_getprotocol) == libc && PROVIDER(WL_REAL_MALLOC) == libc && PROVIDER(WL_REAL_CALLOC) == libc &&
+        PROVIDER(WL_REAL_FREE) == libc && PROVIDER(getpid) == libc && PROVIDER(snprintf) == libc && PROVIDER(write) == libc;
 #undef PROVIDER
     return qualified;
 #else
@@ -377,17 +416,18 @@ static void finish_thread(void *unused) {
     recorder_busy = 1;
     if (thread_depth || thread_depth_saturated) witness_record_dropped();
     uint64_t losses = atomic_load_explicit(&witness_events_dropped, memory_order_relaxed);
+    uint64_t status_ok = 1;
     // A worker can be the last recorder after the main thread calls pthread_exit
     if ((!status_reported && (losses > 0 ||
                               (implicit_registration && witness_process_id() == witness_thread_id()))) ||
         (status_reported && losses != reported_drops)) {
-        (void)witness_events_record_inner(WITNESS_STATUS, thread_site, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);
+        status_ok = witness_events_record_inner(WITNESS_STATUS, thread_site, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);
     }
-    (void)witness_events_record_inner(WITNESS_THREAD_END, thread_site, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);
+    uint64_t end_ok = witness_events_record_inner(WITNESS_THREAD_END, thread_site, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL);
     thread_finished = 1;
     recorder_busy = 0;
-    // A loss during the final writes must invalidate the otherwise closed lifetime
-    if (atomic_load_explicit(&witness_events_dropped, memory_order_relaxed) != losses) report_late_probe();
+    // A loss during this thread's final writes must invalidate the otherwise closed lifetime
+    if (!status_ok || !end_ok) report_late_probe();
     errno = saved_errno;
 }
 

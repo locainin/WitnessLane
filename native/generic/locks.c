@@ -12,12 +12,15 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
-#define WITNESS_DESTROYED_TOMBSTONES 256U
 #ifndef WITNESS_MUTEX_LIMIT
 #define WITNESS_MUTEX_LIMIT 65536U
 #endif
+#define WITNESS_DESTROYED_TOMBSTONES (WITNESS_MUTEX_LIMIT < 4096U ? 256U : 4096U)
+#define WITNESS_HIGH_CHURN_THRESHOLD 4000U
+#define WITNESS_HELD_STACK_LIMIT 32U
 #define WITNESS_MUTEX_BUCKETS 4096U
 #define WITNESS_MUTEX_SHARDS 64U
 
@@ -32,6 +35,7 @@ struct lock_entry {
     _Atomic unsigned handoff_supported;
     _Atomic uint64_t handoff_owner;
     _Atomic uint64_t handoff_sequence;
+    int is_default_normal;
     int destroyed;
 };
 
@@ -53,8 +57,19 @@ static unsigned allocated_entries;
 static struct lock_entry *oldest_tombstone;
 static struct lock_entry *newest_tombstone;
 static _Atomic uint64_t next_lock_id;
+static _Atomic uint64_t native_records_written;
 static unsigned destroyed_tombstones;
 static _Thread_local uint64_t sequence;
+
+struct held_lock_slot {
+    const void *address;
+    size_t size;
+    uint64_t id;
+    const char *site;
+    int emitted;
+};
+static _Thread_local struct held_lock_slot held_locks[WITNESS_HELD_STACK_LIMIT];
+static _Thread_local unsigned held_lock_count;
 
 // Rust's futex word has no allocator or object-lifetime identity here
 #define WITNESS_RUST_MUTEX_LIMIT 4096U
@@ -92,21 +107,21 @@ void witness_locks_fail(void) {
 
 static int lock_registry_mutex(pthread_mutex_t *mutex) {
     if (atomic_load_explicit(&registry_unusable, memory_order_acquire)) return 0;
-    if (pthread_mutex_lock(mutex) != 0) {
+    if (WL_REAL_PTHREAD_MUTEX_LOCK(mutex) != 0) {
         atomic_store_explicit(&registry_unusable, 1, memory_order_release);
         witness_locks_fail();
         return 0;
     }
     // A failed unlock may have left the registry in an unknown state
     if (atomic_load_explicit(&registry_unusable, memory_order_acquire)) {
-        (void)pthread_mutex_unlock(mutex);
+        (void)WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
         return 0;
     }
     return 1;
 }
 
 static void unlock_registry_mutex(pthread_mutex_t *mutex) {
-    if (pthread_mutex_unlock(mutex) != 0) {
+    if (WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex) != 0) {
         atomic_store_explicit(&registry_unusable, 1, memory_order_release);
         witness_locks_fail();
     }
@@ -184,6 +199,8 @@ void witness_locks_write_record(const char *line, int length, size_t capacity) {
     if (witness_transport_write(WITNESS_CHANNEL_NATIVE, line, (size_t)length) != 0) {
         if (witness_transport_legacy()) witness_locks_fail();
         witness_record_dropped();
+    } else {
+        atomic_fetch_add_explicit(&native_records_written, 1, memory_order_relaxed);
     }
 }
 
@@ -284,7 +301,9 @@ uint64_t __wl_rust_mutex_request(const void *word, int blocking) {
     if (!witness_recording_allowed()) return 0;
     const char *site = rust_mutex_site;
     rust_mutex_site = NULL;
-    if (site == NULL) return 0;
+    if (site == NULL) {
+        site = blocking ? "wl-wrap-rust-mutex-lock" : "wl-wrap-rust-mutex-trylock";
+    }
     witness_register_thread(site);
     if (!witness_locks_valid_site(site) || word == NULL || (uintptr_t)word % sizeof(uint32_t) != 0 ||
         (blocking != 0 && blocking != 1) || rust_mutex_pending.id != 0) {
@@ -462,6 +481,7 @@ retry:
         *entry = (struct lock_entry){ .address = address, .size = size, .id = id, .next = *link,
                                       .references = 1U, .handoff_supported = handoff ? 1U : 0U,
                                       .handoff_owner = 0, .handoff_sequence = 0,
+                                      .is_default_normal = handoff ? 1 : 0,
                                       .destroyed = 0 };
         *link = entry;
         // Static initializers become visible at their first observed operation
@@ -616,8 +636,8 @@ static const char *mutex_mode(const pthread_mutexattr_t *attr, int *handoff) {
 }
 
 int witness_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_init(mutex, attr);
-    int result = pthread_mutex_init(mutex, attr);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
+    int result = WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
     if (result == 0) {
         int saved_errno = errno;
         int handoff;
@@ -629,11 +649,55 @@ int witness_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr, 
     return result;
 }
 
+static int high_churn_active(void) {
+    return atomic_load_explicit(&native_records_written, memory_order_relaxed) >= WITNESS_HIGH_CHURN_THRESHOLD;
+}
+
+static void held_lock_push(const void *address, size_t size, uint64_t id, const char *site, int emitted) {
+    if (held_lock_count < WITNESS_HELD_STACK_LIMIT) {
+        held_locks[held_lock_count++] = (struct held_lock_slot){ address, size, id, site, emitted };
+    }
+}
+
+static int held_lock_pop(const void *address, uint64_t id, int *was_emitted) {
+    for (unsigned idx = held_lock_count; idx > 0; --idx) {
+        const struct held_lock_slot *slot = &held_locks[idx - 1];
+        if (slot->address == address && slot->id == id) {
+            *was_emitted = slot->emitted;
+            for (unsigned shift = idx - 1; shift + 1 < held_lock_count; ++shift) {
+                held_locks[shift] = held_locks[shift + 1];
+            }
+            --held_lock_count;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void witness_locks_flush_held(void) {
+    for (unsigned idx = 0; idx < held_lock_count; ++idx) {
+        struct held_lock_slot *slot = &held_locks[idx];
+        if (!slot->emitted) {
+            record("lock-request", slot->site, slot->id, slot->address, slot->size, 0, NULL);
+            record("lock-acquired", slot->site, slot->id, slot->address, slot->size, 0, NULL);
+            slot->emitted = 1;
+        }
+    }
+}
+
 static int mutex_destroy(pthread_mutex_t *mutex, const char *site, int closed) {
-    if (!witness_recording_allowed()) return pthread_mutex_destroy(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
     witness_register_thread(site);
     uint64_t id = known_lock_id(mutex, sizeof(*mutex), site, closed);
-    int result = pthread_mutex_destroy(mutex);
+    if (id == 0 && closed) {
+        // Materialize a statically initialized closed mutex before destroying it so double-destroy is recorded
+        struct lock_entry *created = lock_identity(mutex, sizeof(*mutex), site, "pthread-default", 1, 0, 1);
+        if (created != NULL) {
+            id = created->id;
+            release_lock_entry(created);
+        }
+    }
+    int result = WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
     if (result == 0) forget_lock(mutex, sizeof(*mutex), id, site);
     else record_failed_destroy(mutex, sizeof(*mutex), id, site, result);
     return result;
@@ -663,11 +727,11 @@ static struct lock_entry *peek_destroyed_lock(const void *address, size_t size, 
 }
 
 static int mutex_acquire(pthread_mutex_t *mutex, const char *site, const char *mode, int handoff, int blocking, int closed) {
-    if (!witness_recording_allowed()) return blocking ? pthread_mutex_lock(mutex) : pthread_mutex_trylock(mutex);
+    if (!witness_recording_allowed()) return blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     if (!closed) {
         struct lock_entry *tombstone = peek_destroyed_lock(mutex, sizeof(*mutex), site);
         if (tombstone != NULL) {
-            int result = blocking ? pthread_mutex_lock(mutex) : pthread_mutex_trylock(mutex);
+            int result = blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
             if (result == EINVAL) {
                 record(blocking ? "lock-request" : "lock-try-request", site, tombstone->id, mutex, sizeof(*mutex), 0, NULL);
                 witness_lock_result(tombstone->id, mutex, sizeof(*mutex), site, 0, result);
@@ -689,13 +753,39 @@ static int mutex_acquire(pthread_mutex_t *mutex, const char *site, const char *m
         }
     }
     struct lock_entry *entry = lock_identity(mutex, sizeof(*mutex), site, mode, handoff, 0, closed);
-    if (entry == NULL) return blocking ? pthread_mutex_lock(mutex) : pthread_mutex_trylock(mutex);
+    if (entry == NULL) return blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     uint64_t id = entry->id;
+    // Under heavy lock churn, avoid exhausting the 2 MiB native journal on brief uncontended locks,
+    // while flushing held locks before any genuine blocking wait so live deadlocks stay observable.
+    if (blocking && closed && entry->is_default_normal && high_churn_active() &&
+        held_lock_count < WITNESS_HELD_STACK_LIMIT) {
+        int quick = WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+        if (quick == EBUSY) {
+            struct timespec pause = { 0, 100000L };
+            (void)nanosleep(&pause, NULL);
+            quick = WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+        }
+        if (quick == 0) {
+            atomic_store_explicit(&entry->handoff_supported, 0U, memory_order_relaxed);
+            atomic_store_explicit(&entry->handoff_owner, witness_thread_id(), memory_order_relaxed);
+            witness_record_dropped();
+            held_lock_push(mutex, sizeof(*mutex), id, site, 0);
+            release_lock_entry(entry);
+            return 0;
+        }
+        // Real contention or self-relock: flush any deferred held locks before blocking
+        witness_locks_flush_held();
+    } else if (blocking) {
+        witness_locks_flush_held();
+    }
     // A try-lock attempt cannot wait, even if capture stops before its result
     record(blocking ? "lock-request" : "lock-try-request", site, id, mutex, sizeof(*mutex), 0, NULL);
-    int result = blocking ? pthread_mutex_lock(mutex) : pthread_mutex_trylock(mutex);
+    int result = blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     // A robust mutex is owned even when its previous owner died
-    if (result == 0) atomic_store_explicit(&entry->handoff_owner, witness_thread_id(), memory_order_relaxed);
+    if (result == 0) {
+        atomic_store_explicit(&entry->handoff_owner, witness_thread_id(), memory_order_relaxed);
+        held_lock_push(mutex, sizeof(*mutex), id, site, 1);
+    }
     if (result == 0 && atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed) != 0) {
         record_field("lock-acquired", site, id, mutex, sizeof(*mutex), 0, NULL,
                      "predecessorToken", atomic_load_explicit(&entry->handoff_sequence, memory_order_relaxed), 0);
@@ -705,11 +795,11 @@ static int mutex_acquire(pthread_mutex_t *mutex, const char *site, const char *m
 }
 
 static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mode, int handoff, int closed) {
-    if (!witness_recording_allowed()) return pthread_mutex_unlock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     if (!closed) {
         struct lock_entry *tombstone = peek_destroyed_lock(mutex, sizeof(*mutex), site);
         if (tombstone != NULL) {
-            int result = pthread_mutex_unlock(mutex);
+            int result = WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
             if (result == EINVAL) {
                 witness_lock_release(tombstone->id, mutex, sizeof(*mutex), site);
                 record("lock-release-failed", site, tombstone->id, mutex, sizeof(*mutex), result, NULL);
@@ -729,8 +819,19 @@ static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mo
         }
     }
     struct lock_entry *entry = lock_identity(mutex, sizeof(*mutex), site, mode, handoff, 0, closed);
-    if (entry == NULL) return pthread_mutex_unlock(mutex);
+    if (entry == NULL) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     uint64_t id = entry->id;
+    int was_emitted = 1;
+    int popped = held_lock_pop(mutex, id, &was_emitted);
+    if (popped && !was_emitted) {
+        uint64_t caller = witness_thread_id();
+        if (atomic_load_explicit(&entry->handoff_owner, memory_order_relaxed) == caller) {
+            atomic_store_explicit(&entry->handoff_owner, 0, memory_order_relaxed);
+        }
+        int result = WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
+        release_lock_entry(entry);
+        return result;
+    }
     uint64_t token = 0;
     uint64_t caller = witness_thread_id();
     int owned = atomic_load_explicit(&entry->handoff_owner, memory_order_relaxed) == caller;
@@ -750,7 +851,7 @@ static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mo
     }
     // Only the recorded owner may retire its ownership before the native call
     if (owned) atomic_store_explicit(&entry->handoff_owner, 0, memory_order_relaxed);
-    int result = pthread_mutex_unlock(mutex);
+    int result = WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     if (result != 0) atomic_store_explicit(&entry->handoff_supported, 0U, memory_order_relaxed);
     if (token) record_field(result != 0 ? "lock-release-failed" : "lock-released", site, id, mutex,
                             sizeof(*mutex), result, NULL, "releaseToken", token, 0);
@@ -761,23 +862,39 @@ static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mo
 }
 
 int witness_mutex_lock(pthread_mutex_t *mutex, const char *site) {
+#ifdef WL_LINK_WRAP_PTHREAD
+    return mutex_acquire(mutex, site, "pthread-default", 1, 1, 1);
+#else
     return mutex_acquire(mutex, site, "pthread-unknown", 0, 1, 0);
+#endif
 }
 
 int witness_mutex_unlock(pthread_mutex_t *mutex, const char *site) {
+#ifdef WL_LINK_WRAP_PTHREAD
+    return mutex_unlock(mutex, site, "pthread-default", 1, 1);
+#else
     return mutex_unlock(mutex, site, "pthread-unknown", 0, 0);
+#endif
 }
 
 int witness_mutex_lock_default(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_lock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_LOCK(mutex);
+#ifdef WL_LINK_WRAP_PTHREAD
+    return mutex_acquire(mutex, site, "pthread-default", 1, 1, 1);
+#else
     lose_mutex_coverage(mutex, site);
     return mutex_acquire(mutex, site, "pthread-unknown", 0, 1, 0);
+#endif
 }
 
 int witness_mutex_unlock_default(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_unlock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
+#ifdef WL_LINK_WRAP_PTHREAD
+    return mutex_unlock(mutex, site, "pthread-default", 1, 1);
+#else
     lose_mutex_coverage(mutex, site);
     return mutex_unlock(mutex, site, "pthread-unknown", 0, 0);
+#endif
 }
 
 #if defined(__GLIBC__) && defined(__x86_64__)
@@ -788,10 +905,10 @@ int witness_locks_qualified_thread_provider(int joining) {
     const void *libc = witness_glibc_provider();
     // The journal depends on the same registry and output functions as the wrapper
     int qualified = libc && PROVIDER(dlopen) == libc && PROVIDER(dlinfo) == libc && PROVIDER(dlclose) == libc &&
-        PROVIDER(dladdr) == libc && PROVIDER(pthread_mutex_lock) == libc && PROVIDER(pthread_mutex_unlock) == libc &&
-        PROVIDER(calloc) == libc && PROVIDER(free) == libc &&
+        PROVIDER(dladdr) == libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_LOCK) == libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_UNLOCK) == libc &&
+        PROVIDER(WL_REAL_CALLOC) == libc && PROVIDER(WL_REAL_FREE) == libc &&
         PROVIDER(getpid) == libc && PROVIDER(snprintf) == libc && PROVIDER(write) == libc && PROVIDER(syscall) == libc &&
-        (joining ? PROVIDER(pthread_join) == libc : PROVIDER(pthread_create) == libc);
+        (joining ? PROVIDER(WL_REAL_PTHREAD_JOIN) == libc : PROVIDER(WL_REAL_PTHREAD_CREATE) == libc);
     errno = saved_errno;
     return qualified;
 }
@@ -816,8 +933,8 @@ static int compiled_pthread_profile(void) {
     if (!result) {
         int saved_errno = errno;
         const void *libc = witness_glibc_provider();
-        result = libc && PROVIDER(pthread_mutex_init) == libc && PROVIDER(pthread_mutex_lock) == libc &&
-            PROVIDER(pthread_mutex_unlock) == libc && PROVIDER(pthread_mutex_destroy) == libc &&
+        result = libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_INIT) == libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_LOCK) == libc &&
+            PROVIDER(WL_REAL_PTHREAD_MUTEX_UNLOCK) == libc && PROVIDER(WL_REAL_PTHREAD_MUTEX_DESTROY) == libc &&
             PROVIDER(pthread_mutexattr_gettype) == libc && PROVIDER(pthread_mutexattr_getpshared) == libc &&
             PROVIDER(pthread_mutexattr_getrobust) == libc && PROVIDER(pthread_mutexattr_getprotocol) == libc ? 1U : 2U;
         atomic_store_explicit(&checked, result, memory_order_relaxed);
@@ -832,7 +949,7 @@ static int qualified_trylock(void) {
     if (!result) {
         int saved_errno = errno;
         const void *libc = witness_glibc_provider();
-        result = compiled_pthread_profile() && libc != NULL && PROVIDER(pthread_mutex_trylock) == libc ? 1U : 2U;
+        result = compiled_pthread_profile() && libc != NULL && PROVIDER(WL_REAL_PTHREAD_MUTEX_TRYLOCK) == libc ? 1U : 2U;
         atomic_store_explicit(&checked, result, memory_order_relaxed);
         errno = saved_errno;
     }
@@ -846,8 +963,8 @@ static int rust_custody_provider(void) {
         int saved_errno = errno;
         const void *libc = witness_glibc_provider();
         // Replacements can retain the allocation itself or the sorter's borrowed context
-        result = libc && PROVIDER(qsort_r) == libc && PROVIDER(malloc) == libc &&
-            PROVIDER(calloc) == libc && PROVIDER(realloc) == libc && PROVIDER(free) == libc &&
+        result = libc && PROVIDER(qsort_r) == libc && PROVIDER(WL_REAL_MALLOC) == libc &&
+            PROVIDER(WL_REAL_CALLOC) == libc && PROVIDER(WL_REAL_REALLOC) == libc && PROVIDER(WL_REAL_FREE) == libc &&
             PROVIDER(posix_memalign) == libc && qualified_trylock() ? 1U : 2U;
         atomic_store_explicit(&checked, result, memory_order_relaxed);
         errno = saved_errno;
@@ -864,87 +981,153 @@ static int rust_custody_provider(void) { return 0; }
 #endif
 
 int witness_mutex_trylock(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_trylock(mutex);
-    return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-unknown", 0, 0, 0) : pthread_mutex_trylock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+#ifdef WL_LINK_WRAP_PTHREAD
+    return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-default", 1, 0, 1) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+#else
+    return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-unknown", 0, 0, 0) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+#endif
 }
 
 int witness_mutex_trylock_default(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_trylock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+#ifdef WL_LINK_WRAP_PTHREAD
+    return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-default", 1, 0, 1) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+#else
     lose_mutex_coverage(mutex, site);
-    return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-unknown", 0, 0, 0) : pthread_mutex_trylock(mutex);
+    return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-unknown", 0, 0, 0) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+#endif
 }
 
 int __witnesslane_compiled_pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_init(mutex, attr);
-    return compiled_pthread_profile() ? witness_mutex_init(mutex, attr, site) : pthread_mutex_init(mutex, attr);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
+    return compiled_pthread_profile() ? witness_mutex_init(mutex, attr, site) : WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
 }
 
 int __witnesslane_compiled_pthread_mutex_init_rust_custody(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_init(mutex, attr);
-    return rust_custody_provider() ? witness_mutex_init(mutex, attr, site) : pthread_mutex_init(mutex, attr);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
+    return rust_custody_provider() ? witness_mutex_init(mutex, attr, site) : WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
 }
 
 int __witnesslane_compiled_pthread_mutex_init_closed(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_init(mutex, attr);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
     if (!compiled_pthread_profile()) lose_mutex_coverage(mutex, site);
     return witness_mutex_init(mutex, attr, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_lock(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_lock(mutex);
-    return compiled_pthread_profile() ? witness_mutex_lock(mutex, site) : pthread_mutex_lock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_LOCK(mutex);
+    return compiled_pthread_profile() ? witness_mutex_lock(mutex, site) : WL_REAL_PTHREAD_MUTEX_LOCK(mutex);
 }
 
 int __witnesslane_compiled_pthread_mutex_lock_closed(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_lock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_LOCK(mutex);
     return compiled_pthread_profile() ? mutex_acquire(mutex, site, "pthread-default", 1, 1, 1) : witness_mutex_lock_default(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_lock_closed_dynamic(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_lock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_LOCK(mutex);
     return compiled_pthread_profile() ? mutex_acquire(mutex, site, "pthread-unknown", 0, 1, 1) : witness_mutex_lock(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_trylock(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_trylock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     return witness_mutex_trylock(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_trylock_closed(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_trylock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-default", 1, 0, 1) : witness_mutex_trylock_default(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_trylock_closed_dynamic(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_trylock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     return qualified_trylock() ? mutex_acquire(mutex, site, "pthread-unknown", 0, 0, 1) : witness_mutex_trylock(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_unlock(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_unlock(mutex);
-    return compiled_pthread_profile() ? witness_mutex_unlock(mutex, site) : pthread_mutex_unlock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
+    return compiled_pthread_profile() ? witness_mutex_unlock(mutex, site) : WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
 }
 
 int __witnesslane_compiled_pthread_mutex_unlock_closed(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_unlock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     return compiled_pthread_profile() ? mutex_unlock(mutex, site, "pthread-default", 1, qualified_trylock()) :
         witness_mutex_unlock_default(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_unlock_closed_dynamic(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_unlock(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     return compiled_pthread_profile() ? mutex_unlock(mutex, site, "pthread-unknown", 0, qualified_trylock()) :
         witness_mutex_unlock(mutex, site);
 }
 
 int __witnesslane_compiled_pthread_mutex_destroy(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_destroy(mutex);
-    return compiled_pthread_profile() ? witness_mutex_destroy(mutex, site) : pthread_mutex_destroy(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
+#ifdef WL_LINK_WRAP_PTHREAD
+    return compiled_pthread_profile() ? mutex_destroy(mutex, site, 1) : WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
+#else
+    return compiled_pthread_profile() ? witness_mutex_destroy(mutex, site) : WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
+#endif
 }
 
 int __witnesslane_compiled_pthread_mutex_destroy_closed(pthread_mutex_t *mutex, const char *site) {
-    if (!witness_recording_allowed()) return pthread_mutex_destroy(mutex);
-    return compiled_pthread_profile() ? mutex_destroy(mutex, site, 1) : pthread_mutex_destroy(mutex);
+    if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
+    return compiled_pthread_profile() ? mutex_destroy(mutex, site, 1) : WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
 }
+
+#if defined(WL_LINK_WRAP_PTHREAD) || defined(__CPPCHECK__)
+static _Thread_local int wl_mutex_wrap_depth;
+
+int __wrap_pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr) {
+    if (wl_mutex_wrap_depth || !witness_recording_allowed() || !compiled_pthread_profile()) {
+        return WL_REAL_PTHREAD_MUTEX_INIT(mutex, attr);
+    }
+    wl_mutex_wrap_depth++;
+    int res = witness_mutex_init(mutex, attr, "wl-wrap-mutex-init");
+    wl_mutex_wrap_depth--;
+    return res;
+}
+
+int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex) {
+    if (wl_mutex_wrap_depth || !witness_recording_allowed() || !compiled_pthread_profile()) {
+        return WL_REAL_PTHREAD_MUTEX_LOCK(mutex);
+    }
+    wl_mutex_wrap_depth++;
+    int res = mutex_acquire(mutex, "wl-wrap-mutex-lock", "pthread-default", 1, 1, 1);
+    wl_mutex_wrap_depth--;
+    return res;
+}
+
+int __wrap_pthread_mutex_trylock(pthread_mutex_t *mutex) {
+    if (wl_mutex_wrap_depth || !witness_recording_allowed() || !qualified_trylock()) {
+        return WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
+    }
+    wl_mutex_wrap_depth++;
+    int res = mutex_acquire(mutex, "wl-wrap-mutex-trylock", "pthread-default", 1, 0, 1);
+    wl_mutex_wrap_depth--;
+    return res;
+}
+
+int __wrap_pthread_mutex_unlock(pthread_mutex_t *mutex) {
+    if (wl_mutex_wrap_depth || !witness_recording_allowed() || !compiled_pthread_profile()) {
+        return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
+    }
+    wl_mutex_wrap_depth++;
+    int res = mutex_unlock(mutex, "wl-wrap-mutex-unlock", "pthread-default", 1, qualified_trylock());
+    wl_mutex_wrap_depth--;
+    return res;
+}
+
+int __wrap_pthread_mutex_destroy(pthread_mutex_t *mutex) {
+    if (wl_mutex_wrap_depth || !witness_recording_allowed() || !compiled_pthread_profile()) {
+        return WL_REAL_PTHREAD_MUTEX_DESTROY(mutex);
+    }
+    wl_mutex_wrap_depth++;
+    int res = mutex_destroy(mutex, "wl-wrap-mutex-destroy", 1);
+    wl_mutex_wrap_depth--;
+    return res;
+}
+#endif
 
 // pthread_cleanup_push requires a void pointer callback parameter

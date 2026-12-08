@@ -22,25 +22,28 @@ static uint32_t witness_note_u32(const unsigned char *bytes) {
         ((uint32_t)bytes[2] << 16U) | ((uint32_t)bytes[3] << 24U);
 }
 
-static int witness_read_build_id_notes(const unsigned char *bytes, size_t length, struct witness_build_id *result) {
+static int witness_read_build_id_notes_aligned(const unsigned char *bytes, size_t length, size_t align,
+                                               struct witness_build_id *result) {
     static const char digits[] = "0123456789abcdef";
-    if (length > WITNESS_NOTE_BYTES) return 0;
+    if (length > WITNESS_NOTE_BYTES || (align != 4U && align != 8U)) return 0;
+    size_t mask = align - 1U;
     size_t offset = 0;
     while (offset < length) {
         if (length - offset < 12U) return 0;
         uint32_t name_length = witness_note_u32(bytes + offset);
         uint32_t value_length = witness_note_u32(bytes + offset + 4U);
         uint32_t type = witness_note_u32(bytes + offset + 8U);
-        offset += 12U;
-        if (name_length > length - offset || value_length > length - offset) return 0;
-        // ELF note fields are padded to four-byte boundaries
-        size_t padded_name = ((size_t)name_length + 3U) & ~(size_t)3U;
-        size_t padded_value = ((size_t)value_length + 3U) & ~(size_t)3U;
-        if (padded_name > length - offset || padded_value > length - offset - padded_name) return 0;
-        const unsigned char *name = bytes + offset;
+        size_t name_offset = offset + 12U;
+        if ((size_t)name_length > length - name_offset) return 0;
+        // Honor PT_NOTE p_align (4 for standard GNU notes, 8 for 64-bit property notes)
+        size_t value_offset = (name_offset + (size_t)name_length + mask) & ~mask;
+        if (value_offset > length || (size_t)value_length > length - value_offset) return 0;
+        size_t next_offset = (value_offset + (size_t)value_length + mask) & ~mask;
+        if (next_offset > length) return 0;
+        const unsigned char *name = bytes + name_offset;
         if (name_length == 4U && name[0] == 'G' && name[1] == 'N' && name[2] == 'U' && name[3] == 0 &&
             type == NT_GNU_BUILD_ID) {
-            const unsigned char *value = name + padded_name;
+            const unsigned char *value = bytes + value_offset;
             if (result->found || value_length < 16U || value_length > WITNESS_BUILD_ID_BYTES) return 0;
             for (size_t i = 0; i < value_length; ++i) {
                 result->text[i * 2U] = digits[value[i] >> 4U];
@@ -49,9 +52,13 @@ static int witness_read_build_id_notes(const unsigned char *bytes, size_t length
             result->text[(size_t)value_length * 2U] = '\0';
             result->found = 1U;
         }
-        offset += padded_name + padded_value;
+        offset = next_offset;
     }
     return 1;
+}
+
+static inline int witness_read_build_id_notes(const unsigned char *bytes, size_t length, struct witness_build_id *result) {
+    return witness_read_build_id_notes_aligned(bytes, length, 4U, result);
 }
 
 struct witness_loaded_build_id {
@@ -91,8 +98,10 @@ static int witness_visit_loaded_build_id(struct dl_phdr_info *image, size_t size
             return 1;
         }
         uintptr_t address = state->base + (uintptr_t)note->p_vaddr;
-        if (note->p_filesz > UINTPTR_MAX - address ||
-            !witness_read_build_id_notes((const unsigned char *)address, (size_t)note->p_filesz, &state->result)) {
+        int ok = note->p_align == 8U
+            ? witness_read_build_id_notes_aligned((const unsigned char *)address, (size_t)note->p_filesz, 8U, &state->result)
+            : witness_read_build_id_notes((const unsigned char *)address, (size_t)note->p_filesz, &state->result);
+        if (note->p_filesz > UINTPTR_MAX - address || !ok) {
             state->invalid = 1;
             return 1;
         }

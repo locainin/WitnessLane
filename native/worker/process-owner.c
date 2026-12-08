@@ -300,7 +300,8 @@ static int serve(struct owner *owner) {
                     (command == 'S' ? stop_target(owner) : continue_target(owner));
                 if (report(owner->status, "A %c %d\n", command, success) < 0) break;
             } else {
-                if (report(owner->status, "A %c 0\n", command) < 0) break;
+                char safe = (command >= 0x21 && command <= 0x7e) ? command : '?';
+                if (report(owner->status, "A %c 0\n", safe) < 0) break;
             }
             continue;
         }

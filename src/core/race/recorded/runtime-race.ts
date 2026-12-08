@@ -22,18 +22,26 @@ export interface RuntimeRaceResult {
   readonly reason: string;
 }
 
+// Branded scalar domains make cross-thread ThreadLocalOrder vs ProcessTimestampNs confusion a compile error
+type ThreadLocalOrder = bigint & { readonly __brand: "ThreadLocalOrder" };
+type ProcessTimestampNs = bigint & { readonly __brand: "ProcessTimestampNs" };
+const asThreadLocalOrder = (value: bigint): ThreadLocalOrder => value as ThreadLocalOrder;
+const asProcessTimestampNs = (value: string): ProcessTimestampNs => BigInt(value) as ProcessTimestampNs;
+
 interface GraphNode {
   readonly id: string;
   readonly thread: string;
-  readonly order: bigint;
+  readonly localOrder: ThreadLocalOrder;
 }
 
 interface HeapSpan {
   readonly id: string;
   readonly base: bigint;
   readonly end: bigint;
-  readonly allocOrder: bigint;
-  freeOrder: bigint | null;
+  readonly allocTs: ProcessTimestampNs;
+  readonly allocClock: EventClock;
+  freeTs: ProcessTimestampNs | null;
+  freeClock: EventClock | null;
 }
 
 interface AddressRange {
@@ -149,23 +157,39 @@ interface HeapIndex {
 
 function buildHeapIndex(
   trace: ValidatedTrace,
-  observationOrders: ReadonlyMap<string, bigint>,
+  clocks: ReadonlyMap<string, EventClock>,
 ): HeapIndex {
   const byAllocId = new Map<string, HeapSpan>();
-  const attemptToAlloc = new Map<string, string>();
+  const byBaseAddress = new Map<bigint, HeapSpan[]>();
+  const attemptInfo = new Map<string, { readonly allocId: string | null; readonly address: bigint; readonly clock: EventClock }>();
   const byPage = new Map<bigint, HeapSpan[]>();
   const large: HeapSpan[] = [];
 
+  // Pass 1: index all allocations and free attempts regardless of cross-thread timestamp ties
   for (const event of trace.orderedEvents) {
-    const order = observationOrders.get(event.id);
-    if (order === undefined) continue;
+    const clock = clocks.get(event.id);
+    if (!clock) continue;
     if (event.kind === "heapallocate" && event.heap && "size" in event.heap) {
       const base = BigInt(event.heap.address);
       const size = BigInt(event.heap.size);
       if (base === 0n || size === 0n) continue;
       const end = base + size;
-      const span: HeapSpan = { id: event.heap.allocationId, base, end, allocOrder: order, freeOrder: null };
+      const span: HeapSpan = {
+        id: event.heap.allocationId,
+        base,
+        end,
+        allocTs: asProcessTimestampNs(event.timestampNs),
+        allocClock: clock,
+        freeTs: null,
+        freeClock: null,
+      };
       byAllocId.set(span.id, span);
+      let baseList = byBaseAddress.get(base);
+      if (!baseList) {
+        baseList = [];
+        byBaseAddress.set(base, baseList);
+      }
+      baseList.push(span);
       const firstPage = base >> 12n;
       const lastPage = (end - 1n) >> 12n;
       if (lastPage - firstPage <= 256n) {
@@ -181,32 +205,73 @@ function buildHeapIndex(
         large.push(span);
       }
     } else if (event.kind === "heapfreeattempt" && event.heap && "allocator" in event.heap) {
-      if (event.heap.allocationId) attemptToAlloc.set(event.id, event.heap.allocationId);
-    } else if (event.kind === "heapfreecomplete" && event.heap && "attemptId" in event.heap) {
-      if (event.heap.released === false) continue;
-      const allocId = attemptToAlloc.get(event.heap.attemptId);
-      const span = allocId ? byAllocId.get(allocId) : undefined;
-      if (span && span.freeOrder === null) span.freeOrder = order;
+      attemptInfo.set(event.id, {
+        allocId: event.heap.allocationId ?? null,
+        address: BigInt(event.heap.address),
+        clock,
+      });
+    }
+  }
+
+  // Pass 2: attach completed releases (both provenance-tracked and opaque address-matched)
+  for (const event of trace.orderedEvents) {
+    if (event.kind !== "heapfreecomplete" || !event.heap || !("attemptId" in event.heap)) continue;
+    if (event.heap.released === false) continue;
+    const clock = clocks.get(event.id);
+    if (!clock) continue;
+    const attempt = attemptInfo.get(event.heap.attemptId);
+    if (!attempt) continue;
+    let span: HeapSpan | undefined;
+    if (attempt.allocId) {
+      span = byAllocId.get(attempt.allocId);
+    } else if (attempt.address !== 0n) {
+      const candidates = (byBaseAddress.get(attempt.address) ?? []).filter(
+        (candidate) =>
+          candidate.freeClock === null &&
+          !clockPrecedes(attempt.clock, candidate.allocClock),
+      );
+      if (candidates.length === 1) span = candidates[0];
+    }
+    if (span && span.freeClock === null) {
+      span.freeClock = clock;
+      span.freeTs = asProcessTimestampNs(event.timestampNs);
     }
   }
   return { byPage, large };
 }
 
+function spanIsLater(candidate: HeapSpan, current: HeapSpan): boolean {
+  if (clockPrecedes(current.allocClock, candidate.allocClock)) return true;
+  if (clockPrecedes(candidate.allocClock, current.allocClock)) return false;
+  return candidate.allocTs > current.allocTs;
+}
+
 function resolveStorage(
   start: bigint,
   end: bigint,
-  order: bigint,
+  accessClock: EventClock,
   heapIndex: HeapIndex,
 ): string {
   const firstPage = start >> 12n;
   const lastPage = (end - 1n) >> 12n;
-  const best: { live: HeapSpan | null; freed: HeapSpan | null } = { live: null, freed: null };
+  const best: {
+    provenLive: HeapSpan | null;
+    concurrentLive: HeapSpan | null;
+    freed: HeapSpan | null;
+  } = { provenLive: null, concurrentLive: null, freed: null };
   const inspect = (spans: readonly HeapSpan[]): void => {
     for (const span of spans) {
-      if (span.base >= end || start >= span.end || span.allocOrder > order) continue;
-      if (span.freeOrder === null || order <= span.freeOrder) {
-        if (!best.live || span.allocOrder > best.live.allocOrder) best.live = span;
-      } else if (!best.freed || span.allocOrder > best.freed.allocOrder) {
+      if (span.base >= end || start >= span.end) continue;
+      // An access that strictly happens-before malloc cannot belong to this allocation
+      if (clockPrecedes(accessClock, span.allocClock)) continue;
+      const freedBefore = span.freeClock !== null && clockPrecedes(span.freeClock, accessClock);
+      if (!freedBefore) {
+        if (clockPrecedes(span.allocClock, accessClock)) {
+          if (!best.provenLive || spanIsLater(span, best.provenLive)) best.provenLive = span;
+        } else if (!best.concurrentLive || spanIsLater(span, best.concurrentLive)) {
+          best.concurrentLive = span;
+        }
+      } else if (!best.freed || spanIsLater(span, best.freed)) {
         best.freed = span;
       }
     }
@@ -216,7 +281,8 @@ function resolveStorage(
     if (spans) inspect(spans);
   }
   if (heapIndex.large.length > 0) inspect(heapIndex.large);
-  if (best.live) return `heap:${best.live.id}`;
+  if (best.provenLive) return `heap:${best.provenLive.id}`;
+  if (best.concurrentLive) return `heap:${best.concurrentLive.id}`;
   if (best.freed) return `heap:${best.freed.id}`;
   return "mem";
 }
@@ -305,7 +371,7 @@ export function analyzeRuntimeDataRaces(
     if (event.kind === "provenance") continue;
     const order = observationOrders.get(event.id);
     if (order === undefined) return null;
-    registerNode({ id: event.id, thread: event.threadId, order });
+    registerNode({ id: event.id, thread: event.threadId, localOrder: asThreadLocalOrder(order) });
   }
 
   const pid = trace.bundle.process.nativeId;
@@ -321,7 +387,7 @@ export function analyzeRuntimeDataRaces(
     const thread = threadByNative.get(record.tid) ?? `native:${record.tid}`;
     const id = `j:${idx}`;
     journalNodeIds.set(idx, id);
-    registerNode({ id, thread, order: BigInt(record.observationOrder) });
+    registerNode({ id, thread, localOrder: asThreadLocalOrder(BigInt(record.observationOrder)) });
   }
 
   for (const event of trace.orderedEvents) {
@@ -341,8 +407,10 @@ export function analyzeRuntimeDataRaces(
   const edges = new Map<string, Set<string>>();
   const threadLastNode = new Map<string, string>();
   for (const [thread, list] of threadNodes) {
-    list.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : a.id < b.id ? -1 : 1));
+    // ThreadLocalOrder is ONLY valid within a single thread's node list
+    list.sort((a, b) => (a.localOrder < b.localOrder ? -1 : a.localOrder > b.localOrder ? 1 : a.id < b.id ? -1 : 1));
     for (let i = 1; i < list.length; i++) {
+      if (list[i]!.localOrder === list[i - 1]!.localOrder) return null;
       addEdge(edges, list[i - 1]!.id, list[i]!.id);
     }
     if (list.length > 0) threadLastNode.set(thread, list[list.length - 1]!.id);
@@ -388,49 +456,116 @@ export function analyzeRuntimeDataRaces(
     }
   }
 
-  // 2. Mutex release -> acquire edges (both token-paired pthread and observationOrder-paired Rust/pthread mutexes)
+  // 2. Mutex release -> acquire edges (explicit per-lock state machine: token-paired vs serialized non-token locks)
   const releaseByToken = new Map<string, string>();
-  const lockEventsByAddr = new Map<string, { kind: "acq" | "rel"; nodeId: string; order: bigint }[]>();
+  const failedReleaseTokens = new Set<string>();
+  const tokenLocks = new Set<string>();
+  const lockModes = new Map<string, string>();
+  const lockRecordsById = new Map<string, {
+    kind: "acq" | "rel-start" | "rel-end" | "rel-fail";
+    nodeId: string;
+    tid: string;
+    unowned?: boolean;
+    predecessorToken?: string | undefined;
+    releaseToken?: string | undefined;
+  }[]>();
 
   for (const [idx, record] of journalRecords.entries()) {
     if (record.pid !== pid || !("lockId" in record)) continue;
     const nodeId = journalNodeIds.get(idx);
     if (!nodeId || !record.observationOrder) continue;
-    const order = BigInt(record.observationOrder);
-    if (record.kind === "lock-release-start") {
+    const lockKey = `${record.pid}:${record.lockId}`;
+    const pushRecord = (entry: {
+      kind: "acq" | "rel-start" | "rel-end" | "rel-fail";
+      nodeId: string;
+      tid: string;
+      unowned?: boolean;
+      predecessorToken?: string | undefined;
+      releaseToken?: string | undefined;
+    }): void => {
+      let list = lockRecordsById.get(lockKey);
+      if (!list) {
+        list = [];
+        lockRecordsById.set(lockKey, list);
+      }
+      list.push(entry);
+    };
+    if (record.kind === "lock-created") {
+      lockModes.set(lockKey, record.mode);
+      if (record.handoff === "normal-private-v1") tokenLocks.add(lockKey);
+    } else if (record.kind === "lock-release-failed") {
+      if (record.releaseToken) failedReleaseTokens.add(`${lockKey}:${record.releaseToken}`);
+      pushRecord({ kind: "rel-fail", nodeId, tid: record.tid, releaseToken: record.releaseToken });
+    } else if (record.kind === "lock-released") {
+      pushRecord({ kind: "rel-end", nodeId, tid: record.tid, releaseToken: record.releaseToken });
+    } else if (record.kind === "lock-release-start") {
+      if (record.status !== "0") return null;
       if (record.releaseToken) {
-        releaseByToken.set(`${record.pid}:${record.lockId}:${record.releaseToken}`, nodeId);
+        const tokenKey = `${lockKey}:${record.releaseToken}`;
+        if (releaseByToken.has(tokenKey)) return null;
+        releaseByToken.set(tokenKey, nodeId);
+        tokenLocks.add(lockKey);
       }
-      const key = `${record.pid}:${record.address}`;
-      let list = lockEventsByAddr.get(key);
-      if (!list) {
-        list = [];
-        lockEventsByAddr.set(key, list);
-      }
-      list.push({ kind: "rel", nodeId, order });
+      pushRecord({ kind: "rel-start", nodeId, tid: record.tid, unowned: record.unowned === "1", releaseToken: record.releaseToken });
     } else if (record.kind === "lock-acquired") {
-      if (record.predecessorToken) {
-        const relNode = releaseByToken.get(`${record.pid}:${record.lockId}:${record.predecessorToken}`);
-        if (relNode) addEdge(edges, relNode, nodeId);
-      }
-      const key = `${record.pid}:${record.address}`;
-      let list = lockEventsByAddr.get(key);
-      if (!list) {
-        list = [];
-        lockEventsByAddr.set(key, list);
-      }
-      list.push({ kind: "acq", nodeId, order });
+      // Robust-mutex recovery (e.g. EOWNERDEAD) or nonzero lock-acquired status is unmodeled -> fail closed
+      if (record.status !== "0") return null;
+      if (record.predecessorToken !== undefined) tokenLocks.add(lockKey);
+      pushRecord({ kind: "acq", nodeId, tid: record.tid, predecessorToken: record.predecessorToken });
     }
   }
 
-  for (const events of lockEventsByAddr.values()) {
-    events.sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+  for (const [lockKey, items] of lockRecordsById) {
+    if (tokenLocks.has(lockKey)) {
+      for (const item of items) {
+        if (item.kind === "rel-start") {
+          if (item.unowned || !item.releaseToken) return null;
+          continue;
+        }
+        if (item.kind !== "acq") continue;
+        if (item.predecessorToken === undefined) return null;
+        if (item.predecessorToken === "0") continue;
+        const tokenKey = `${lockKey}:${item.predecessorToken}`;
+        if (failedReleaseTokens.has(tokenKey)) return null;
+        const relNode = releaseByToken.get(tokenKey);
+        if (!relNode) return null;
+        addEdge(edges, relNode, item.nodeId);
+      }
+      continue;
+    }
+    // Non-token locks (e.g. rust-std-mutex, pthread-recursive, pthread-errorcheck) are serialized into the journal ring buffer
+    const isRecursive = lockModes.get(lockKey) === "pthread-recursive";
+    let ownerTid: string | null = null;
+    let depth = 0;
     let lastRelease: string | null = null;
-    for (const item of events) {
-      if (item.kind === "acq" && lastRelease) {
-        addEdge(edges, lastRelease, item.nodeId);
-      } else if (item.kind === "rel") {
-        lastRelease = item.nodeId;
+    const pendingOwnedRelease = new Set<string>();
+    for (const item of items) {
+      if (item.kind === "acq") {
+        if (depth === 0) {
+          if (lastRelease) addEdge(edges, lastRelease, item.nodeId);
+          ownerTid = item.tid;
+          depth = 1;
+        } else if (ownerTid === item.tid && isRecursive) {
+          depth++;
+        } else {
+          return null;
+        }
+      } else if (item.kind === "rel-start") {
+        if (item.unowned) continue;
+        if (depth > 0 && ownerTid === item.tid) {
+          pendingOwnedRelease.add(item.tid);
+          depth--;
+          if (depth === 0) {
+            ownerTid = null;
+            lastRelease = item.nodeId;
+          }
+        } else if (depth > 0) {
+          return null;
+        }
+      } else if (item.kind === "rel-end") {
+        pendingOwnedRelease.delete(item.tid);
+      } else if (item.kind === "rel-fail") {
+        if (pendingOwnedRelease.delete(item.tid)) return null;
       }
     }
   }
@@ -512,48 +647,63 @@ export function analyzeRuntimeDataRaces(
       const safeAtomics = new Map<string, Set<string>>();
       for (const [src, dsts] of edges) safeAtomics.set(src, new Set(dsts));
       for (const [src, dst] of atomicEdges) {
-        if (nodes.get(src)!.order < nodes.get(dst)!.order) addEdge(safeAtomics, src, dst);
+        if (nodes.get(src)!.localOrder < nodes.get(dst)!.localOrder) addEdge(safeAtomics, src, dst);
       }
       clocks = computeClocks(nodes, threadIndex, safeAtomics) ?? baseClocks;
     }
   }
 
   // When the events channel truncated at the replay byte limit, restrict findings to the
-  // mathematically complete prefix before the earliest incomplete thread's last observed event
-  let prefixCutoff: bigint | null = null;
+  // process-wide CLOCK_MONOTONIC prefix before the earliest incomplete thread's last observed event
+  let prefixCutoffNs: ProcessTimestampNs | null = null;
   if (eventsPrefixTruncated) {
     const endedThreads = new Set(
       trace.orderedEvents.filter((event) => event.kind === "threadend").map((event) => event.threadId),
     );
     for (const thread of trace.bundle.threads) {
       if (endedThreads.has(thread.id)) continue;
-      let maxOrder = -1n;
+      let maxTs: ProcessTimestampNs | null = null;
       for (const event of trace.orderedEvents) {
         if (event.threadId !== thread.id) continue;
-        const order = observationOrders.get(event.id);
-        if (order !== undefined && order > maxOrder) maxOrder = order;
+        const ts = asProcessTimestampNs(event.timestampNs);
+        if (maxTs === null || ts > maxTs) maxTs = ts;
       }
-      if (maxOrder < 0n) return null;
-      if (prefixCutoff === null || maxOrder < prefixCutoff) prefixCutoff = maxOrder;
+      if (maxTs === null) return null;
+      if (prefixCutoffNs === null || maxTs < prefixCutoffNs) prefixCutoffNs = maxTs;
     }
   }
 
   // 5. Collect observed memory accesses tagged with heap allocation lifetime IDs
-  const heapByPage = buildHeapIndex(trace, observationOrders);
+  const heapByPage = buildHeapIndex(trace, clocks);
+  // Index direct heapaccess provenance emitted immediately before a tracked memory access on the same thread
+  const directHeapAllocByAccess = new Map<string, { readonly address: string; readonly widthBytes: number; readonly allocationId: string }>();
+  for (const event of trace.orderedEvents) {
+    if (event.kind === "heapaccess" && event.heap && "widthBytes" in event.heap && event.heap.allocationId) {
+      const nextSeq = (BigInt(event.sequence) + 1n).toString();
+      directHeapAllocByAccess.set(`${event.threadId}:${nextSeq}`, {
+        address: event.heap.address,
+        widthBytes: event.heap.widthBytes,
+        allocationId: event.heap.allocationId,
+      });
+    }
+  }
   const accesses: NativeAccess[] = [];
   for (const event of trace.orderedEvents) {
     if (!event.memory || !event.siteId) continue;
     if (event.kind !== "valueread" && event.kind !== "valuewrite" &&
         event.kind !== "atomicrmw" && event.kind !== "atomiccompareexchange") continue;
-    const order = observationOrders.get(event.id);
-    if (order === undefined || !clocks.has(event.id)) continue;
-    if (prefixCutoff !== null && order > prefixCutoff) continue;
+    const accessClock = clocks.get(event.id);
+    if (!accessClock) continue;
+    if (prefixCutoffNs !== null && asProcessTimestampNs(event.timestampNs) > prefixCutoffNs) continue;
     const start = BigInt(event.memory.address);
     const width = event.memory.widthBytes;
     if (start === 0n || width <= 0) continue;
     const end = start + BigInt(width);
     if (overlapsAny(start, end, syncObjectRanges)) continue;
-    const storage = resolveStorage(start, end, order, heapByPage);
+    const directHeap = directHeapAllocByAccess.get(`${event.threadId}:${event.sequence}`);
+    const storage = directHeap && directHeap.address === event.memory.address && directHeap.widthBytes === width
+      ? `heap:${directHeap.allocationId}`
+      : resolveStorage(start, end, accessClock, heapByPage);
     const mode: NativeAccess["mode"] = event.kind === "valueread" ? "read"
       : event.kind === "valuewrite" ? "write" : "read-write";
     const atomicity: NativeAccess["atomicity"] = event.memory.atomicity === "atomic" ? "atomic" : "non-atomic";

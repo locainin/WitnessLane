@@ -2,10 +2,11 @@
 // Keeps per-thread observationOrder private to this module so cross-thread counter comparisons cannot happen
 
 import type { NativeObservation } from "../../../journal/records";
+import { HB_MAX_THREADS } from "../../../limits";
 import type { EventClock } from "../../native/coherence";
 import type { TraceEvent, ValidatedTrace } from "../../../trace";
 
-const MAX_THREADS = 256;
+const MAX_THREADS = HB_MAX_THREADS;
 
 // Branded scalar domains prevent confusing thread-local observation counts with process-wide CLOCK_MONOTONIC timestamps
 type ThreadLocalOrder = bigint & { readonly __brand: "ThreadLocalOrder" };

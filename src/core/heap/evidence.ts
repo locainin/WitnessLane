@@ -3,6 +3,7 @@
 // Accepts unresolved pointer origins without inventing ownership
 
 import { z } from "zod";
+import { HEAP_MAX_EDGES } from "../limits";
 import { MAX_TRACE_EVENTS } from "../recording/input";
 import type { HeapCheckId } from "../review/check-registry";
 import type { TraceEvent } from "../trace";
@@ -10,7 +11,7 @@ import { u64DecimalPattern, u64DecimalSchema } from "../trace/primitives";
 
 const id = z.string().min(1).max(128);
 // Ordering edges have a separate bound from the retained timeline
-export const maximumHeapEdges = 8_192;
+export const maximumHeapEdges = HEAP_MAX_EDGES;
 const decimal = u64DecimalSchema;
 const layout = z.strictObject({ size: decimal, alignment: decimal.refine((value) => {
   if (!u64DecimalPattern.test(value)) return false;

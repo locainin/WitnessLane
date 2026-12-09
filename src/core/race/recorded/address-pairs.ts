@@ -1,6 +1,7 @@
 // Counts numerical access overlaps with a proven synchronization path
 // Missing ordering evidence leaves the remaining pairs unassessed
 
+import { HB_MAX_EDGES, HB_MAX_THREADS } from "../../limits";
 import { orderingPath, type OrderingGraph } from "../../ordering/graph";
 import type { NativeAccess } from "../native/model";
 import { forEachAddressOverlap } from "../native/pairs";
@@ -13,7 +14,7 @@ interface DagClocks {
   readonly clocks: Uint32Array;
 }
 
-const maxVectorClockThreads = 256;
+const maxVectorClockThreads = HB_MAX_THREADS;
 
 // Computes O(1) reachability vector clocks across a DAG of thread + handoff edges
 function buildDagClocks(trace: ValidatedTrace, edges: ReadonlyMap<string, readonly { readonly to: string; readonly kind: string }[]>,
@@ -51,7 +52,7 @@ function buildDagClocks(trace: ValidatedTrace, edges: ReadonlyMap<string, readon
     ensureNode(from);
     for (const link of links) {
       if (!includeMutex && link.kind === "mutex-handoff") continue;
-      if (++totalEdges >= 250_000) return null;
+      if (++totalEdges >= HB_MAX_EDGES) return null;
       ensureNode(link.to);
     }
   }
@@ -114,7 +115,8 @@ export function orderedAddressPairs(trace: ValidatedTrace, graph: OrderingGraph)
   let mutexOrdered = false;
   // Other relation kinds need their own proof and cannot support this count
   const edges = new Map([...graph.edges].map(([from, links]) => [from, links.filter((link) => {
-    if (link.kind === "thread-create" || link.kind === "thread-join" || link.kind === "mutex-handoff") {
+    if (link.kind === "thread-create" || link.kind === "thread-join" || link.kind === "mutex-handoff" ||
+        link.kind === "atomic-sync") {
       hasHandoff = true;
       if (link.kind === "mutex-handoff") hasMutexHandoff = true;
       return true;

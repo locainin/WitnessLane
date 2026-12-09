@@ -1,0 +1,29 @@
+{
+  "hb": {
+    "maxThreads": 256,
+    "maxEdges": 250000,
+    "bfsBudget": 1000000,
+    "maxAtomicEdges": 4096,
+    "maxAtomicChecks": 250000,
+    "atomicFixpointRounds": 4
+  },
+  "heap": {
+    "maxEdges": 8192,
+    "maxVectorClockChains": 128
+  },
+  "misuse": {
+    "maxBfsVisits": 65536
+  },
+  "observer": {
+    "memrangeMaxBytes": 4096,
+    "quarantineMaxEvictions": 64,
+    "liveAllocCapacity": 16384
+  },
+  "recording": {
+    "maxRecordingBytes": 8388608,
+    "maxTraceEvents": 50000,
+    "maxFailedChecks": 64,
+    "failedCheckLineBytes": 512,
+    "maxEffectsBytes": 2097152
+  }
+}

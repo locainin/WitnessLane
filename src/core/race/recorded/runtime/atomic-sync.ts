@@ -1,12 +1,13 @@
 // Infers sound atomic release -> acquire synchronizes-with edges from recorded observations
 // Fails closed on mixed-size atomics, ambiguous writers, uneliminated initial values, release sequences, and cycles
 
+import { HB_MAX_ATOMIC_CHECKS, HB_MAX_ATOMIC_EDGES } from "../../../limits";
 import { clockPrecedes, type EventClock } from "../../native/coherence";
 import type { TraceEvent, ValidatedTrace } from "../../../trace";
 import { pushMap } from "./clock-graph";
 
-const MAX_ATOMIC_EDGES = 4096;
-const MAX_ATOMIC_CHECKS = 250_000;
+const MAX_ATOMIC_EDGES = HB_MAX_ATOMIC_EDGES;
+const MAX_ATOMIC_CHECKS = HB_MAX_ATOMIC_CHECKS;
 
 const RELEASE_ORDERS = new Set(["release", "acq-rel", "seq-cst"]);
 const ACQUIRE_ORDERS = new Set(["acquire", "acq-rel", "seq-cst"]);

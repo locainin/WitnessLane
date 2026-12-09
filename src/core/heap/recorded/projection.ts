@@ -10,7 +10,7 @@ import type { ValidatedTrace } from "../../trace";
 import { traceIndex } from "../../trace/indexing";
 import { orderingGraph } from "../../ordering/graph";
 import { journalReplayOrders, nativeAccessEvidence } from "../../evidence/native-access-context";
-import { decodeNativeJournal } from "../../journal/records";
+import { decodeNativeChannel } from "../../journal/records";
 import { matchedNativeHeapEvents } from "./binding";
 import { MAX_TRACE_EVENTS } from "../../recording/input";
 import type { NativeRecordingBundle, RawCaptureChannels, ValidatedNativeTrace } from "../../recording/native";
@@ -39,13 +39,13 @@ export function projectHeapEvidence(trace: ValidatedTrace, channels?: RawCapture
   let firstUnbound: string | null = null;
   const reallocLimits = new Set<string>();
   const raw = channels ?? evidence?.rawChannels ?? ("envelope" in trace ? (trace as ValidatedNativeTrace).envelope.rawChannels : undefined);
-  const graph = orderingGraph(trace, raw, evidence, { includePrivateJoins: true, includeBarriers: true });
-  const bound = channels || evidence || "envelope" in trace ? matchedNativeHeapEvents(trace, raw?.events.text) : null;
+  const graph = orderingGraph(trace, raw, evidence, { includePrivateJoins: true, includeBarriers: true, includeAtomics: true });
+  const bound = channels || evidence || "envelope" in trace ? matchedNativeHeapEvents(trace, raw?.events) : null;
   let orders = graph.anchors.size ? nativeAccessEvidence(trace, raw, evidence)?.observationOrders : undefined;
   const signaledIntact = !!raw && trace.bundle.supervisor.termination === "signaled" &&
     !raw.native.truncated && !raw.events.truncated;
   if (graph.anchors.size && !orders && signaledIntact) {
-    const decoded = decodeNativeJournal(raw.native.text, new Set(trace.bundle.siteMap.map(({ id }) => id)), raw.native.truncated);
+    const decoded = decodeNativeChannel(raw.native, new Set(trace.bundle.siteMap.map(({ id }) => id)), raw.native.truncated);
     if (decoded.status !== "invalid") orders = journalReplayOrders(trace, raw, decoded.records) ?? undefined;
   }
   if (graph.anchors.size && (!orders || (trace.hasRepresentedEvidenceLoss && !signaledIntact))) {
@@ -67,7 +67,7 @@ export function projectHeapEvidence(trace: ValidatedTrace, channels?: RawCapture
         lastOmitted = `${beforeId} -> ${afterId}`;
         continue;
       }
-      const edgeKind = kind === "mutex-handoff" ? "mutex" : kind === "thread-join" ? "join" : kind;
+      const edgeKind = kind === "mutex-handoff" ? "mutex" : kind === "thread-join" ? "join" : kind === "atomic-sync" ? "atomic" : kind;
       synchronization.push({ beforeId, afterId, kind: edgeKind,
         evidence: [beforeId, afterId] });
       anchors.add(beforeId);

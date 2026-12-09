@@ -4,16 +4,21 @@
 import { z } from "zod";
 import { matchesRawHeap } from "../native-records";
 import { decimal } from "../../journal/records";
-import { parseUnambiguousJson } from "../../recording/input";
+import { decodeRawEventsChannel, parseUnambiguousJson } from "../../recording/input";
+import type { RawCaptureChannels } from "../../recording/native";
 import { BarrierObservationSchema, type TraceEvent, type ValidatedTrace } from "../../trace";
 
 const positive = decimal.refine((value) => value !== "0");
 const record = z.object({ pid: positive, tid: positive, seq: positive, kind: z.string(),
   site: z.string().nullable(), value: z.unknown().optional(), heap: z.unknown().optional(), barrier: z.unknown().optional() });
 
-export function matchedNativeHeapEvents(trace: ValidatedTrace, raw: string | undefined): ReadonlySet<string> {
+export function matchedNativeHeapEvents(
+  trace: ValidatedTrace,
+  raw: RawCaptureChannels["events"] | string | undefined,
+): ReadonlySet<string> {
   const matched = new Set<string>();
-  if (!raw) return matched;
+  const text = typeof raw === "string" ? raw : raw?.text;
+  if (!text) return matched;
   const threads = new Map(trace.bundle.threads.map(({ id, nativeId }) => [id, nativeId]));
   if (new Set(threads.values()).size !== threads.size) return matched;
   const byId = new Map(trace.bundle.events.map((event) => [event.id, event]));
@@ -30,12 +35,21 @@ export function matchedNativeHeapEvents(trace: ValidatedTrace, raw: string | und
   const lastSequence = new Map<string, bigint>();
   const positions = new Map<string, number>();
   const dependencies = new Map<string, string>();
-  const lines = raw.split("\n");
-  // A partial final line cannot establish an observation
-  lines.pop();
-  for (const line of lines) {
-    let value: unknown;
-    try { value = parseUnambiguousJson(line); } catch { break; }
+  const cachedRows = typeof raw === "object" && raw !== null && !raw.truncated ? decodeRawEventsChannel(raw) : null;
+  let parsedRows: readonly unknown[];
+  if (cachedRows) {
+    parsedRows = cachedRows;
+  } else {
+    const lines = text.split("\n");
+    // A partial final line cannot establish an observation
+    lines.pop();
+    const values: unknown[] = [];
+    for (const line of lines) {
+      try { values.push(parseUnambiguousJson(line)); } catch { break; }
+    }
+    parsedRows = values;
+  }
+  for (const value of parsedRows) {
     const parsed = record.safeParse(value);
     if (!parsed.success || parsed.data.pid !== trace.bundle.process.nativeId) break;
     const row = parsed.data;

@@ -3,7 +3,7 @@
 // Separates heap allocation generations so address reuse cannot produce false-positive race findings
 
 import { decodeNativeChannel } from "../../journal/records";
-import { journalReplayOrders } from "../../evidence/native-access-context";
+import { journalReplayOrders, nativeAccessEvidence } from "../../evidence/native-access-context";
 import { onlyScopeStackDrops } from "../../coverage/process-boundary";
 import { clockPrecedes } from "../native/coherence";
 import type { NativeRaceFinding } from "../native/model";
@@ -64,7 +64,9 @@ export function analyzeRuntimeDataRaces(
   const sites = new Set(trace.bundle.siteMap.map(({ id }) => id));
   const journal = decodeNativeChannel(channels.native, sites, false);
   if (journal.status !== "valid") return null;
-  const observationOrders = journalReplayOrders(trace, channels, journal.records);
+  const observationOrders =
+    (!eventsPrefixTruncated ? nativeAccessEvidence(trace, channels, evidence)?.observationOrders : undefined) ??
+    journalReplayOrders(trace, channels, journal.records);
   if (!observationOrders) return null;
 
   const graph = buildRuntimeGraph(trace, journal.records, observationOrders);

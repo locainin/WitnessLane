@@ -3,7 +3,7 @@
 // Retains the original journal references with each resulting edge
 
 import { journalReplayOrders, nativeAccessEvidence, observationBoundary } from "../../evidence/native-access-context";
-import { decodeNativeJournal } from "../../journal/records";
+import { decodeNativeChannel } from "../../journal/records";
 import { qualifiedThreadCallSites } from "../../capture/compiler-inventory";
 import { cThreadCustody } from "./custody";
 import { nativeThreadHandoffs, type NativeThreadHandoff, type NativeThreadReference } from "./handoffs";
@@ -43,7 +43,7 @@ export function nativeThreadOrdering(trace: ValidatedTrace, channels: RawCapture
   const evidence = nativeAccessEvidence(trace, channels, envelope);
   let observationOrders = evidence?.observationOrders;
   if (!observationOrders && signaledIntact) {
-    const decoded = decodeNativeJournal(channels.native.text, new Set(trace.bundle.siteMap.map(({ id }) => id)), channels.native.truncated);
+    const decoded = decodeNativeChannel(channels.native, new Set(trace.bundle.siteMap.map(({ id }) => id)), channels.native.truncated);
     if (decoded.status !== "invalid") observationOrders = journalReplayOrders(trace, channels, decoded.records) ?? undefined;
   }
   if (!observationOrders) return empty;

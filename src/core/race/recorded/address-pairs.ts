@@ -146,8 +146,8 @@ export function orderedAddressPairs(trace: ValidatedTrace, graph: OrderingGraph)
       if (hasMutexHandoff && !mutexOrdered) {
         const from = forward ? first.id : second.id;
         const to = forward ? second.id : first.id;
-        if (withoutMutex && !dagReaches(withoutMutex, from, to)) {
-          mutexOrdered = true;
+        if (withoutMutex) {
+          if (!dagReaches(withoutMutex, from, to)) mutexOrdered = true;
         } else if (budget.remaining > 0) {
           const path = orderingPath(qualifiedGraph, from, to, budget);
           if (budget.remaining < 0) return false;

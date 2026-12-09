@@ -4,7 +4,7 @@
 
 import { HeapEvidenceSchema, maximumHeapEdges, type HeapAllocation, type HeapFreeAttempt,
   type HeapFreeComplete, type HeapAccess, type HeapFinding, type HeapFindingReason, type HeapRuleId, type HeapRuleResult } from "./evidence";
-import { heapPath, heapThreadPath, maximumHeapOrderingWork, prepareHeapOrder } from "./order";
+import { heapPath, heapReaches, heapThreadPath, maximumHeapOrderingWork, prepareHeapOrder } from "./order";
 import { checkHeapOverlap } from "./overlap";
 import { freezeSnapshot } from "../trace/snapshot";
 import { heapCheckIds } from "../review/check-registry";
@@ -99,11 +99,20 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
   const accessBudget: WorkBudget = { remaining: maximumHeapOrderingWork, firstUnassessed: null };
   const path = (before: string, after: string, budget: { remaining: number }): readonly string[] | null =>
     heapPath(order, before, after, budget);
+  const reaches = (before: string, after: string, budget: { remaining: number }): boolean =>
+    heapReaches(order, before, after, budget);
   const qualifiedPath = (before: string, after: string, eventId: string, budget: WorkBudget): readonly string[] | null => {
     // These local comparisons run a constant number of times per retained operation
     const local = heapThreadPath(order, before, after);
     if (local !== null) return local === false ? null : local;
     const result = budget.remaining < 0 ? null : path(before, after, budget);
+    if (budget.remaining < 0) budget.firstUnassessed ??= eventId;
+    return result;
+  };
+  const qualifiedReaches = (before: string, after: string, eventId: string, budget: WorkBudget): boolean => {
+    const local = heapThreadPath(order, before, after);
+    if (local !== null) return local !== false;
+    const result = budget.remaining < 0 ? false : reaches(before, after, budget);
     if (budget.remaining < 0) budget.firstUnassessed ??= eventId;
     return result;
   };
@@ -190,15 +199,15 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
           let maybeRetired = attempts.some((other) => other.id !== attempt.id &&
             (other.heap.allocationId === candidate.heap.allocationId ||
               (other.heap.allocationId === null && other.heap.address !== "0" && !other.heap.provenance)) &&
-            !qualifiedPath(attempt.id, other.id, other.id, releaseBudget));
+            !qualifiedReaches(attempt.id, other.id, other.id, releaseBudget));
           if (!maybeRetired) {
             for (const other of order.allocations.values()) {
               if (other.id === candidate.id) continue;
               const otherBase = BigInt(other.heap.address);
               const otherEnd = otherBase + BigInt(other.heap.size);
               if (otherEnd <= base || otherBase >= end) continue;
-              if (!qualifiedPath(other.id, candidate.id, candidate.id, releaseBudget) &&
-                  !qualifiedPath(attempt.id, other.id, other.id, releaseBudget)) {
+              if (!qualifiedReaches(other.id, candidate.id, candidate.id, releaseBudget) &&
+                  !qualifiedReaches(attempt.id, other.id, other.id, releaseBudget)) {
                 maybeRetired = true;
                 break;
               }
@@ -299,7 +308,7 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
       const after = path(release.completion.id, attempt.id, doubleBudget);
       if (doubleBudget.remaining < 0) { doubleBudget.firstUnassessed ??= attempt.id; break; }
       if (!after) {
-        if (!path(attempt.id, release.attempt.id, doubleBudget)) mark(doubled, "The order of release attempts is unavailable.");
+        if (!reaches(attempt.id, release.attempt.id, doubleBudget)) mark(doubled, "The order of release attempts is unavailable.");
         if (doubleBudget.remaining < 0) { doubleBudget.firstUnassessed ??= attempt.id; break; }
         continue;
       }
@@ -326,8 +335,9 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
     if (!allocation || !allocation.siteId || !access.siteId || !allocation.heap.allocator) {
       mark(uaf, "An access has no qualified allocation, allocator, or source identity."); continue;
     }
-    const creation = qualifiedPath(allocation.id, access.id, access.id, accessBudget);
-    if (!creation) { mark(uaf, "An access could not be ordered after its allocation."); continue; }
+    if (!qualifiedReaches(allocation.id, access.id, access.id, accessBudget)) {
+      mark(uaf, "An access could not be ordered after its allocation."); continue;
+    }
     const start = BigInt(access.heap.address);
     const end = start + BigInt(access.heap.widthBytes);
     const allocationStart = BigInt(allocation.heap.address);
@@ -342,6 +352,7 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
       if (BigInt(local.firstCompletion.completion.sequence) < BigInt(access.sequence)) {
         evaluated("heap-use-after-free", access.id, true, local.firstCompletion.attempt.id);
         // Access ran after the release finished in the same unbroken thread segment
+        const creation = qualifiedPath(allocation.id, access.id, access.id, accessBudget) ?? [allocation.id, access.id];
         recordAccess(access, allocation, local.firstCompletion, creation, [local.firstCompletion.completion.id, access.id]);
       } else if (BigInt(local.firstAttempt.attempt.sequence) < BigInt(access.sequence)) {
         // Access fell between release start and release end, so its order is uncertain
@@ -358,6 +369,7 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
       const after = path(release.completion.id, access.id, accessBudget);
       if (accessBudget.remaining < 0) { accessBudget.firstUnassessed ??= access.id; break; }
       if (!after) continue;
+      const creation = qualifiedPath(allocation.id, access.id, access.id, accessBudget) ?? [allocation.id, access.id];
       recordAccess(access, allocation, release, creation, after);
       evaluated("heap-use-after-free", access.id, true, release.attempt.id);
       found = true;
@@ -370,7 +382,7 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
       if (next !== undefined) {
         for (const release of candidates) {
           if (accessBudget.remaining < 0) { accessBudget.firstUnassessed ??= access.id; completedBeforeAll = false; break; }
-          if (!path(next, release.attempt.id, accessBudget)) { completedBeforeAll = false; break; }
+          if (!reaches(next, release.attempt.id, accessBudget)) { completedBeforeAll = false; break; }
           if (accessBudget.remaining < 0) { accessBudget.firstUnassessed ??= access.id; completedBeforeAll = false; break; }
         }
       }

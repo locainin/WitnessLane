@@ -7,7 +7,7 @@ import { compilerMemoryOrder, compilerSiteId, compilerSiteLabel, compilerSkipped
   isCompilerSiteId, isPthreadBarrierOperation, isPthreadOperation, isRustAllocatorOperation, isRustIndirectCall, isRustMutexOperation,
   cThreadSourcesMatch, qualifiedThreadCallSites, validCompilerSiteId, type CompilerInventory, type CompilerSite } from "../capture/compiler-inventory";
 import { HeapAccessSchema, HeapAllocateSchema, HeapFreeAttemptSchema, HeapFreeCompleteSchema } from "../heap/evidence";
-import { decodeNativeJournal, type NativeObservation } from "../journal/records";
+import { decodeNativeChannel, type NativeObservation } from "../journal/records";
 import { matchesPthreadRecord } from "../coverage/pthread";
 import type { NativeRecordingBundle } from "./native";
 
@@ -299,7 +299,7 @@ export function checkMutexJournal(inventory: CompilerInventory, timeline: TraceB
   if (!sites.size && !native.text.includes('"unowned"')) return;
   const siteIds = new Set(timeline.siteMap.map(({ id }) => id));
   const hasWrapMutex = siteIds.has("wl-wrap-mutex-unlock");
-  const journal = decodeNativeJournal(native.text, siteIds, native.truncated);
+  const journal = decodeNativeChannel(native, siteIds, native.truncated);
   if (journal.status === "invalid") return;
   // Match each retained mutex record to the operation certified at its site
   for (const record of journal.records) {

@@ -23,7 +23,7 @@ function isReviewWork(value: unknown): value is ReviewWork {
     value.trace !== null && typeof value.trace === "object" && "bundle" in value.trace;
 }
 
-// Worker cloning loses the importer's private journal-digest binding
+// Worker boundary always re-validates native recordings so WeakMap state never leaks across realms
 export async function executeWorkerReview(work: ReviewWork): Promise<ReviewReply> {
   if (!isReviewWork(work)) {
     return { kind: "error", message: "Recording analysis received invalid input." };
@@ -31,13 +31,14 @@ export async function executeWorkerReview(work: ReviewWork): Promise<ReviewReply
   try {
     const { trace, evidence } = work;
     const native = trace as Partial<ValidatedNativeTrace>;
-    if (!evidence || (!evidence.waitSnapshot && !evidence.waitSample) || native.envelope !== evidence ||
-        evidence.timeline !== trace.bundle) return executeReview(work);
+    if (!evidence || native.envelope !== evidence || evidence.timeline !== trace.bundle) {
+      return executeReview(work);
+    }
     const recording = await readRecordingValue(evidence, native.provenance ?? "imported");
     if (!recording.timeline || !recording.native) throw new Error("Expected native recording");
     return executeReview({ trace: recording.timeline, evidence: recording.native.envelope,
       checks: recording.native.additionalFailedChecks });
   } catch {
-    return { kind: "error", message: "Recording analysis could not validate the retained wait snapshot." };
+    return { kind: "error", message: "Recording analysis could not validate the retained recording." };
   }
 }

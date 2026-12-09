@@ -5,7 +5,7 @@
 import type { CompanionRecording } from "../../core/recording/companion";
 import { companionView } from "./companion";
 import { findingCounts, type TimelineReview } from "../../core/review/findings";
-import { processBoundaryCoverageGap } from "../../core/coverage/process-boundary";
+import { evidenceAuthority } from "../../core/authority";
 import { systemChecks } from "../../core/review/check-registry";
 import { traceIndex } from "../../core/trace/indexing";
 import { action } from "../event-display";
@@ -88,7 +88,7 @@ export class AutomaticReview {
         ? diagnosticChecks ? `${diagnosticChecks} recorded failed ${diagnosticChecks === 1 ? "check" : "checks"} · process-unproved`
           : `${checkFailures} failed application ${checkFailures === 1 ? "check" : "checks"}${application.unknown ? ` · ${application.unknown} unknown` : ""}`
         : "Application checks · no recorded result";
-      const separateUntrusted = !!companion && "trace" in companion && processBoundaryCoverageGap(companion.trace.envelope, companion.trace);
+      const separateUntrusted = !!companion && "trace" in companion && !evidenceAuthority(companion.trace, companion.trace.envelope).processComplete;
       const separateCount = companion && "trace" in companion
         ? companion.trace.reports.filter(({ kind }) => kind === "data-race").length : 0;
       const primary = channel === "disabled" ? "TSan disabled in this execution"
@@ -164,6 +164,19 @@ export class AutomaticReview {
     // A failed review provides no result for any of the six checks
     renderCheckRows(this.checks, systemChecks({}).map((check) => ({ ...check, status: "not-run" as const,
       findings: [] as const, evaluatedOccurrences: 0, reason: message })));
+  }
+
+  revealCompanionReport(reportIndex = 0): boolean {
+    const outer = this.companion.querySelector<HTMLDetailsElement>("details");
+    if (!outer) return false;
+    outer.open = true;
+    const reports = outer.querySelectorAll<HTMLDetailsElement>(":scope > details");
+    const report = reports[reportIndex] ?? reports[0];
+    if (report) report.open = true;
+    const target = (report ?? outer).querySelector<HTMLElement>("summary") ?? outer;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
+    return true;
   }
 
   dispose(): void {

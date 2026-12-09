@@ -200,19 +200,22 @@ export function eventPicture(state: ReplayState, select: (event: TraceEvent) => 
   const resource = instance && index.resourcesById.get(instance.resourceId);
   const events: TraceEvent[] = [];
   let observed: TraceEvent | undefined;
-  // Only this cursor prefix supplies values. Group only accesses to a recorded instance
-  for (let i = state.events.length - 1; i >= 0; i--) {
-    const e = state.events[i]!;
-    const observation = isMemoryAccess(e) || e.kind === "pointervalue";
-    const callEvent = callFocus && ["scopeenter", "scopeexit", "scopeabort"].includes(e.kind);
-    const access = subject ? matchesFocus(index, subject, e) && (observation || e.kind === "check" || callEvent)
-      : instanceId != null && e.resourceInstanceId === instanceId && isMemoryAccess(e);
-    if (access && observation && !observed) observed = e;
-    if (subject ? !access : instanceId && !access && e !== last) continue;
-    events.push(e);
+  if (unboundCheck) {
+    events.push(...recent, last);
+  } else {
+    // Only this cursor prefix supplies values. Group only accesses to a recorded instance
+    for (let i = state.events.length - 1; i >= 0; i--) {
+      const e = state.events[i]!;
+      const observation = isMemoryAccess(e) || e.kind === "pointervalue";
+      const callEvent = callFocus && ["scopeenter", "scopeexit", "scopeabort"].includes(e.kind);
+      const access = subject ? matchesFocus(index, subject, e) && (observation || e.kind === "check" || callEvent)
+        : instanceId != null && e.resourceInstanceId === instanceId && isMemoryAccess(e);
+      if (access && observation && !observed) observed = e;
+      if (subject ? !access : instanceId && !access && e !== last) continue;
+      events.push(e);
+    }
+    events.reverse();
   }
-  events.reverse();
-  if (unboundCheck) events.splice(0, events.length, ...recent, last);
   const check = last.kind === "check" && (!subject || matchesFocus(index, subject, last));
   const site = index.sitesById.get(last.siteId ?? "");
   const predicate = check && isPredicateCheck(state.trace.bundle, site);

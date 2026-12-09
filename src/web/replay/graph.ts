@@ -128,7 +128,7 @@ export class ReplayGraph {
     if (!this.view || !this.projection) return;
     const { cursor, selectedSite, snapshotSites, focus, motionKey, cadence, seeking } = this.actions.context();
     const observed = state.evidenceQualified ? projectObservedCalls(state.trace, cursor, this.projection, selected?.callId ?? undefined) : null;
-    this.view.setObservedCalls(observed?.calls ?? [], observed?.omittedCalls ?? 0);
+    this.view.setObservedCalls(observed?.calls ?? [], observed?.omittedCalls ?? 0, true);
     // Snapshot sites take priority over an unrelated replay event
     const sourceId = selectedSite ?? (snapshotSites.length ? null : selected?.siteId);
     this.view.select(sourceId ? { kind: "source", id: sourceId } : null,

@@ -10,10 +10,20 @@ export function previousWindowStart(start: number): number {
 
 export function nearestMatchingWindowStart(events: readonly { id: string }[], positions: ReadonlyMap<string, number>,
   range: { start: number; end: number }): number | null {
+  if (!events.length) return null;
+  let low = 0;
+  let high = events.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const pos = positions.get(events[mid]!.id);
+    if (pos === undefined || pos < range.start) low = mid + 1;
+    else high = mid;
+  }
   let nearest: number | null = null;
   let distance = Infinity;
-  for (const event of events) {
-    const position = positions.get(event.id);
+  for (const index of [low - 1, low]) {
+    if (index < 0 || index >= events.length) continue;
+    const position = positions.get(events[index]!.id);
     if (position === undefined) continue;
     const gap = position < range.start ? range.start - position : Math.max(0, position - range.end);
     if (gap < distance) { nearest = position; distance = gap; }

@@ -33,10 +33,14 @@ function observedEntry(index: TraceIndex, event: TraceEvent): ObservedCall | nul
     eventId: event.id, siteId: site.id, sourceId: site.sourceId, range: site.range };
 }
 
+function observedGroupKey(fromNodeId: string, toNodeId: string): string {
+  return `${fromNodeId.length}:${fromNodeId}:${toNodeId}`;
+}
+
 export function groupObservedCalls(calls: readonly ObservedCall[]): Map<string, ObservedCall[]> {
   const groups = new Map<string, ObservedCall[]>();
   for (const call of calls) {
-    const key = JSON.stringify([call.fromNodeId, call.toNodeId]);
+    const key = observedGroupKey(call.fromNodeId, call.toNodeId);
     const group = groups.get(key) ?? [];
     group.push(call);
     // Keep groups ordered by their most recent invocation
@@ -45,7 +49,7 @@ export function groupObservedCalls(calls: readonly ObservedCall[]): Map<string, 
   return groups;
 }
 
-function visibleCalls(observed: ObservedCall[], graph: GraphProjection, selectedCallId?: string): ObservedCall[] {
+function visibleCalls(observed: readonly ObservedCall[], graph: GraphProjection, selectedCallId?: string): ObservedCall[] {
   const capacity = Math.max(0, MAX_GRAPH_EDGES - graph.edges.length);
   if (!capacity) return [];
   const visible = new Set(graph.nodes.map((node) => node.id));
@@ -55,18 +59,41 @@ function visibleCalls(observed: ObservedCall[], graph: GraphProjection, selected
   const remaining = capacity - (selected ? 1 : 0);
   const recent = remaining ? [...groups.keys()].filter((key) => key !== selected?.[0]).slice(-remaining) : [];
   const shownGroups = new Set(selected ? [...recent, selected[0]] : recent);
-  return eligible.filter((call) => shownGroups.has(JSON.stringify([call.fromNodeId, call.toNodeId])));
+  return eligible.filter((call) => shownGroups.has(observedGroupKey(call.fromNodeId, call.toNodeId)));
+}
+
+const observedByTrace = new WeakMap<ValidatedTrace, { readonly cursors: readonly number[]; readonly calls: readonly ObservedCall[] }>();
+
+function allObservedCalls(trace: ValidatedTrace): { readonly cursors: readonly number[]; readonly calls: readonly ObservedCall[] } {
+  const cached = observedByTrace.get(trace);
+  if (cached) return cached;
+  const index = traceIndex(trace);
+  const cursors: number[] = [];
+  const calls: ObservedCall[] = [];
+  for (let cursor = 0; cursor < trace.orderedEvents.length; cursor++) {
+    const call = observedEntry(index, trace.orderedEvents[cursor]!);
+    if (call) {
+      cursors.push(cursor + 1);
+      calls.push(call);
+    }
+  }
+  const entry = { cursors, calls };
+  observedByTrace.set(trace, entry);
+  return entry;
 }
 
 export function projectObservedCalls(trace: ValidatedTrace, prefixLength: number, graph: GraphProjection,
   selectedCallId?: string): { calls: ObservedCall[]; omittedCalls: number } {
-  const index = traceIndex(trace);
-  const observed: ObservedCall[] = [];
   const length = Number.isFinite(prefixLength) ? Math.max(0, Math.min(trace.orderedEvents.length, Math.trunc(prefixLength))) : 0;
-  for (let cursor = 0; cursor < length; cursor++) {
-    const call = observedEntry(index, trace.orderedEvents[cursor]!);
-    if (call) observed.push(call);
+  const { cursors, calls: allCalls } = allObservedCalls(trace);
+  let low = 0;
+  let high = cursors.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (cursors[mid]! <= length) low = mid + 1;
+    else high = mid;
   }
+  const observed = low === allCalls.length ? allCalls : allCalls.slice(0, low);
   const calls = visibleCalls(observed, graph, selectedCallId);
   return { calls, omittedCalls: observed.length - calls.length };
 }

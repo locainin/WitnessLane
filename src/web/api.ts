@@ -133,6 +133,7 @@ async function readBoundedStream(
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let cleaningReader = false;
   const { canceled, cleanup } = abortPromise(deadline);
   try {
     // Enforce the byte limit even when the server omits Content-Length
@@ -148,11 +149,12 @@ async function readBoundedStream(
     for (const chunk of chunks) { all.set(chunk, cursor); cursor += chunk.byteLength; }
     return all;
   } catch (error) {
-    void reader.cancel().catch(() => {});
+    cleaningReader = true;
+    void reader.cancel().catch(() => {}).finally(() => { reader.releaseLock(); });
     throw error;
   } finally {
     cleanup();
-    reader.releaseLock();
+    if (!cleaningReader) reader.releaseLock();
   }
 }
 
@@ -201,6 +203,7 @@ export async function exportRawArchive(id: string, expectedBytes: number, destin
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
   const writer = destination.getWriter();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let cleaningReader = false;
   let cleaningDestination = false;
   const { canceled, cleanup } = abortPromise(deadline);
   try {
@@ -222,14 +225,18 @@ export async function exportRawArchive(id: string, expectedBytes: number, destin
     if (written !== expectedBytes) throw new Error("Archive ended before its recorded size.");
     await Promise.race([writer.close(), canceled]);
   } catch (error) {
-    void reader?.cancel().catch(() => {});
+    if (reader) {
+      cleaningReader = true;
+      const activeReader = reader;
+      void activeReader.cancel().catch(() => {}).finally(() => { activeReader.releaseLock(); });
+    }
     // Keep the destination owned until stalled operations settle
     cleaningDestination = true;
     void writer.abort(error).finally(() => writer.releaseLock()).catch(() => {});
     throw error;
   } finally {
     cleanup();
-    reader?.releaseLock();
+    if (!cleaningReader) reader?.releaseLock();
     if (!cleaningDestination) writer.releaseLock();
   }
 }

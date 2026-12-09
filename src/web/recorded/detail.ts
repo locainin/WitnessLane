@@ -45,10 +45,17 @@ function addObservations(detail: HTMLElement, state: ReplayState, event: TraceEv
   if (!event.resourceInstanceId) return;
   const index = traceIndex(state.trace);
   const threads = threadNativeIdMap(state.trace);
-  const observations = state.observations.filter((item) => item.resourceInstanceId === event.resourceInstanceId);
-  if (!observations.length) return;
-  const shown = observations.slice(-50);
-  const title = observations.length > shown.length ? `Observations · last ${shown.length} of ${observations.length}` : "Observations";
+  const shown: TraceEvent[] = [];
+  let total = 0;
+  for (let i = state.observations.length - 1; i >= 0; i--) {
+    const item = state.observations[i]!;
+    if (item.resourceInstanceId !== event.resourceInstanceId) continue;
+    total++;
+    if (shown.length < 50) shown.push(item);
+  }
+  if (!total) return;
+  shown.reverse();
+  const title = total > shown.length ? `Observations · last ${shown.length} of ${total}` : "Observations";
   const list = element("ul"); list.className = "observation-list";
   for (const item of shown) {
     const entry = element("li");
@@ -197,7 +204,7 @@ function addLockContext(detail: HTMLElement, state: ReplayState, event: TraceEve
     for (const lock of context) {
       const row = element("p", `Lock ${lock.lockId} · ${lock.mode} · address ${lock.address} · ${lock.size} bytes`);
       section.append(row);
-      const site = state.trace.bundle.siteMap.find((item) => item.id === lock.acquisitionSite);
+      const site = traceIndex(state.trace).sitesById.get(lock.acquisitionSite);
       if (site) {
         const mapping = site.original ?? site;
         section.append(action(`Show lock acquisition · line ${mapping.range.startLine}`, () => {

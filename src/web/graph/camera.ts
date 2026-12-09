@@ -2,8 +2,8 @@
 // Keeps automatic framing separate from manual navigation
 // Waits for usable pane dimensions before fitting
 
-import { matchesGraphSelection, type GraphEdge, type GraphProjection, type GraphSelection,
-  type GraphSelectionInput, type ObservedCall } from "../../core/graph";
+import type { GraphEdge, GraphProjection, GraphSelection,
+  GraphSelectionInput, ObservedCall } from "../../core/graph";
 import { element } from "../display";
 import { GRAPH_FIT_PADDING, observedRoute, routeRecordedEdges, type GraphLayout } from "./layout";
 
@@ -28,7 +28,7 @@ export class GraphCamera {
   private selectionAnchor: Bounds | null = null;
   private frameRequest: number | null = null;
   private recordedEdges: readonly GraphEdge[] = [];
-  private observedCalls: readonly ObservedCall[] = [];
+  private observedByEventId = new Map<string, ObservedCall[]>();
   private pan: Pan | null = null;
   private space = false;
   private suppressClick = false;
@@ -154,9 +154,22 @@ export class GraphCamera {
   }
 
   setSelection(id: GraphSelectionInput | null, related: readonly GraphSelectionInput[] = []): void {
-    const selections = [id, ...related];
-    const matches = (target: GraphSelection) => selections.some((selection) => matchesGraphSelection(target, selection));
-    const sourceMatches = (value: string) => matches({ kind: "source", id: value });
+    const anyIds = new Set<string>();
+    const typed = new Set<string>();
+    const eventIds = new Set<string>();
+    const add = (selection: GraphSelectionInput | null) => {
+      if (typeof selection === "string") {
+        anyIds.add(selection);
+        eventIds.add(selection);
+      } else if (selection !== null) {
+        typed.add(`${selection.kind}:${selection.id}`);
+        if (selection.kind === "event") eventIds.add(selection.id);
+      }
+    };
+    add(id);
+    for (const item of related) add(item);
+    const matches = (target: GraphSelection) => anyIds.has(target.id) || typed.has(`${target.kind}:${target.id}`);
+    const sourceMatches = (value: string) => anyIds.has(value) || typed.has(`source:${value}`);
     const nodeIds = new Set(this.projection.nodes.filter((node) => (node.selection && matches(node.selection)) ||
       node.evidence.some((item) => sourceMatches(item.id)) ||
       node.rows.some((row) => row.evidence.some((item) => sourceMatches(item.id)))).map((node) => node.id));
@@ -167,7 +180,11 @@ export class GraphCamera {
       nodeIds.add(edge.from.nodeId); nodeIds.add(edge.to.nodeId); edgeIds.add(edge.id);
       edgeAnchor ??= edge.from.nodeId;
     }
-    const calls = this.observedCalls.filter((call) => matches({ kind: "event", id: call.eventId }));
+    const calls: ObservedCall[] = [];
+    for (const eventId of eventIds) {
+      const matched = this.observedByEventId.get(eventId);
+      if (matched) calls.push(...matched);
+    }
     for (const call of calls) { nodeIds.add(call.fromNodeId); nodeIds.add(call.toNodeId); }
     const boxes = this.layout.nodes.filter((box) => nodeIds.has(box.id));
     // Start with the recorded caller when the whole selection cannot fit
@@ -190,7 +207,14 @@ export class GraphCamera {
   }
 
   setRecordedEdges(edges: readonly GraphEdge[]): void { this.recordedEdges = edges; }
-  setObservedCalls(calls: readonly ObservedCall[]): void { this.observedCalls = calls; }
+  setObservedCalls(calls: readonly ObservedCall[]): void {
+    this.observedByEventId.clear();
+    for (const call of calls) {
+      const list = this.observedByEventId.get(call.eventId);
+      if (list) list.push(call);
+      else this.observedByEventId.set(call.eventId, [call]);
+    }
+  }
   private retryAfterReveal(): void {
     if (this.frameRequest !== null) return;
     // A hide and reveal in one paint can be combined by ResizeObserver

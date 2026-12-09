@@ -111,7 +111,7 @@ export class WorkerEffects {
       if (health.state === "ready" && !health.generation) throw new Error("Ready worker has no verified generation.");
       this.update(operation, {
         phase: health.state, generation: health.generation, issues: health.issues, profiles: health.profiles,
-        canRepair: health.canRepair, message: healthMessage(health),
+        canRepair: health.canRepair, repair: null, message: healthMessage(health),
       });
     } catch (error) {
       this.update(operation, { phase: "unavailable", issues: [], canRepair: false, repair: null, message: `Worker check failed: ${message(error)}` });

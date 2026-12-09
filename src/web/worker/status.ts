@@ -83,7 +83,7 @@ export class WorkerStatusView {
   render(state: WorkerState): void {
     this.label.textContent = `Worker: ${phaseLabels[state.phase]}`;
     this.renderDetails(state);
-    this.renderRepair(state.repair, state.message);
+    this.renderRepair(state.repair, state.message, state.phase === "repairing");
     this.renderActions(state);
   }
 
@@ -96,8 +96,8 @@ export class WorkerStatusView {
     this.issues.hidden = state.issues.length === 0;
   }
 
-  private renderRepair(repair: WorkerState["repair"], message: string): void {
-    this.progress.hidden = !repair || terminalRepairPhases.has(repair.phase);
+  private renderRepair(repair: WorkerState["repair"], message: string, repairing: boolean): void {
+    this.progress.hidden = !repairing || !repair || terminalRepairPhases.has(repair.phase);
     // Stopping means cleanup is still running, not that cancellation finished
     this.progress.textContent = !repair ? "" : repair.phase === "stopping" ? repairLabels.stopping
       : repair.canceling ? "Canceling repair…" : repairLabels[repair.phase];

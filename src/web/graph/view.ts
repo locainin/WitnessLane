@@ -36,7 +36,7 @@ interface GraphView {
   restoreCamera: (state: GraphCameraState | null) => void;
   setPinned: (id: string | null) => void;
   hasEvidence: (id: string) => boolean;
-  setObservedCalls: (calls: readonly ObservedCall[], omitted: number) => void;
+  setObservedCalls: (calls: readonly ObservedCall[], omitted: number, deferSelection?: boolean) => void;
   setRecordedEdges: (edges: readonly GraphEdge[]) => void;
   setLegend: (mode: GraphKeyMode) => void;
   setReplayState: (state: GraphReplayState) => void;
@@ -137,10 +137,13 @@ export function createGraphView(projection: GraphProjection, onSelect: ((id: str
   const canvas = element("div"); canvas.className = "graph-canvas";
   canvas.append(legend, viewport);
   pane.append(toolbar(camera), canvas, footer, chooser.host);
-  const setObservedCalls = (calls: readonly ObservedCall[], omitted: number) => {
+  const setObservedCalls = (calls: readonly ObservedCall[], omitted: number, deferSelection = false) => {
     if (calls.length !== observed.length || calls.some((call, index) => call.callId !== observed[index]?.callId)) {
       chooser.close(); observed = calls;
-      graph.setObservedCalls(calls); camera.setObservedCalls(calls); camera.setSelection(selected, related); syncControls();
+      graph.setObservedCalls(calls, deferSelection);
+      camera.setObservedCalls(calls);
+      if (!deferSelection) camera.setSelection(selected, related);
+      syncControls();
     }
     count.textContent = `${countOf(projection.nodes.length, "node")} · ${countOf(projection.edges.length, "source edge")} · ${countOf(calls.length, "recorded scope")}${
       omittedCounts([[projection.omittedNodes, "node"], [projection.omittedEdges, "edge"], [projection.omittedSites, "site"], [omitted, "recorded scope"]])}`;

@@ -87,6 +87,13 @@ export function renderEventTable(list: HTMLElement, count: HTMLElement, trace: V
   const context = { list, trace, index, threads, qualified: replayEvidenceQualified(trace), selectedId, select, focus };
   if (tableTraces.get(list) !== trace) { list.replaceChildren(); tableTraces.set(list, trace); }
   const existing = new Map([...list.querySelectorAll<HTMLButtonElement>(".recorded-row")].map((row) => [row.dataset["eventId"], row]));
+  const wanted = new Set(tail.map((event) => event.id));
+  for (const [id, row] of existing) {
+    if (id !== undefined && !wanted.has(id)) {
+      row.remove();
+      existing.delete(id);
+    }
+  }
   let next = list.firstElementChild;
   for (const event of tail) {
     const row = existing.get(event.id) ?? eventRow(context, event);

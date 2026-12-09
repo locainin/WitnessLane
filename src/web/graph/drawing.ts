@@ -3,7 +3,7 @@
 // Updates rendered highlights without rebuilding the layout
 
 import { observedRoute, routeRecordedEdges, type GraphLayout } from "./layout";
-import { matchesGraphSelection, type GraphEdge, type GraphNode, type GraphProjection, type GraphSelection,
+import { type GraphEdge, type GraphNode, type GraphProjection, type GraphSelection,
   type GraphSelectionInput, type ObservedCall } from "../../core/graph";
 import { groupObservedCalls } from "../../core/graph/observed";
 import { boundedText, svgElement as svg } from "../display";
@@ -19,7 +19,8 @@ export interface GraphDrawing {
   setPinned: (id: string | null) => void;
   setRoles: (site: string | null, object: string | null) => void;
   hasEvidence: (id: string) => boolean;
-  setObservedCalls: (calls: readonly ObservedCall[]) => void;
+  setObservedCalls: (calls: readonly ObservedCall[], deferSelection?: boolean) => void;
+  overlayRevision?: () => number;
   observedEdge: (callId: string) => SVGGElement | undefined;
   setRecordedEdges: (edges: readonly GraphEdge[]) => void;
   setLocked: (id: string, locked: boolean) => void;
@@ -271,9 +272,17 @@ function setRoles(drawing: SVGSVGElement, projection: GraphProjection, layout: G
 }
 
 function applySelection(targets: Targets, id: GraphSelectionInput | null, relatedIds: readonly GraphSelectionInput[]): void {
+  const anyIds = new Set<string>();
+  const typed = new Set<string>();
+  const add = (selection: GraphSelectionInput | null) => {
+    if (typeof selection === "string") anyIds.add(selection);
+    else if (selection !== null) typed.add(`${selection.kind}:${selection.id}`);
+  };
+  add(id);
+  for (const related of relatedIds) add(related);
+  const hasAny = anyIds.size > 0 || typed.size > 0;
   for (const [item, evidence] of targets) {
-    const selected = evidence.some((target) => matchesGraphSelection(target, id) ||
-      relatedIds.some((related) => matchesGraphSelection(target, related)));
+    const selected = hasAny && evidence.some((target) => anyIds.has(target.id) || typed.has(`${target.kind}:${target.id}`));
     item.setAttribute("aria-pressed", String(selected));
     item.classList.toggle("selected", selected);
   }
@@ -370,14 +379,17 @@ export function createGraphDrawing(projection: GraphProjection, layout: GraphLay
   addNodes(drawing, projection, layout, { select: onSelect, targets, pins, locks, onLock, ...(onPin ? { onPin } : {}) });
   const motion = svg("g", { class: "graph-motion", "aria-hidden": "true" });
   drawing.append(motion);
+  let observedRevision = 0;
   const select = (id: GraphSelectionInput | null, relatedIds: readonly GraphSelectionInput[] = []) => {
     selectedId = id; selectedRelated = relatedIds;
     applySelection(targets, id, relatedIds);
   };
-  const setObservedCalls = (calls: readonly ObservedCall[]) => {
+  const setObservedCalls = (calls: readonly ObservedCall[], deferSelection = false) => {
     const focused = focusedOverlayItem(overlay, "groupKey");
     clearOverlay(overlay, targets); callEdges.clear(); observed = groupObservedCalls(calls);
-    addObserved(overlay, observed, layout, onObserved, targets, names, callEdges, observedArrowId); select(selectedId, selectedRelated);
+    addObserved(overlay, observed, layout, onObserved, targets, names, callEdges, observedArrowId);
+    observedRevision++;
+    if (!deferSelection) select(selectedId, selectedRelated);
     restoreOverlayFocus(overlay, "groupKey", focused);
   };
   const setRecordedEdges = (edges: readonly GraphEdge[]) => {
@@ -397,5 +409,5 @@ export function createGraphDrawing(projection: GraphProjection, layout: GraphLay
     setRoles: (site: string | null, object: string | null) => setRoles(drawing, projection, baseLayout, site, object),
     hasEvidence: (id: string) => [...targets.values()].some((evidence) => evidence.some((target) => target.id === id)),
     observedEdge: (id) => callEdges.get(id),
-    setObservedCalls, setRecordedEdges };
+    setObservedCalls, overlayRevision: () => observedRevision, setRecordedEdges };
 }

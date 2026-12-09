@@ -76,6 +76,8 @@ function activityText(trace: ValidatedTrace, event: TraceEvent | undefined): str
 export class GraphMotion {
   private running: Animation | null = null;
   private key: number | null = null;
+  private labeledRevision = -1;
+  private labeledTrace: ValidatedTrace | null = null;
   private readonly media = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   constructor(private readonly projection: GraphProjection, private readonly layout: GraphLayout,
@@ -128,7 +130,12 @@ export class GraphMotion {
     else this.graph.setRoles(null, null);
     this.activity.textContent = activityText(state.trace, state.event);
     this.activity.className = state.event ? `graph-activity ${threadToken(state.trace, state.event.threadId).className} ${eventMark(state.event, replayEvidenceQualified(state.trace)).className}` : "graph-activity";
-    setCallLabels(this.graph.overlay, state.trace, index);
+    const revision = this.graph.overlayRevision?.();
+    if (revision === undefined || revision !== this.labeledRevision || state.trace !== this.labeledTrace) {
+      this.labeledRevision = revision ?? -1;
+      this.labeledTrace = state.trace;
+      setCallLabels(this.graph.overlay, state.trace, index);
+    }
   }
 
   update(state: GraphReplayState): void {

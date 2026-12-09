@@ -8,7 +8,7 @@ export const SOURCE_BYTES = 64 * 1024;
 export const COMPILER_SOURCE_BYTES = 192 * 1024;
 // The pass snapshot also embeds the source of its compiler analysis headers
 export const COMPILER_PASS_BYTES = 512 * 1024;
-export const COMPILER_SOURCE_LINES = 8192;
+export const COMPILER_SOURCE_LINES = 32768;
 
 export class SourceError extends Error {
   constructor(readonly code: string, message: string) {
@@ -38,10 +38,12 @@ export function canonicalize(text: string, maxBytes = SOURCE_BYTES, maxLines = 2
   if (utf8ByteLength(text) > maxBytes) {
     throw new SourceError("SOURCE_TOO_LARGE", `Source exceeds ${maxBytes / 1024} KiB`);
   }
-  // A final newline ends the last physical line rather than starting another
-  const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
-  if (lines > maxLines) {
-    throw new SourceError("TOO_MANY_LINES", `Source exceeds ${maxLines} lines`);
+  if (Number.isFinite(maxLines)) {
+    // A final newline ends the last physical line rather than starting another
+    const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+    if (lines > maxLines) {
+      throw new SourceError("TOO_MANY_LINES", `Source exceeds ${maxLines} lines`);
+    }
   }
   return text.replace(/\r\n/g, "\n");
 }

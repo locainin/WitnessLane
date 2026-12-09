@@ -43,7 +43,7 @@ export interface MutexJournalAnalysis {
   readonly reason: string;
 }
 
-interface LockState { readonly created: Created; ambiguous: boolean; destroyed: MutexRecord | null }
+interface LockState { readonly created: Created; ambiguous: boolean; readonly destructions: MutexRecord[] }
 
 function sameMutex(first: MutexRecord, second: MutexRecord): boolean {
   return first.pid === second.pid && first.lockId === second.lockId && first.address === second.address && first.size === second.size;
@@ -53,24 +53,30 @@ function sameMutex(first: MutexRecord, second: MutexRecord): boolean {
 interface ThreadOrderEdge { readonly fromTid: string; readonly fromSeq: bigint; readonly toTid: string; readonly toSeq: bigint }
 
 function buildThreadOrderEdges(records: readonly NativeObservation[], invalidThreads: ReadonlySet<string>): ThreadOrderEdge[] {
-  const createStart = new Map<string, { tid: string; seq: bigint }>();
-  const funcReturn = new Map<string, { tid: string; seq: bigint }>();
-  const edges: ThreadOrderEdge[] = [];
+  const createStart = new Map<string, { tid: string; seq: bigint } | null>();
+  const funcReturn = new Map<string, { tid: string; seq: bigint } | null>();
   for (const item of records) {
     if (!("threadToken" in item) || item.threadToken === "0") continue;
-    const thread = `${item.pid}:${item.tid}`;
-    if (invalidThreads.has(thread)) continue;
+    if (invalidThreads.has(`${item.pid}:${item.tid}`)) continue;
     const tokenKey = `${item.pid}:${item.threadToken}`;
     const seq = BigInt(item.seq);
     if (item.kind === "thread-create-start") {
-      if (!createStart.has(tokenKey)) createStart.set(tokenKey, { tid: item.tid, seq });
-    } else if (item.kind === "thread-start") {
+      createStart.set(tokenKey, createStart.has(tokenKey) ? null : { tid: item.tid, seq });
+    } else if (item.kind === "thread-function-return") {
+      funcReturn.set(tokenKey, funcReturn.has(tokenKey) ? null : { tid: item.tid, seq });
+    }
+  }
+  const edges: ThreadOrderEdge[] = [];
+  for (const item of records) {
+    if (!("threadToken" in item) || item.threadToken === "0") continue;
+    if (invalidThreads.has(`${item.pid}:${item.tid}`)) continue;
+    const tokenKey = `${item.pid}:${item.threadToken}`;
+    const seq = BigInt(item.seq);
+    if (item.kind === "thread-start") {
       const start = createStart.get(tokenKey);
       if (start && start.tid !== item.tid) {
         edges.push({ fromTid: start.tid, fromSeq: start.seq, toTid: item.tid, toSeq: seq });
       }
-    } else if (item.kind === "thread-function-return") {
-      if (!funcReturn.has(tokenKey)) funcReturn.set(tokenKey, { tid: item.tid, seq });
     } else if (item.kind === "join-end" && item.status === "0") {
       const ret = funcReturn.get(tokenKey);
       if (ret && ret.tid !== item.tid) {
@@ -103,9 +109,14 @@ function happensBefore(earlierTid: string, earlierSeq: bigint, laterTid: string,
   return false;
 }
 
-function afterDestroy(item: MutexRecord, state: LockState, threadEdges: readonly ThreadOrderEdge[]): boolean {
-  if (state.destroyed === null) return false;
-  return happensBefore(state.destroyed.tid, BigInt(state.destroyed.seq), item.tid, BigInt(item.seq), threadEdges);
+function priorDestruction(item: MutexRecord, state: LockState, threadEdges: readonly ThreadOrderEdge[]): MutexRecord | null {
+  const itemSeq = BigInt(item.seq);
+  for (const destroyed of state.destructions) {
+    if (destroyed !== item && happensBefore(destroyed.tid, BigInt(destroyed.seq), item.tid, itemSeq, threadEdges)) {
+      return destroyed;
+    }
+  }
+  return null;
 }
 
 function qualifiedPrefix(records: readonly NativeObservation[]): { bad: ReadonlySet<string>; end: number } {
@@ -164,11 +175,14 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
     if (item.kind === "lock-created") {
       const previous = locks.get(key);
       if (previous) previous.ambiguous = true;
-      else locks.set(key, { created: item, ambiguous: item.status !== "0" || beforeCreation.has(key), destroyed: null });
+      else locks.set(key, { created: item, ambiguous: item.status !== "0" || beforeCreation.has(key), destructions: [] });
     } else {
       const state = locks.get(key);
       if (!state) beforeCreation.add(key);
       else if (!sameMutex(state.created, item)) state.ambiguous = true;
+      else if (item.kind === "lock-destroyed" && item.status === "0" && !invalidThreads.has(`${item.pid}:${item.tid}`)) {
+        state.destructions.push(item);
+      }
     }
   }
   let completedOperations = 0;
@@ -237,13 +251,13 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
     const thread = `${item.pid}:${item.tid}`;
     const ownership = `${thread}:${item.lockId}`;
     if (!state || state.ambiguous || invalidThreads.has(thread) || invalidThreads.has(`${state.created.pid}:${state.created.tid}`)) continue;
-    const postDestroy = afterDestroy(item, state, threadEdges);
+    const destroyed = priorDestruction(item, state, threadEdges);
+    const postDestroy = destroyed !== null;
     // Both sites must name compiler-qualified static storage before reusing a lifetime
-    const closedLifetime = state.destroyed !== null && options.closedLifetimes?.has(state.destroyed.site) &&
+    const closedLifetime = destroyed !== null && options.closedLifetimes?.has(destroyed.site) &&
       options.closedLifetimes.has(item.site);
     if (item.kind === "lock-destroyed" && item.status === "0") {
-      if (!state.destroyed) state.destroyed = item;
-      else if (postDestroy && closedLifetime) {
+      if (postDestroy && closedLifetime) {
         evaluatedOperations++;
         findings.push(finding("operation-after-destroy", item, state.created, "Mutex operation after destruction"));
       }

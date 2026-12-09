@@ -68,7 +68,7 @@ Pure TypeScript + CSS + inline SVG (bundled by Bun into `dist/`):
 
 Zero-DOM pure TypeScript logic that runs identically in CLI validation and in the browser's Web Worker:
 
-- **`core/race/`** (~2.3k LOC) — Native cross-language vector-clock race engine (`runtime-race.ts`), byte-interval overlap checks, and partial-order verification.
+- **`core/race/`** (~2.3k LOC) — Native cross-language vector-clock race engine (`runtime-race.ts` and `recorded/runtime/` submodules for clock graphs, sync edges, atomic sync, and storage access), byte-interval overlap checks, and partial-order verification.
 - **`core/recording/`** (~2.2k LOC) — Strict schema validation and integrity checks for `trace.json` envelopes, raw channels, and compiler inventories.
 - **`core/heap/`** (~1.5k LOC) — Allocation generation lifecycle tracking, quarantine resolution, and use-after-free / double-free / invalid-free proofs.
 - **`core/mutex/` & `core/wait/`** (~1.6k LOC) — Native mutex ownership journals, misuse checks (`EPERM`/`EDEADLK`/`EBUSY`), and closed wait-cycle proof from frozen kernel futex snapshots.
@@ -92,7 +92,7 @@ Powers `bun start` when you want to edit, inspect, and record files directly in 
 | How the Data Race diagram looks | [`src/web/finding/race/conflict-diagram.ts`](web/finding/race/conflict-diagram.ts) & [`src/web/styles/finding-evidence.css`](web/styles/finding-evidence.css) |
 | How Mutex Deadlock / Misuse diagrams look | [`src/web/finding/mutex/wait-cycle-view.ts`](web/finding/mutex/wait-cycle-view.ts) & [`misuse-view.ts`](web/finding/mutex/misuse-view.ts) |
 | Split-view layout & draggable resize handles | [`src/web/replay/finding-workspace.ts`](web/replay/finding-workspace.ts), [`src/web/replay/graph.ts`](web/replay/graph.ts), [`src/web/workspace/layout.ts`](web/workspace/layout.ts) |
-| Native data-race detection rules | [`src/core/race/recorded/runtime-race.ts`](core/race/recorded/runtime-race.ts) |
+| Native data-race detection rules | [`src/core/race/recorded/runtime-race.ts`](core/race/recorded/runtime-race.ts) & [`runtime/`](core/race/recorded/runtime/) |
 | Heap use-after-free / double-free / invalid-free rules | [`src/core/heap/`](core/heap/) |
 | Deadlock cycle proof & futex snapshots | [`src/core/wait/`](core/wait/) & [`src/wait_snapshot.rs`](wait_snapshot.rs) |
 | CLI flags, compilation, or link-time wrapping | [`src/cli/`](cli/) & [`src/compile/`](compile/) |

@@ -1,7 +1,7 @@
 // Explains why the validated recording cannot establish process coverage
 
 import type { NativeRecordingBundle, ValidatedNativeTrace } from "../recording/native";
-import { parseUnambiguousJson } from "../recording/input";
+import { decodeRawEventsChannel } from "../recording/input";
 import type { ValidatedTrace } from "../trace";
 
 export type ProcessBoundaryReason = "missing-recording" | "mismatched-recording" | "observed-boundary" | "missing-marker" |
@@ -62,30 +62,33 @@ export function onlyScopeStackDrops(trace: ValidatedTrace, evidence?: NativeReco
   if (!channels || channels.events.truncated || channels.native.truncated) return false;
   if (trace.bundle.supervisor.termination !== "exited") return false;
   if ((trace.bundle.coverage.memory?.droppedEvents ?? 0) > 0) return false;
+  if (!channels.events.text.includes("scopeDropped") && !channels.events.text.includes("\\u")) return false;
   const started = new Set<string>();
   const ended = new Set<string>();
   for (const event of trace.orderedEvents) {
     if (event.kind === "threadstart") started.add(event.threadId);
     else if (event.kind === "threadend") ended.add(event.threadId);
   }
-  if (!started.size || started.size !== ended.size) return false;
-  for (const threadId of started) if (!ended.has(threadId)) return false;
+  if (!started.size || started.size !== trace.bundle.threads.length || started.size !== ended.size) return false;
+  for (const thread of trace.bundle.threads) {
+    if (!started.has(thread.id) || !ended.has(thread.id)) return false;
+  }
+  const rows = decodeRawEventsChannel(channels.events);
+  if (!rows) return false;
+  const pid = trace.bundle.process.nativeId;
   let sawStatus = false;
   let sawScopeDrop = false;
-  for (const line of channels.events.text.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const parsed: unknown = parseUnambiguousJson(line);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-      const record = parsed as Record<string, unknown>;
-      if (record["kind"] !== "status") continue;
-      sawStatus = true;
-      if (record["extra"] !== "0") return false;
-      if (record["value"] !== "0") {
-        if (typeof record["value"] !== "string" || record["scopeDropped"] !== record["value"]) return false;
-        sawScopeDrop = true;
-      }
-    } catch { return false; }
+  for (const parsed of rows) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const record = parsed as Record<string, unknown>;
+    if (record["kind"] !== "status") continue;
+    if (record["pid"] !== pid) return false;
+    sawStatus = true;
+    if (record["extra"] !== "0") return false;
+    if (record["value"] !== "0") {
+      if (typeof record["value"] !== "string" || record["scopeDropped"] !== record["value"]) return false;
+      sawScopeDrop = true;
+    }
   }
   return sawStatus && sawScopeDrop;
 }

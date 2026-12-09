@@ -4,6 +4,8 @@
 import { nativeBarrierCandidates } from "./barriers";
 import { nativeMutexLinks } from "../mutex/native/order";
 import { nativeThreadOrdering } from "../thread/native/order";
+import { computeClocks } from "../race/recorded/runtime/clock-graph";
+import { inferAtomicSyncEdges } from "../race/recorded/runtime/atomic-sync";
 import type { NativeMutexHandoff } from "../mutex/native/handoffs";
 import type { NativeThreadHandoff } from "../thread/native/handoffs";
 import type { NativeRecordingBundle, RawCaptureChannels, ValidatedNativeTrace } from "../recording/native";
@@ -31,6 +33,18 @@ export function localOrderingGraph(trace: ValidatedTrace): OrderingGraph {
 export interface CandidateOrderingOptions {
   readonly includePrivateJoins?: boolean;
   readonly includeBarriers?: boolean;
+  readonly includeAtomics?: boolean;
+}
+
+function hasAtomicSyncCandidate(trace: ValidatedTrace): boolean {
+  for (const event of trace.orderedEvents) {
+    const order = event.kind === "valueread" ? event.memory?.order
+      : event.kind === "atomicrmw" ? event.rmw?.order
+      : event.kind === "atomiccompareexchange" ? (event.atomic?.success ? event.atomic.successOrder : event.atomic?.failureOrder)
+      : undefined;
+    if (order === "acquire" || order === "acq-rel" || order === "seq-cst") return true;
+  }
+  return false;
 }
 
 // These edges are candidates until the caller proves process coverage
@@ -49,7 +63,9 @@ export function candidateOrderingGraph(trace: ValidatedTrace, channels?: RawCapt
     options?.includePrivateJoins ? { includePrivateJoins: true } : undefined);
   const barriers = options?.includeBarriers ? nativeBarrierCandidates(trace, raw) : undefined;
   const barrierRounds = barriers?.historyValid ? barriers.candidates : [];
-  if (!handoffs.length && !threads.handoffs.length && !barrierRounds.length) return fallback;
+  const wantsAtomics = !!options?.includeAtomics && !!raw && !raw.events.truncated &&
+    (trace.bundle.coverage.memory?.droppedEvents ?? 0) === 0 && hasAtomicSyncCandidate(trace);
+  if (!handoffs.length && !threads.handoffs.length && !barrierRounds.length && !wantsAtomics) return fallback;
   const extended = new Map([...graph].map(([id, edges]) => [id, [...edges]]));
   for (const handoff of handoffs) addEdge(extended, handoff.beforeEventId, handoff.afterEventId, "mutex-handoff", handoff.handoff);
   for (const link of threads.threadLinks) addEdge(extended, link.beforeId, link.afterId, "thread");
@@ -69,6 +85,30 @@ export function candidateOrderingGraph(trace: ValidatedTrace, channels?: RawCapt
     }
   }
   const anchors = new Map(threads.anchors.map((anchor) => [anchor.id, anchor]));
+  if (wantsAtomics) {
+    const nodes = new Map<string, { readonly thread: string }>();
+    const threadIndex = new Map<string, number>();
+    const register = (id: string, thread: string) => {
+      if (!threadIndex.has(thread)) threadIndex.set(thread, threadIndex.size);
+      nodes.set(id, { thread });
+    };
+    for (const event of trace.orderedEvents) register(event.id, event.threadId);
+    for (const anchor of threads.anchors) register(anchor.id, anchor.threadId);
+    if (threadIndex.size <= 256) {
+      const edgeSets = new Map<string, Set<string>>();
+      for (const [from, list] of extended) {
+        if (!nodes.has(from)) continue;
+        const set = new Set<string>();
+        for (const item of list) if (nodes.has(item.to) && item.to !== from) set.add(item.to);
+        if (set.size) edgeSets.set(from, set);
+      }
+      const baseClocks = computeClocks(nodes, threadIndex, edgeSets);
+      const atomicEdges = baseClocks ? inferAtomicSyncEdges(trace, baseClocks, false) : null;
+      if (atomicEdges?.length) {
+        for (const [src, dst] of atomicEdges) addEdge(extended, src, dst, "atomic-sync");
+      }
+    }
+  }
   const result = { edges: extended, anchors };
   return acyclicOrdering(result, [...trace.orderedEvents.map((event) => event.id), ...anchors.keys()]) ? result : fallback;
 }

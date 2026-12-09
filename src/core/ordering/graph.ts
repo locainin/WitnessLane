@@ -12,7 +12,7 @@ import { candidateOrderingGraph, localOrderingGraph, type CandidateOrderingOptio
 
 export type OrderingEndpoint = { readonly kind: "event"; readonly eventId: string } |
   { readonly kind: "native-journal"; readonly anchor: NativeThreadJournalAnchor };
-export interface OrderingStep { readonly kind: "thread" | "barrier" | "join" | "mutex-handoff" | "thread-create" | "thread-join";
+export interface OrderingStep { readonly kind: "thread" | "barrier" | "join" | "mutex-handoff" | "thread-create" | "thread-join" | "atomic-sync";
   readonly before: OrderingEndpoint; readonly after: OrderingEndpoint;
   readonly handoff?: NativeMutexHandoff; readonly threadHandoff?: NativeThreadHandoff }
 export interface OrderingEdge { readonly to: string; readonly kind: OrderingStep["kind"]; readonly handoff?: NativeMutexHandoff;
@@ -31,7 +31,7 @@ export function orderingGraph(trace: ValidatedTrace, channels?: RawCaptureChanne
   options?: CandidateOrderingOptions): OrderingGraph {
   const attached = "envelope" in trace ? (trace as ValidatedNativeTrace).envelope : undefined;
   const bound = evidence ?? attached;
-  const hasOptions = !!options?.includePrivateJoins || !!options?.includeBarriers;
+  const hasOptions = !!options?.includePrivateJoins || !!options?.includeBarriers || !!options?.includeAtomics;
   const cacheable = !hasOptions && Object.isFrozen(trace) && Object.isFrozen(trace.bundle) &&
     (!channels || Object.isFrozen(channels)) && (!bound || Object.isFrozen(bound));
   if (cacheable) {

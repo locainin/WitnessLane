@@ -69,7 +69,14 @@ export function addThreadSyncEdges(
   for (const [idx, record] of journalRecords.entries()) {
     if (record.pid !== graph.pid) continue;
     const nodeId = graph.journalNodeIds.get(idx);
-    if (!nodeId || !("threadToken" in record) || record.threadToken === "0") continue;
+    if (!nodeId || !("threadToken" in record)) continue;
+    if (record.threadToken === "0") {
+      if (record.kind === "thread-create-start" || record.kind === "thread-start" ||
+          record.kind === "thread-function-return" || (record.kind === "join-end" && record.status === "0")) {
+        return false;
+      }
+      continue;
+    }
     if (record.kind === "thread-create-start") {
       if (createStartByToken.has(record.threadToken)) return false;
       createStartByToken.set(record.threadToken, nodeId);
@@ -131,6 +138,7 @@ export function addMutexSyncEdges(
     if (!nodeId) continue;
     const lockKey = `${record.pid}:${record.lockId}`;
     if (record.kind === "lock-created") {
+      if (record.status !== "0" || lockModes.has(lockKey)) return false;
       lockModes.set(lockKey, record.mode);
       if (record.handoff === "normal-private-v1") tokenLocks.add(lockKey);
     } else if (record.kind === "lock-release-failed") {
@@ -163,6 +171,8 @@ export function addMutexSyncEdges(
 
   for (const [lockKey, items] of lockRecordsById) {
     if (tokenLocks.has(lockKey)) {
+      let seenInitial = false;
+      const consumedTokens = new Set<string>();
       for (const item of items) {
         if (item.kind === "rel-start") {
           if (item.unowned || !item.releaseToken) return false;
@@ -170,7 +180,13 @@ export function addMutexSyncEdges(
         }
         if (item.kind !== "acq") continue;
         if (item.predecessorToken === undefined) return false;
-        if (item.predecessorToken === "0") continue;
+        if (item.predecessorToken === "0") {
+          if (seenInitial) return false;
+          seenInitial = true;
+          continue;
+        }
+        if (consumedTokens.has(item.predecessorToken)) return false;
+        consumedTokens.add(item.predecessorToken);
         const tokenKey = `${lockKey}:${item.predecessorToken}`;
         if (failedReleaseTokens.has(tokenKey)) return false;
         const relNode = releaseByToken.get(tokenKey);
@@ -181,7 +197,9 @@ export function addMutexSyncEdges(
     }
 
     // Non-token locks (e.g. rust-std-mutex, pthread-recursive, pthread-errorcheck) are serialized in journal ring-buffer order
-    const isRecursive = lockModes.get(lockKey) === "pthread-recursive";
+    const mode = lockModes.get(lockKey);
+    if (!mode || mode === "pthread-unknown") return false;
+    const isRecursive = mode === "pthread-recursive";
     let ownerTid: string | null = null;
     let depth = 0;
     let lastRelease: string | null = null;
@@ -210,7 +228,7 @@ export function addMutexSyncEdges(
           return false;
         }
       } else if (item.kind === "rel-end") {
-        pendingOwnedRelease.delete(item.tid);
+        if (!pendingOwnedRelease.delete(item.tid)) return false;
       } else if (item.kind === "rel-fail") {
         if (pendingOwnedRelease.delete(item.tid)) return false;
       }

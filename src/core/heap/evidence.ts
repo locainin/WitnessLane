@@ -37,7 +37,7 @@ const event = z.discriminatedUnion("kind", [
   z.strictObject({ ...head, kind: z.literal("heapaccess"), heap: HeapAccessSchema }),
   z.strictObject({ ...head, kind: z.literal("order-anchor") }),
 ]);
-const edge = z.strictObject({ beforeId: id, afterId: id, kind: z.enum(["mutex", "barrier", "thread-create", "join"]),
+const edge = z.strictObject({ beforeId: id, afterId: id, kind: z.enum(["mutex", "barrier", "thread-create", "join", "atomic"]),
   evidence: z.array(id).min(1).max(64) });
 export const HeapEvidenceSchema = z.strictObject({ runId: id,
   coverage: z.strictObject({ allocations: z.boolean(), deallocations: z.boolean(), accesses: z.boolean(),

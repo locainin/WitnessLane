@@ -3,7 +3,7 @@
 import { sha256, TraceError, type TraceBundle } from "../trace";
 import { assessNativeWaitSample, validateNativeWaitSnapshot, validateNativeWaitSnapshotShape } from "../wait/native/analysis";
 import { pthreadMutexCustodyFailures } from "../mutex/native/custody";
-import { decodeNativeJournal } from "../journal/records";
+import { decodeNativeChannel } from "../journal/records";
 import { parseUnambiguousJson } from "./input";
 import type { NativeRecordingBundle } from "./native";
 
@@ -23,12 +23,12 @@ export async function checkNativeWaitEvidence(evidence: Pick<NativeRecordingBund
   const { rawChannels } = evidence;
   const targetPid = Number(timeline.process.nativeId);
   if (!Number.isSafeInteger(targetPid) || targetPid <= 0) throw new TraceError("Invalid target process ID in wait evidence");
-  let decoded: { waitJournalSha256: string; sites: Set<string>; journal: ReturnType<typeof decodeNativeJournal> } | undefined;
+  let decoded: { waitJournalSha256: string; sites: Set<string>; journal: ReturnType<typeof decodeNativeChannel> } | undefined;
   const loadJournal = async () => {
     if (!decoded && rawChannels) {
       const waitJournalSha256 = await sha256(rawChannels.native.text);
       const sites = new Set(timeline.siteMap.map((site) => site.id));
-      decoded = { waitJournalSha256, sites, journal: decodeNativeJournal(rawChannels.native.text, sites, false) };
+      decoded = { waitJournalSha256, sites, journal: decodeNativeChannel(rawChannels.native, sites, false) };
     }
     return decoded!;
   };
@@ -40,9 +40,9 @@ export async function checkNativeWaitEvidence(evidence: Pick<NativeRecordingBund
     if (!rawChannels.native.truncated) {
       const { waitJournalSha256, sites, journal } = await loadJournal();
       // Exclude mutexes with failed custody from sampled wait claims
-      const unqualifiedLocks = new Set(pthreadMutexCustodyFailures(journal.records, evidence).keys());
-      const result = assessNativeWaitSample(input, { sites, journal: rawChannels.native.text, journalTruncated: false,
-        verifiedJournalSha256: waitJournalSha256, targetPid, unqualifiedLocks });
+      const unqualifiedLocks = new Set(pthreadMutexCustodyFailures(journal.records, { ...evidence, timeline }).keys());
+      const result = assessNativeWaitSample(input, { sites, journal: rawChannels.native.text, journalChannel: rawChannels.native,
+        journalTruncated: false, verifiedJournalSha256: waitJournalSha256, targetPid, unqualifiedLocks });
       if (journal.status !== "valid" || result.kind !== "sampled") throw new TraceError("Invalid sampled wait evidence");
     }
   }
@@ -55,8 +55,8 @@ export async function checkNativeWaitEvidence(evidence: Pick<NativeRecordingBund
     if (!rawChannels.native.truncated) {
       const { waitJournalSha256, sites, journal } = await loadJournal();
       // Retain the stopped snapshot without granting custody to its mutexes
-      const snapshot = validateNativeWaitSnapshot(input, { sites, journal: rawChannels.native.text, journalTruncated: false,
-        verifiedJournalSha256: waitJournalSha256, targetPid, unqualifiedLocks: new Set() });
+      const snapshot = validateNativeWaitSnapshot(input, { sites, journal: rawChannels.native.text, journalChannel: rawChannels.native,
+        journalTruncated: false, verifiedJournalSha256: waitJournalSha256, targetPid, unqualifiedLocks: new Set() });
       // Every retained journal record must belong to the recorded process
       if (journal.status !== "valid" || !snapshot || journal.records.some((record) => record.pid !== timeline.process.nativeId)) {
         throw new TraceError("Invalid retained wait snapshot or journal");

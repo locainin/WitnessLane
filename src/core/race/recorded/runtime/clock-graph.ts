@@ -73,13 +73,21 @@ export function buildRuntimeGraph(
   }
 
   const journalNodeIds = new Map<number, string>();
+  const journalSeqs = new Map<string, bigint[]>();
   for (const [idx, record] of journalRecords.entries()) {
     if (record.pid !== pid) continue;
     if (!record.observationOrder) return null;
+    pushMap(journalSeqs, record.tid, BigInt(record.seq));
     const thread = threadByNative.get(record.tid) ?? `native:${record.tid}`;
     const id = `j:${idx}`;
     journalNodeIds.set(idx, id);
     registerNode({ id, thread, localOrder: asThreadLocalOrder(BigInt(record.observationOrder)) });
+  }
+  for (const seqs of journalSeqs.values()) {
+    seqs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (let i = 0; i < seqs.length; i++) {
+      if (seqs[i] !== BigInt(i + 1)) return null;
+    }
   }
 
   if (threadNodes.size < 2 || threadNodes.size > MAX_THREADS) return null;
@@ -105,7 +113,7 @@ export function buildRuntimeGraph(
 }
 
 export function computeClocks(
-  nodes: ReadonlyMap<string, GraphNode>,
+  nodes: ReadonlyMap<string, { readonly thread: string }>,
   threadIndex: ReadonlyMap<string, number>,
   edges: ReadonlyMap<string, ReadonlySet<string>>,
 ): Map<string, EventClock> | null {

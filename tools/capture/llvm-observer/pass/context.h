@@ -122,6 +122,8 @@ struct ObserverHooks {
   FunctionCallee heapAccess;
   FunctionCallee rustAllocEnter;
   FunctionCallee rustAllocLeave;
+  FunctionCallee rustDirectEnter;
+  FunctionCallee rustDirectLeave;
   FunctionCallee rustHeapAllocate;
   FunctionCallee rustHeapFreeAttempt;
   FunctionCallee rustHeapFreeComplete;
@@ -146,7 +148,7 @@ ObserverHooks declareObserverCoreHooks(Module &module) {
   auto *u32 = hooks.u32;
   auto *u64 = hooks.u64;
   hooks.memory = module.getOrInsertFunction("__wl_record_memory", voidTy, u32, u32, u32, u64, u64);
-  hooks.memRange = module.getOrInsertFunction("__wl_record_memrange", voidTy, u32, u32, u64, u64);
+  hooks.memRange = module.getOrInsertFunction("__wl_record_memrange", voidTy, u32, u32, u32, u64, u64);
   hooks.compare = module.getOrInsertFunction("__wl_record_compare_exchange", voidTy,
     u32, u32, u64, u64, u64, u64, u32, u32, u32, u32);
   hooks.rmw = module.getOrInsertFunction("__wl_record_atomic_rmw", voidTy,
@@ -166,6 +168,8 @@ ObserverHooks declareObserverCoreHooks(Module &module) {
   hooks.heapAccess = module.getOrInsertFunction("__wl_heap_access", voidTy, u32, u64, u64, u32, u32, u32, u32);
   hooks.rustAllocEnter = module.getOrInsertFunction("__wl_rust_alloc_enter", u64, u32, u32);
   hooks.rustAllocLeave = module.getOrInsertFunction("__wl_rust_alloc_leave", voidTy, u64);
+  hooks.rustDirectEnter = module.getOrInsertFunction("__wl_rust_direct_enter", voidTy);
+  hooks.rustDirectLeave = module.getOrInsertFunction("__wl_rust_direct_leave", voidTy);
   hooks.rustHeapAllocate = module.getOrInsertFunction("__wl_rust_heap_allocate", voidTy, u64, u64, u64);
   hooks.rustHeapFreeAttempt = module.getOrInsertFunction("__wl_rust_heap_free_attempt", u64, u64, u64, u64);
   hooks.rustHeapFreeComplete = module.getOrInsertFunction("__wl_rust_heap_free_complete", voidTy, u64);

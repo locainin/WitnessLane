@@ -290,8 +290,24 @@ static void instrumentCallResultAtomicInit(const Module &module, Function &funct
   if (!insertion) return;
 
   IRBuilder<> check(insertion);
-  Value *nonNull = check.CreateIsNotNull(check.CreateFreeze(call));
-  Instruction *thenTerm = SplitBlockAndInsertIfThen(nonNull, insertion, false);
+  Value *guard = check.CreateIsNotNull(check.CreateFreeze(call));
+  if (const Function *callee = call->getCalledFunction(); callee && callee->getName() == "calloc" &&
+      call->arg_size() == 2 && call->getArgOperand(0)->getType()->isIntegerTy() &&
+      call->getArgOperand(1)->getType()->isIntegerTy()) {
+    uint64_t maxEnd = 0;
+    for (const AtomicFieldOffset &field : fields) {
+      maxEnd = std::max(maxEnd, field.offset + field.width);
+    }
+    Value *nmemb = check.CreateZExtOrTrunc(check.CreateFreeze(call->getArgOperand(0)), hooks.u64);
+    Value *elemSize = check.CreateZExtOrTrunc(check.CreateFreeze(call->getArgOperand(1)), hooks.u64);
+    Value *mulRes = check.CreateIntrinsic(Intrinsic::umul_with_overflow, {hooks.u64}, {nmemb, elemSize});
+    Value *totalBytes = check.CreateExtractValue(mulRes, 0);
+    Value *overflow = check.CreateExtractValue(mulRes, 1);
+    Value *noOverflow = check.CreateNot(overflow);
+    Value *fits = check.CreateICmpUGE(totalBytes, ConstantInt::get(hooks.u64, maxEnd));
+    guard = check.CreateAnd(guard, check.CreateAnd(noOverflow, fits));
+  }
+  Instruction *thenTerm = SplitBlockAndInsertIfThen(guard, insertion, false);
   IRBuilder<> body(thenTerm);
   emitAtomicInitWrites(body, call, fields, function, location->getLine(), location->getColumn(),
     hooks, emitter, false);
@@ -901,16 +917,26 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     }
     IRBuilder<> after(insertion);
     Value *lenU64 = after.CreateZExtOrTrunc(after.CreateFreeze(len), u64);
+    const auto *constLen = dyn_cast<ConstantInt>(len);
+    const uint64_t knownLen = constLen ? constLen->getZExtValue() : 0;
+    const bool need8 = !constLen || knownLen >= 8;
+    const bool need1 = !constLen || (knownLen > 0 && knownLen < 8);
     if (auto *transfer = dyn_cast<MemTransferInst>(mem)) {
-      unsigned readId = emitter.site("valueread", function, location->getLine(), location->getColumn(), -1,
-        false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, transfer->getRawSource());
+      unsigned readId8 = need8 ? emitter.site("valueread", function, location->getLine(), location->getColumn(), -1,
+        false, mem->isVolatile(), 8, "", "", "", false, "", "", 0, transfer->getRawSource()) : 0;
+      unsigned readId1 = need1 ? emitter.site("valueread", function, location->getLine(), location->getColumn(), -1,
+        false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, transfer->getRawSource()) : 0;
       Value *srcAddr = after.CreatePtrToInt(after.CreateFreeze(transfer->getRawSource()), u64);
-      after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 4), ConstantInt::get(u32, readId), srcAddr, lenU64});
+      after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 4), ConstantInt::get(u32, readId8),
+        ConstantInt::get(u32, readId1), srcAddr, lenU64});
     }
-    unsigned writeId = emitter.site("valuewrite", function, location->getLine(), location->getColumn(), -1,
-      false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, dest);
+    unsigned writeId8 = need8 ? emitter.site("valuewrite", function, location->getLine(), location->getColumn(), -1,
+      false, mem->isVolatile(), 8, "", "", "", false, "", "", 0, dest) : 0;
+    unsigned writeId1 = need1 ? emitter.site("valuewrite", function, location->getLine(), location->getColumn(), -1,
+      false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, dest) : 0;
     Value *destAddr = after.CreatePtrToInt(after.CreateFreeze(dest), u64);
-    after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 5), ConstantInt::get(u32, writeId), destAddr, lenU64});
+    after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 5), ConstantInt::get(u32, writeId8),
+      ConstantInt::get(u32, writeId1), destAddr, lenU64});
     instrumentMemIntrinsicAtomicInit(module, function, mem, location, insertion, localTypes, config, hooks, emitter);
     return;
   } else if (wrappedVolatile) {

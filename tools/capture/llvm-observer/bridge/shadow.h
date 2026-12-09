@@ -265,6 +265,25 @@ static int live_alloc_take(uint64_t address, uint64_t *thread_out, uint64_t *seq
     return live_alloc_take_inner(address, 0, thread_out, sequence_out, domain_out, NULL, NULL) == 1;
 }
 
+// Generation-guarded retirement prevents a non-quarantined realloc from retiring a newer concurrent generation at the same address
+static int live_alloc_take_generation(uint64_t address, uint64_t expected_sequence) {
+    if (!address) return 0;
+    live_alloc_acquire();
+    int is_interior = 0;
+    struct live_alloc_entry *entry = live_alloc_find_locked(address, 0, &is_interior);
+    if (!entry || is_interior || entry->state != 1U ||
+        (expected_sequence != 0U && entry->sequence != expected_sequence)) {
+        live_alloc_release();
+        return 0;
+    }
+    entry->state = 2U;
+    if (entry->size > 0 && entry->bloomed == 0U) {
+        entry->bloomed = bloom_add_locked(entry->address, entry->size);
+    }
+    live_alloc_release();
+    return 1;
+}
+
 static int heap_shadow_find_freed_overlap(uint64_t address, uint64_t width,
                                           uint64_t *thread_out, uint64_t *sequence_out, uint64_t *overlap_addr_out) {
     if (!address || !width || !page_may_have_freed(address, width)) return 0;

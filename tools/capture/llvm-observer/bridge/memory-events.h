@@ -43,27 +43,46 @@ void __wl_record_memory(uint32_t kind, uint32_t id, uint32_t width, uint64_t val
     errno = saved_errno;
 }
 
-void __wl_record_memrange(uint32_t kind, uint32_t id, uint64_t address, uint64_t length) {
+void __wl_record_memrange(uint32_t kind, uint32_t id8, uint32_t id1, uint64_t address, uint64_t length) {
+    if (!length) return;
     int saved_errno = errno;
-    if (!address || !length || !witness_probe_enter()) { errno = saved_errno; return; }
+    if (!address || !witness_probe_enter()) { errno = saved_errno; return; }
+    // Reject address + length overflow explicitly rather than wrapping or silently dropping
+    if (length > UINT64_MAX - address) {
+        witness_record_dropped();
+        witness_probe_leave();
+        errno = saved_errno;
+        return;
+    }
     uint32_t clamped = length > 4096U ? 4096U : (uint32_t)length;
     if (length > 4096U) witness_record_dropped();
-    char site[64];
-    char lang = id >= 2000000 ? 'r' : 'c';
+    const enum witness_kind ev_kind = kind == 4 ? WITNESS_READ : WITNESS_WRITE;
     const char *operation = kind == 4 ? "read" : "write";
-    if (format_site(site, sizeof(site), lang, operation, "addr", "1", id)) {
-        witness_event(kind == 4 ? WITNESS_READ : WITNESS_WRITE, site, 0, address);
-        if (clamped > 1U) {
-            uint32_t step = clamped <= 64U ? 1U : (clamped + 63U) / 64U;
-            for (uint32_t off = step; off < clamped; off += step) {
-                witness_event(kind == 4 ? WITNESS_READ : WITNESS_WRITE, site, 0, address + off);
+    char site[64];
+    if (clamped < 8U) {
+        char lang = id1 >= 2000000 ? 'r' : 'c';
+        if (id1 && format_site(site, sizeof(site), lang, operation, "addr", "1", id1)) {
+            for (uint32_t off = 0U; off < clamped; ++off) {
+                witness_event(ev_kind, site, 0, address + off);
             }
-            if ((clamped - 1U) % step != 0U) {
-                witness_event(kind == 4 ? WITNESS_READ : WITNESS_WRITE, site, 0, address + clamped - 1U);
-            }
+            check_runtime_uaf(site, address, clamped, kind == 4 ? 0U : 1U);
+        } else {
+            witness_record_dropped();
         }
-        check_runtime_uaf(site, address, clamped, kind == 4 ? 0U : 1U);
-    } else witness_record_dropped();
+    } else {
+        char lang = id8 >= 2000000 ? 'r' : 'c';
+        if (id8 && format_site(site, sizeof(site), lang, operation, "addr", "8", id8)) {
+            for (uint32_t off = 0U; off + 8U <= clamped; off += 8U) {
+                witness_event(ev_kind, site, 0, address + off);
+            }
+            if ((clamped & 7U) != 0U) {
+                witness_event(ev_kind, site, 0, address + (clamped - 8U));
+            }
+            check_runtime_uaf(site, address, clamped, kind == 4 ? 0U : 1U);
+        } else {
+            witness_record_dropped();
+        }
+    }
     witness_probe_leave();
     errno = saved_errno;
 }

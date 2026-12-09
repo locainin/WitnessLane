@@ -488,7 +488,10 @@ void instrumentRustGlobalAllocatorCalls(Module &module, const ObserverConfig &co
       }
       if (!normalAfter) continue;
       if (op == RustAllocatorOp::Alloc) {
+        IRBuilder<> before(call);
+        before.CreateCall(hooks.rustDirectEnter);
         IRBuilder<> after(normalAfter);
+        after.CreateCall(hooks.rustDirectLeave);
         Value *address = after.CreatePtrToInt(after.CreateFreeze(call), hooks.u64);
         Value *size = after.CreateFreeze(call->getArgOperand(0));
         Value *alignment = after.CreateFreeze(call->getArgOperand(1));
@@ -499,7 +502,9 @@ void instrumentRustGlobalAllocatorCalls(Module &module, const ObserverConfig &co
         Value *size = before.CreateFreeze(call->getArgOperand(1));
         Value *alignment = before.CreateFreeze(call->getArgOperand(2));
         Value *attempt = before.CreateCall(hooks.rustHeapFreeAttempt, {address, size, alignment});
+        before.CreateCall(hooks.rustDirectEnter);
         IRBuilder<> after(normalAfter);
+        after.CreateCall(hooks.rustDirectLeave);
         after.CreateCall(hooks.rustHeapFreeComplete, {attempt});
       } else if (op == RustAllocatorOp::Realloc) {
         IRBuilder<> before(call);
@@ -507,7 +512,9 @@ void instrumentRustGlobalAllocatorCalls(Module &module, const ObserverConfig &co
         Value *oldSize = before.CreateFreeze(call->getArgOperand(1));
         Value *alignment = before.CreateFreeze(call->getArgOperand(2));
         Value *attempt = before.CreateCall(hooks.rustHeapReallocAttempt, {oldAddress, oldSize, alignment});
+        before.CreateCall(hooks.rustDirectEnter);
         IRBuilder<> after(normalAfter);
+        after.CreateCall(hooks.rustDirectLeave);
         Value *newAddress = after.CreatePtrToInt(after.CreateFreeze(call), hooks.u64);
         Value *newSize = after.CreateFreeze(call->getArgOperand(3));
         after.CreateCall(hooks.rustHeapReallocResult, {attempt, newAddress, newSize, alignment});

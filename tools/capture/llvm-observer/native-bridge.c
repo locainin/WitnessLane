@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #if defined(__GLIBC__)
@@ -38,10 +39,18 @@ extern void __real_free(void *);
 
 // Prototypes for compiler-inserted observer bridge entrypoints
 void __wl_heap_direct_enter(void);
+void __wl_rust_direct_enter(void);
+void __wl_rust_direct_leave(void);
 void __wl_rust_alloc_guard_enter(void);
 void __wl_rust_alloc_guard_leave(void);
 int __wl_rust_quarantine_dealloc(uint64_t address, uint64_t size);
-void __wl_record_memrange(uint32_t kind, uint32_t id, uint64_t address, uint64_t length);
+void __wl_rust_global_alloc(uint64_t address, uint64_t size, uint64_t alignment);
+uint64_t __wl_rust_global_realloc_attempt(uint64_t address, uint64_t old_size, uint64_t alignment);
+void __wl_rust_global_realloc_result(uint64_t attempt_sequence, uint64_t old_address, uint64_t new_address,
+                                     uint64_t new_size, uint64_t alignment);
+uint64_t __wl_rust_global_dealloc_attempt(uint64_t address, uint64_t size, uint64_t alignment);
+void __wl_rust_global_dealloc_complete(uint64_t attempt_sequence);
+void __wl_record_memrange(uint32_t kind, uint32_t id8, uint32_t id1, uint64_t address, uint64_t length);
 #if defined(WL_LINK_WRAP_MALLOC) || defined(__CPPCHECK__)
 void *__wrap_malloc(size_t size);
 void *__wrap_calloc(size_t count, size_t size);
@@ -73,9 +82,6 @@ uint64_t __wl_rust_heap_free_attempt(uint64_t address, uint64_t size, uint64_t a
 void __wl_rust_heap_free_complete(uint64_t attempt_sequence);
 uint64_t __wl_rust_heap_realloc_attempt(uint64_t address, uint64_t old_size, uint64_t alignment);
 void __wl_rust_heap_realloc_result(uint64_t attempt_sequence, uint64_t new_address, uint64_t new_size, uint64_t alignment);
-void __wl_rust_untracked_alloc(uint64_t address);
-void __wl_rust_untracked_alloc_sized(uint64_t address, uint64_t size);
-void __wl_rust_untracked_dealloc(uint64_t address);
 void __wl_heap_access(uint32_t id, uint64_t address, uint64_t allocation_sequence,
                       uint32_t width, uint32_t mode, uint32_t atomic, uint32_t language);
 void __wl_heap_transfer_access(uint32_t id, uint64_t address, uint64_t allocation_sequence,

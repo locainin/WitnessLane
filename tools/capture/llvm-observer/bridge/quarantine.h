@@ -15,10 +15,14 @@ static _Thread_local int wl_in_malloc_wrap;
 
 static _Thread_local uint64_t rust_alloc_sites;
 static _Thread_local int wl_direct_c_heap;
+static _Thread_local int wl_direct_rust_heap;
 static _Thread_local int wl_in_rust_alloc;
 static _Thread_local uint64_t wl_last_heap_access_addr;
 static _Thread_local uint64_t wl_realloc_resolved_addr;
 static _Thread_local uint64_t wl_realloc_resolved_seq;
+static _Thread_local uint64_t wl_rust_realloc_old_addr;
+static _Thread_local uint64_t wl_rust_realloc_old_seq;
+static _Thread_local uint64_t wl_rust_global_realloc_old_seq;
 
 #if defined(WL_LINK_WRAP_MALLOC) || defined(__CPPCHECK__)
 static void quarantine_detach_locked(const void *ptr) {
@@ -127,6 +131,14 @@ static void quarantine_detach(const void *ptr) {
 
 void __wl_heap_direct_enter(void) {
     ++wl_direct_c_heap;
+}
+
+void __wl_rust_direct_enter(void) {
+    ++wl_direct_rust_heap;
+}
+
+void __wl_rust_direct_leave(void) {
+    if (wl_direct_rust_heap > 0) --wl_direct_rust_heap;
 }
 
 void __wl_rust_alloc_guard_enter(void) {

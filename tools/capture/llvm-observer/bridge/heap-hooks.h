@@ -282,7 +282,7 @@ uint64_t __wl_heap_realloc_result(uint32_t free_id, uint32_t alloc_id, uint64_t 
             witness_heap_free_complete(site, attempt_sequence,
                 old_address && address ? WITNESS_REALLOC_RELEASED : WITNESS_REALLOC_RETAINED);
         } else witness_record_dropped();
-        if (old_address && address) (void)live_alloc_take(old_address, NULL, NULL, NULL);
+        if (old_address && address) (void)live_alloc_take_generation(old_address, old_sequence);
     }
     if (address) {
         live_alloc_clear_range(address, size);
@@ -327,11 +327,11 @@ void __wl_rust_heap_allocate(uint64_t address, uint64_t size, uint64_t alignment
 
 uint64_t __wl_rust_heap_free_attempt(uint64_t address, uint64_t size, uint64_t alignment) {
     uint32_t id = (uint32_t)(rust_alloc_sites & 0xffffffffU);
+    if (!id || !address || !valid_rust_layout(size, alignment)) return 0;
     uint64_t live_thread = 0;
     uint64_t live_sequence = 0;
     enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
     int live_found = live_alloc_take_inner(address, 1, &live_thread, &live_sequence, &live_domain, NULL, NULL);
-    if (!id || !address || !valid_rust_layout(size, alignment)) return 0;
     int saved_errno = errno;
     if (!witness_probe_enter()) { errno = saved_errno; return 0; }
     uint64_t self = witness_thread_id();
@@ -362,26 +362,156 @@ void __wl_rust_heap_free_complete(uint64_t attempt_sequence) {
 }
 
 uint64_t __wl_rust_heap_realloc_attempt(uint64_t address, uint64_t old_size, uint64_t alignment) {
-    return __wl_rust_heap_free_attempt(address, old_size, alignment);
+    wl_rust_realloc_old_addr = 0;
+    wl_rust_realloc_old_seq = 0;
+    uint32_t id = (uint32_t)(rust_alloc_sites & 0xffffffffU);
+    if (!id || !address || !valid_rust_layout(old_size, alignment)) return 0;
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return 0; }
+    uint64_t live_thread = 0;
+    uint64_t live_sequence = 0;
+    enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
+    // Peek without retiring yet so a failed (OOM) realloc leaves the old generation live in live_allocs
+    int live_found = live_alloc_peek_any(address, 1, &live_thread, &live_sequence, &live_domain, NULL, NULL);
+    uint64_t self = witness_thread_id();
+    uint64_t resolved = live_found ? live_sequence : 0;
+    uint64_t resolved_thread = live_found && live_thread != self ? live_thread : 0;
+    wl_rust_realloc_old_addr = address;
+    wl_rust_realloc_old_seq = live_found == 1 ? live_sequence : 0;
+    uint64_t sequence = 0;
+    char site[64];
+    if (heap_site(site, sizeof(site), "free", id, 1)) {
+        sequence = witness_heap_free_attempt_layout(site, address, resolved, resolved_thread, old_size, alignment,
+            WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL, 0, WITNESS_FREE_ATTEMPT);
+    } else witness_record_dropped();
+    witness_probe_leave();
+    errno = saved_errno;
+    return sequence;
 }
 
 void __wl_rust_heap_realloc_result(uint64_t attempt_sequence, uint64_t new_address, uint64_t new_size, uint64_t alignment) {
+    uint64_t old_address = wl_rust_realloc_old_addr;
+    uint64_t old_seq = wl_rust_realloc_old_seq;
+    wl_rust_realloc_old_addr = 0;
+    wl_rust_realloc_old_seq = 0;
     if (!new_address) return;
+    if (old_address && old_address != new_address) {
+        (void)live_alloc_take_generation(old_address, old_seq);
+    }
     __wl_rust_heap_free_complete(attempt_sequence);
     __wl_rust_heap_allocate(new_address, new_size, alignment);
 }
 
-// Keep live_allocs coherent across unobserved allocations and frees inside prebuilt libstd
-void __wl_rust_untracked_alloc(uint64_t address) {
-    if (address) live_alloc_clear_range(address, 1U);
+// GlobalAlloc hooks cover prebuilt liballoc/libstd allocations outside immediate IR-instrumented calls
+void __wl_rust_global_alloc(uint64_t address, uint64_t size, uint64_t alignment) {
+    if (!address) return;
+    live_alloc_clear_range(address, size > 0U ? size : 1U);
+    if (wl_direct_rust_heap > 0 && (uint32_t)(rust_alloc_sites >> 32) != 0U) return;
+    if (!size || !valid_rust_layout(size, alignment) || wl_in_rust_alloc > 0 || !witness_thread_registered()) return;
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return; }
+    uint64_t sequence = witness_heap_allocate_layout("wl-wrap-heap-alloc", address, size, alignment, WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL);
+    if (sequence && !transfer_lost) {
+        live_alloc_insert_sized(address, size, witness_thread_id(), sequence, WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL);
+    }
+    witness_probe_leave();
+    errno = saved_errno;
 }
 
-void __wl_rust_untracked_alloc_sized(uint64_t address, uint64_t size) {
-    if (address) live_alloc_clear_range(address, size > 0U ? size : 1U);
+uint64_t __wl_rust_global_realloc_attempt(uint64_t address, uint64_t old_size, uint64_t alignment) {
+    wl_rust_global_realloc_old_seq = 0;
+    if (wl_direct_rust_heap > 0 && (uint32_t)(rust_alloc_sites & 0xffffffffU) != 0U) return 0;
+    if (!address || !old_size || !valid_rust_layout(old_size, alignment) || wl_in_rust_alloc > 0 || !witness_thread_registered()) return 0;
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return 0; }
+    uint64_t live_thread = 0;
+    uint64_t live_seq = 0;
+    enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
+    int found = live_alloc_peek_any(address, 1, &live_thread, &live_seq, &live_domain, NULL, NULL);
+    uint64_t self = witness_thread_id();
+    uint64_t rseq = found ? live_seq : 0;
+    uint64_t rthr = (found && live_thread != self) ? live_thread : 0;
+    wl_rust_global_realloc_old_seq = found == 1 ? live_seq : 0;
+    uint64_t sequence = 0;
+    if (found) {
+        sequence = witness_heap_free_attempt_layout("wl-wrap-heap-free", address, rseq, rthr, old_size, alignment,
+            WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL, 0, WITNESS_REALLOC_ATTEMPT);
+    }
+    witness_probe_leave();
+    errno = saved_errno;
+    return sequence;
 }
 
-void __wl_rust_untracked_dealloc(uint64_t address) {
-    if (address) live_alloc_clear_if_live(address);
+void __wl_rust_global_realloc_result(uint64_t attempt_sequence, uint64_t old_address, uint64_t new_address,
+                                     uint64_t new_size, uint64_t alignment) {
+    uint64_t old_seq = wl_rust_global_realloc_old_seq;
+    wl_rust_global_realloc_old_seq = 0;
+    if (new_address) live_alloc_clear_range(new_address, new_size > 0U ? new_size : 1U);
+    if (wl_direct_rust_heap > 0 && ((uint32_t)(rust_alloc_sites >> 32) != 0U || (uint32_t)(rust_alloc_sites & 0xffffffffU) != 0U)) {
+        // Transition old_address to freed+bloom before __wl_rust_quarantine_dealloc holds it
+        if (old_address && new_address && new_address != old_address) {
+            (void)live_alloc_take_generation(old_address, wl_rust_realloc_old_seq);
+        }
+        return;
+    }
+    if (wl_in_rust_alloc > 0 || !witness_thread_registered()) {
+        if (old_address && new_address && new_address != old_address) {
+            (void)live_alloc_take_generation(old_address, old_seq);
+        }
+        return;
+    }
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return; }
+    if (attempt_sequence) {
+        witness_heap_free_complete("wl-wrap-heap-free", attempt_sequence,
+            (old_address && new_address) ? WITNESS_REALLOC_RELEASED : WITNESS_REALLOC_RETAINED);
+    }
+    if (old_address && new_address) {
+        (void)live_alloc_take_generation(old_address, old_seq);
+    }
+    if (new_address && new_size && valid_rust_layout(new_size, alignment)) {
+        live_alloc_clear_range(new_address, new_size);
+        uint64_t sequence = witness_heap_allocate_layout("wl-wrap-heap-alloc", new_address, new_size, alignment,
+            WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL);
+        if (sequence && !transfer_lost) {
+            live_alloc_insert_sized(new_address, new_size, witness_thread_id(), sequence, WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL);
+        }
+    }
+    witness_probe_leave();
+    errno = saved_errno;
+}
+
+uint64_t __wl_rust_global_dealloc_attempt(uint64_t address, uint64_t size, uint64_t alignment) {
+    if (wl_direct_rust_heap > 0 && (uint32_t)(rust_alloc_sites & 0xffffffffU) != 0U) return 0;
+    if (!address || !size || !valid_rust_layout(size, alignment) || wl_in_rust_alloc > 0 || !witness_thread_registered()) return 0;
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return 0; }
+    uint64_t live_thread = 0;
+    uint64_t live_seq = 0;
+    enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
+    int found = live_alloc_take_inner(address, 1, &live_thread, &live_seq, &live_domain, NULL, NULL);
+    uint64_t self = witness_thread_id();
+    uint64_t rseq = found ? live_seq : 0;
+    uint64_t rthr = (found && live_thread != self) ? live_thread : 0;
+    uint64_t sequence = 0;
+    if (found) {
+        sequence = witness_heap_free_attempt_layout("wl-wrap-heap-free", address, rseq, rthr, size, alignment,
+            WITNESS_HEAP_ALLOCATOR_RUST_GLOBAL, 0, WITNESS_FREE_ATTEMPT);
+    } else if (is_current_thread_stack_addr(address)) {
+        sequence = witness_heap_non_heap_free_attempt("wl-wrap-heap-free", address, 1U, 1);
+    }
+    witness_probe_leave();
+    errno = saved_errno;
+    return sequence;
+}
+
+void __wl_rust_global_dealloc_complete(uint64_t attempt_sequence) {
+    if (!attempt_sequence || !witness_thread_registered()) return;
+    int saved_errno = errno;
+    if (!witness_probe_enter()) { errno = saved_errno; return; }
+    witness_heap_free_complete("wl-wrap-heap-free", attempt_sequence, WITNESS_RELEASE_OBSERVED);
+    witness_probe_leave();
+    errno = saved_errno;
 }
 
 void __wl_heap_access(uint32_t id, uint64_t address, uint64_t allocation_sequence,

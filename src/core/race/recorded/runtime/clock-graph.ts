@@ -4,7 +4,7 @@
 import type { NativeObservation } from "../../../journal/records";
 import { HB_MAX_THREADS } from "../../../limits";
 import type { EventClock } from "../../native/coherence";
-import type { TraceEvent, ValidatedTrace } from "../../../trace";
+import type { ValidatedTrace } from "../../../trace";
 
 const MAX_THREADS = HB_MAX_THREADS;
 
@@ -178,19 +178,19 @@ export function computePrefixCutoffNs(
   for (const thread of threadNodes.keys()) {
     if (thread.startsWith("native:")) return undefined;
   }
-  const endedThreads = new Set(
-    trace.orderedEvents.filter((event: TraceEvent) => event.kind === "threadend").map((event) => event.threadId),
-  );
+  const endedThreads = new Set<string>();
+  const maxTsByThread = new Map<string, ProcessTimestampNs>();
+  for (const event of trace.orderedEvents) {
+    if (event.kind === "threadend") endedThreads.add(event.threadId);
+    const ts = asProcessTimestampNs(event.timestampNs);
+    const prev = maxTsByThread.get(event.threadId);
+    if (prev === undefined || ts > prev) maxTsByThread.set(event.threadId, ts);
+  }
   let prefixCutoffNs: ProcessTimestampNs | null = null;
   for (const thread of trace.bundle.threads) {
     if (endedThreads.has(thread.id)) continue;
-    let maxTs: ProcessTimestampNs | null = null;
-    for (const event of trace.orderedEvents) {
-      if (event.threadId !== thread.id) continue;
-      const ts = asProcessTimestampNs(event.timestampNs);
-      if (maxTs === null || ts > maxTs) maxTs = ts;
-    }
-    if (maxTs === null) return undefined;
+    const maxTs = maxTsByThread.get(thread.id);
+    if (maxTs === undefined) return undefined;
     if (prefixCutoffNs === null || maxTs < prefixCutoffNs) prefixCutoffNs = maxTs;
   }
   return prefixCutoffNs;

@@ -44,6 +44,11 @@ export function projectHeapEvidence(trace: ValidatedTrace, channels?: RawCapture
   const graph = orderingGraph(trace, raw, evidence, {
     includePrivateJoins: true, includeBarriers: true, includeAtomics: true,
   });
+  if (graph.omissions?.some((o) => o.kind === "cycle")) {
+    const checks: Partial<Record<HeapRuleId, Outcome>> = {};
+    for (const id of heapCheckIds) checks[id] = unavailable("incomplete", "Synchronization ordering contained a cycle and could not be validated.");
+    return { checks };
+  }
   const bound = channels || evidence || "envelope" in trace ? matchedNativeHeapEvents(trace, raw?.events) : null;
   let orders = graph.anchors.size ? nativeAccessEvidence(trace, raw, evidence)?.observationOrders : undefined;
   const intactChannels = hasIntactRawChannels(trace, raw);

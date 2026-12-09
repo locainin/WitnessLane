@@ -1,10 +1,10 @@
 // Infers sound atomic release -> acquire synchronizes-with edges from recorded observations
 // Fails closed on mixed-size atomics, ambiguous writers, uneliminated initial values, release sequences, and cycles
 
-import { HB_MAX_ATOMIC_CHECKS, HB_MAX_ATOMIC_EDGES } from "../../../limits";
+import { HB_ATOMIC_FIXPOINT_ROUNDS, HB_MAX_ATOMIC_CHECKS, HB_MAX_ATOMIC_EDGES } from "../../../limits";
 import { clockPrecedes, type EventClock } from "../../native/coherence";
 import type { TraceEvent, ValidatedTrace } from "../../../trace";
-import { pushMap } from "./clock-graph";
+import { addEdge, computeClocks, pushMap } from "./clock-graph";
 
 const MAX_ATOMIC_EDGES = HB_MAX_ATOMIC_EDGES;
 const MAX_ATOMIC_CHECKS = HB_MAX_ATOMIC_CHECKS;
@@ -20,6 +20,8 @@ interface AtomicWrite {
   readonly value: string;
   readonly isAtomic: boolean;
   readonly isRelease: boolean;
+  readonly isRmw: boolean;
+  readonly isAcquire: boolean;
 }
 
 interface AtomicAcquire {
@@ -51,12 +53,13 @@ function classifyMemorySync(event: TraceEvent): {
   if (event.kind === "valuewrite" && event.value !== null) {
     const isAtomic = event.memory.atomicity === "atomic";
     const isRelease = isAtomic && !!event.memory.order && RELEASE_ORDERS.has(event.memory.order);
-    out.write = { id: event.id, thread: event.threadId, address, width, value: event.value, isAtomic, isRelease };
+    out.write = { id: event.id, thread: event.threadId, address, width, value: event.value, isAtomic, isRelease, isRmw: false, isAcquire: false };
   } else if (event.kind === "valueread" && event.value !== null) {
     if (event.memory.atomicity === "atomic" && event.memory.order && ACQUIRE_ORDERS.has(event.memory.order)) {
       out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
     }
   } else if (event.kind === "atomicrmw" && event.rmw) {
+    const isAcquire = ACQUIRE_ORDERS.has(event.rmw.order);
     out.write = {
       id: event.id,
       thread: event.threadId,
@@ -65,11 +68,15 @@ function classifyMemorySync(event: TraceEvent): {
       value: event.rmw.result,
       isAtomic: true,
       isRelease: RELEASE_ORDERS.has(event.rmw.order),
+      isRmw: true,
+      isAcquire,
     };
-    if (event.value !== null && ACQUIRE_ORDERS.has(event.rmw.order)) {
+    if (event.value !== null && isAcquire) {
       out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
     }
   } else if (event.kind === "atomiccompareexchange" && event.atomic) {
+    const loadOrder = event.atomic.success ? event.atomic.successOrder : event.atomic.failureOrder;
+    const isAcquire = ACQUIRE_ORDERS.has(loadOrder);
     if (event.atomic.success) {
       out.write = {
         id: event.id,
@@ -79,13 +86,12 @@ function classifyMemorySync(event: TraceEvent): {
         value: event.atomic.desired,
         isAtomic: true,
         isRelease: RELEASE_ORDERS.has(event.atomic.successOrder),
+        isRmw: true,
+        isAcquire,
       };
     }
-    if (event.value !== null) {
-      const loadOrder = event.atomic.success ? event.atomic.successOrder : event.atomic.failureOrder;
-      if (ACQUIRE_ORDERS.has(loadOrder)) {
-        out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
-      }
+    if (event.value !== null && isAcquire) {
+      out.acquire = { id: event.id, thread: event.threadId, address, width, value: event.value };
     }
   }
   return out;
@@ -202,8 +208,13 @@ export function inferAtomicSyncEdges(
     const sameThreadMatches = viableMatches.filter((w) => w.thread === acq.thread);
 
     if (crossThreadReleases.length === 0) {
-      // Unmodeled C11/C++20 release sequence: an atomic non-release write that does not strictly precede a cross-thread release
-      const possibleReleaseSeq = crossThreadNonReleases.some((w) => {
+      // Unmodeled C11/C++20 release sequence — cross-thread atomic non-release writes or same-thread
+      // non-acquire RMWs that could extend a cross-thread release sequence without already synchronizing
+      const candidateSeqWrites = [
+        ...crossThreadNonReleases,
+        ...sameThreadMatches.filter((w) => w.isRmw && !w.isAcquire),
+      ];
+      const possibleReleaseSeq = candidateSeqWrites.some((w) => {
         if (!w.isAtomic) return false;
         const wClock = baseClocks.get(w.id)!;
         for (const [relThread, relList] of idx.releasesByThread) {
@@ -231,4 +242,54 @@ export function inferAtomicSyncEdges(
     atomicEdges.push([crossThreadReleases[0]!.id, acq.id]);
   }
   return atomicEdges;
+}
+
+export type AtomicFixpointResult =
+  | { readonly kind: "converged"; readonly clocks: Map<string, EventClock>; readonly edges: readonly [string, string][] }
+  | { readonly kind: "exhausted"; readonly clocks: Map<string, EventClock>; readonly edges: readonly [string, string][] }
+  | { readonly kind: "inconsistent" }
+  | { readonly kind: "unavailable" };
+
+// Iterates sound atomic release -> acquire inference to an explicit fixed point
+// Never treats reaching HB_ATOMIC_FIXPOINT_ROUNDS with new edges as converged
+export function runAtomicSyncFixpoint(
+  trace: ValidatedTrace,
+  nodes: ReadonlyMap<string, { readonly thread: string }>,
+  threadIndex: ReadonlyMap<string, number>,
+  edges: Map<string, Set<string>>,
+  eventsPrefixTruncated: boolean,
+  maxRounds: number = HB_ATOMIC_FIXPOINT_ROUNDS,
+): AtomicFixpointResult {
+  let clocks = computeClocks(nodes, threadIndex, edges);
+  if (!clocks) return { kind: "inconsistent" };
+  const inferred = new Set<string>();
+  const addedEdges: [string, string][] = [];
+  for (let round = 0; round < maxRounds; round++) {
+    const atomicEdges = inferAtomicSyncEdges(trace, clocks, eventsPrefixTruncated);
+    if (!atomicEdges) return { kind: "unavailable" };
+    let added = 0;
+    for (const [src, dst] of atomicEdges) {
+      if (!nodes.has(src) || !nodes.has(dst) || src === dst) continue;
+      const key = `${src}->${dst}`;
+      if (inferred.has(key)) continue;
+      inferred.add(key);
+      addEdge(edges, src, dst);
+      addedEdges.push([src, dst]);
+      added++;
+    }
+    if (added === 0) return { kind: "converged", clocks, edges: addedEdges };
+    const updated = computeClocks(nodes, threadIndex, edges);
+    if (!updated) return { kind: "inconsistent" };
+    clocks = updated;
+  }
+  // Final verification pass: distinguish exact convergence on the last round from budget exhaustion
+  const verify = inferAtomicSyncEdges(trace, clocks, eventsPrefixTruncated);
+  if (!verify) return { kind: "unavailable" };
+  for (const [src, dst] of verify) {
+    if (!nodes.has(src) || !nodes.has(dst) || src === dst) continue;
+    if (!inferred.has(`${src}->${dst}`)) {
+      return { kind: "exhausted", clocks, edges: addedEdges };
+    }
+  }
+  return { kind: "converged", clocks, edges: addedEdges };
 }

@@ -2,7 +2,7 @@
 // Missing ordering evidence leaves the remaining pairs unassessed
 
 import { HB_MAX_EDGES, HB_MAX_THREADS } from "../../limits";
-import { orderingPath, type OrderingGraph } from "../../ordering/graph";
+import { orderingReach, type OrderingGraph } from "../../ordering/graph";
 import type { NativeAccess } from "../native/model";
 import { forEachAddressOverlap } from "../native/pairs";
 import type { ValidatedTrace } from "../../trace";
@@ -151,9 +151,9 @@ export function orderedAddressPairs(trace: ValidatedTrace, graph: OrderingGraph)
         if (withoutMutex) {
           if (!dagReaches(withoutMutex, from, to)) mutexOrdered = true;
         } else if (budget.remaining > 0) {
-          const path = orderingPath(qualifiedGraph, from, to, budget);
-          if (budget.remaining < 0) return false;
-          if (path?.some((step) => step.kind === "mutex-handoff")) mutexOrdered = true;
+          const reach = orderingReach(qualifiedGraph, from, to, budget);
+          if (reach.kind === "unknown") return false;
+          if (reach.kind === "ordered" && reach.path.some((step) => step.kind === "mutex-handoff")) mutexOrdered = true;
         }
       }
       return true;
@@ -163,12 +163,17 @@ export function orderedAddressPairs(trace: ValidatedTrace, graph: OrderingGraph)
   const budget = { remaining: 250_000 };
   const complete = forEachAddressOverlap(accesses, (first, second) => {
     if (--budget.remaining < 0) return false;
-    const path = orderingPath(qualifiedGraph, first.id, second.id, budget) ??
-      (budget.remaining >= 0 ? orderingPath(qualifiedGraph, second.id, first.id, budget) : null);
-    if (budget.remaining < 0) return false;
-    if (path?.some((step) => step.kind === "thread-create" || step.kind === "thread-join" || step.kind === "mutex-handoff")) {
+    const forward = orderingReach(qualifiedGraph, first.id, second.id, budget);
+    if (forward.kind === "unknown") return false;
+    let steps = forward.kind === "ordered" ? forward.path : null;
+    if (!steps) {
+      const backward = orderingReach(qualifiedGraph, second.id, first.id, budget);
+      if (backward.kind === "unknown") return false;
+      if (backward.kind === "ordered") steps = backward.path;
+    }
+    if (steps?.some((step) => step.kind === "thread-create" || step.kind === "thread-join" || step.kind === "mutex-handoff")) {
       count++;
-      if (path.some((step) => step.kind === "mutex-handoff")) mutexOrdered = true;
+      if (steps.some((step) => step.kind === "mutex-handoff")) mutexOrdered = true;
     }
     return true;
   });

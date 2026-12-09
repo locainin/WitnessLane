@@ -10,10 +10,9 @@ import type { NativeRaceFinding } from "../native/model";
 import { forEachRacePair, racePairOverlap } from "../native/pairs";
 import type { NativeRecordingBundle } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
-import { HB_ATOMIC_FIXPOINT_ROUNDS } from "../../limits";
-import { addEdge, buildRuntimeGraph, computeClocks, computePrefixCutoffNs } from "./runtime/clock-graph";
+import { buildRuntimeGraph, computePrefixCutoffNs } from "./runtime/clock-graph";
 import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges } from "./runtime/sync-edges";
-import { inferAtomicSyncEdges } from "./runtime/atomic-sync";
+import { runAtomicSyncFixpoint } from "./runtime/atomic-sync";
 import { collectRuntimeAccesses } from "./runtime/storage-access";
 
 const MAX_FINDINGS = 1024;
@@ -78,29 +77,10 @@ export function analyzeRuntimeDataRaces(
   if (!addMutexSyncEdges(journal.records, graph)) return null;
   if (!addBarrierSyncEdges(trace, channels, graph)) return null;
 
-  // Pass 1: base vector clocks from thread, mutex, and barrier synchronization
-  const baseClocks = computeClocks(graph.nodes, graph.threadIndex, graph.edges);
-  if (!baseClocks) return null;
-
-  // Pass 2+: iterate sound atomic release -> acquire inference to a bounded fixpoint (fail closed on cycles)
-  let clocks = baseClocks;
-  const inferredAtomics = new Set<string>();
-  for (let round = 0; round < HB_ATOMIC_FIXPOINT_ROUNDS; round++) {
-    const atomicEdges = inferAtomicSyncEdges(trace, clocks, eventsPrefixTruncated);
-    if (!atomicEdges) return null;
-    let added = 0;
-    for (const [src, dst] of atomicEdges) {
-      const key = `${src}->${dst}`;
-      if (inferredAtomics.has(key)) continue;
-      inferredAtomics.add(key);
-      addEdge(graph.edges, src, dst);
-      added++;
-    }
-    if (added === 0) break;
-    const updated = computeClocks(graph.nodes, graph.threadIndex, graph.edges);
-    if (!updated) return null;
-    clocks = updated;
-  }
+  // Compute vector clocks and iterate sound atomic release -> acquire inference to an explicit fixed point
+  const fixpoint = runAtomicSyncFixpoint(trace, graph.nodes, graph.threadIndex, graph.edges, eventsPrefixTruncated);
+  if (fixpoint.kind !== "converged") return null;
+  const clocks = fixpoint.clocks;
 
   const prefixCutoffNs = eventsPrefixTruncated ? computePrefixCutoffNs(trace, graph.threadNodes) : null;
   if (prefixCutoffNs === undefined) return null;

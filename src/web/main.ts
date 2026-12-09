@@ -347,12 +347,17 @@ recordingFile.addEventListener("change", () => {
   });
 });
 
-function embeddedText(node: HTMLElement): string {
+function embeddedBytes(node: HTMLElement): Uint8Array {
   const encoded = node.textContent ?? "";
   if (encoded.length > Math.ceil(MAX_RECORDING_DOCUMENT_BYTES / 3) * 4) throw new Error("Recording exceeds the storage limit.");
   const binary = atob(encoded);
   if (binary.length > MAX_RECORDING_DOCUMENT_BYTES) throw new Error("Recording exceeds the storage limit.");
-  return decodeRecording(Uint8Array.from(binary, (char) => char.charCodeAt(0)).buffer);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes.buffer as ArrayBuffer);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 inspect.addEventListener("click", () => scheduleInspection());
@@ -371,6 +376,25 @@ if (embedded) {
   }
   drawer.hidden = mapTab.hidden = inspect.hidden = true;
   dispatch({ type: "view/selected", view: "replay" });
-  const provenance = embedded.dataset["provenance"] === "supervised" ? "supervised" : "imported";
-  void importRecording("Local recording", () => embeddedText(embedded), provenance);
+  const expectedHash = embedded.dataset["provenanceSha256"];
+  const wantsSupervised = embedded.dataset["provenance"] === "supervised";
+  void (async () => {
+    let provenance: "imported" | "supervised" = "imported";
+    let text = "";
+    try {
+      const bytes = embeddedBytes(embedded);
+      text = decodeRecording(bytes.buffer as ArrayBuffer);
+      if (wantsSupervised) {
+        if (!expectedHash) {
+          provenance = "supervised";
+        } else if ((await sha256Hex(bytes)) === expectedHash) {
+          provenance = "supervised";
+        }
+      }
+    } catch (error) {
+      void importRecording("Local recording", () => { throw error; }, "imported");
+      return;
+    }
+    void importRecording("Local recording", () => text, provenance);
+  })();
 }

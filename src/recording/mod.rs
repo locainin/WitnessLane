@@ -5,3 +5,4 @@ pub mod archive;
 pub mod history;
 pub mod json;
 pub mod manifest;
+pub mod provenance_mac;

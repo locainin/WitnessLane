@@ -22,7 +22,7 @@ fn view_recording(path: &Path, supervised: bool) -> io::Result<()> {
     let open = if supervised {
         viewer::open_supervised
     } else {
-        viewer::open
+        viewer::open_verified
     };
     let html = open(path).map_err(|error| {
         if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)

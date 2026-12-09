@@ -452,6 +452,7 @@ fn publish_artifacts(input: PublishInput<'_>) -> io::Result<(PathBuf, Value)> {
         .map_err(io::Error::from)
         .map_err(fail)?;
     write_private(&artifact, &recording_bytes).map_err(fail)?;
+    let _ = crate::recording::provenance_mac::sign_recording(&artifact, &recording_bytes);
     let metadata = write_manifest(
         &input.run.retained,
         &ManifestInput {

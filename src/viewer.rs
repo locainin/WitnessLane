@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::recording::history::{MAX_MANIFEST, MAX_RECORDING};
+use crate::recording::provenance_mac::{ProvenanceMacStatus, verify_recording};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 
 pub(crate) mod companion;
 mod launch;
@@ -61,6 +63,12 @@ fn write_viewer_with_options(
             "Recording exceeds the storage limit",
         ));
     }
+    let provenance_attrs = if supervised {
+        let digest = format!("{:x}", Sha256::digest(&bytes));
+        format!(" data-provenance=\"supervised\" data-provenance-sha256=\"{digest}\"")
+    } else {
+        String::new()
+    };
     let replacements = [
         (
             "<script src=\"/theme-init.js\"></script>".to_owned(),
@@ -86,12 +94,7 @@ fn write_viewer_with_options(
         (
             "</body>".to_owned(),
             format!(
-                "<script id=\"embedded-recording\" type=\"application/octet-stream\"{}>{}</script><script id=\"embedded-analysis-worker\" type=\"application/octet-stream\">{}</script></body>",
-                if supervised {
-                    " data-provenance=\"supervised\""
-                } else {
-                    ""
-                },
+                "<script id=\"embedded-recording\" type=\"application/octet-stream\"{provenance_attrs}>{}</script><script id=\"embedded-analysis-worker\" type=\"application/octet-stream\">{}</script></body>",
                 STANDARD.encode(bytes),
                 STANDARD.encode(ANALYSIS_WORKER)
             ),
@@ -137,7 +140,20 @@ pub fn open(recording: &Path) -> io::Result<PathBuf> {
 ///
 /// Returns an error if the cache or viewer cannot be created or resolved
 pub fn open_supervised(recording: &Path) -> io::Result<PathBuf> {
-    open_with_provenance(recording, true)
+    let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
+    let supervised = !matches!(verify_recording(recording, &bytes), ProvenanceMacStatus::Invalid);
+    open_with_provenance(recording, supervised)
+}
+
+/// Creates and opens a cached standalone viewer, granting supervised provenance only when the recording's HMAC verifies
+///
+/// # Errors
+///
+/// Returns an error if the cache or viewer cannot be created or resolved
+pub fn open_verified(recording: &Path) -> io::Result<PathBuf> {
+    let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
+    let supervised = matches!(verify_recording(recording, &bytes), ProvenanceMacStatus::Verified);
+    open_with_provenance(recording, supervised)
 }
 
 fn open_with_provenance(recording: &Path, supervised: bool) -> io::Result<PathBuf> {

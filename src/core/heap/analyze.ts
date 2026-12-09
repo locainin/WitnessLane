@@ -164,6 +164,7 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
   const generationUnverified = (id: string): boolean => !!order.validationGap?.generations.has(id) ||
     (overlap?.status === "incomplete" && overlap.generations.has(id));
   const releases = new Map<string, Release[]>();
+  const creationByAttempt = new Map<string, readonly string[]>();
   for (const attempt of attempts) {
     if (attempt.heap.allocationId && generationUnverified(attempt.heap.allocationId)) continue;
     if (attempt.heap.address === "0" && attempt.heap.allocationId === null && attempt.heap.allocator === "c-malloc") {
@@ -180,9 +181,10 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
       continue;
     }
     if (attempt.heap.allocationId === null) {
-      // Even without static provenance, freeing a pointer strictly inside a currently live
-      // qualified libc allocation on a proved happens-before path is always an interior invalid free.
-      if (attempt.heap.allocator === "c-malloc" && attempt.heap.operation !== "realloc" &&
+      // Without provenance, inferring an interior pointer from a historical allocation is sound only when
+      // allocation and deallocation coverage are complete so unobserved frees/reuses cannot be missed.
+      if (input.coverage.allocations && input.coverage.deallocations &&
+          attempt.heap.allocator === "c-malloc" && attempt.heap.operation !== "realloc" &&
           attempt.heap.address !== "0" && attempt.siteId) {
         const pointer = BigInt(attempt.heap.address);
         let containing: { allocation: HeapAllocation; evidence: readonly string[] } | null = null;
@@ -236,6 +238,7 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
     }
     const creation = qualifiedPath(allocation.id, attempt.id, attempt.id, releaseBudget);
     if (!creation) { markAll("A release could not be ordered after its allocation."); continue; }
+    creationByAttempt.set(attempt.id, creation);
     invalidFree.evaluated++;
     doubled.evaluated++;
     const base = BigInt(allocation.heap.address);
@@ -302,14 +305,36 @@ export function analyzeHeapEvidence(value: unknown): HeapAnalysis {
     if (!local && qualifiedAttempts.has(attempt.id) && firstLocalAttempt(attempt.heap.allocationId, attempt)) {
       evaluated("double-free", attempt.id, false);
     }
-    for (const release of releases.get(attempt.heap.allocationId) ?? []) {
+    const allocReleases = releases.get(attempt.heap.allocationId) ?? [];
+    const releasedAttemptIds = new Set(allocReleases.map((r) => r.attempt.id));
+    const attemptCompletion = completionByAttempt.get(attempt.id);
+    const attemptIsNonRetainingRelease = qualifiedAttempts.has(attempt.id) &&
+      (attempt.heap.operation === "realloc"
+        ? attemptCompletion?.heap.released === true
+        : attemptCompletion?.heap.released !== false);
+    for (const release of allocReleases) {
       if (release.attempt.id === attempt.id) continue;
       if (doubleBudget.remaining < 0) { doubleBudget.firstUnassessed ??= attempt.id; break; }
       const after = path(release.completion.id, attempt.id, doubleBudget);
       if (doubleBudget.remaining < 0) { doubleBudget.firstUnassessed ??= attempt.id; break; }
       if (!after) {
-        if (!reaches(attempt.id, release.attempt.id, doubleBudget)) mark(doubled, "The order of release attempts is unavailable.");
+        if (reaches(attempt.id, release.attempt.id, doubleBudget)) {
+          if (doubleBudget.remaining < 0) { doubleBudget.firstUnassessed ??= attempt.id; break; }
+          continue;
+        }
         if (doubleBudget.remaining < 0) { doubleBudget.firstUnassessed ??= attempt.id; break; }
+        // Two distinct non-retaining releases of the same allocation generation are always a double-free,
+        // even when cross-thread synchronization between the releasing threads is unobserved.
+        if (attemptIsNonRetainingRelease) {
+          const bothCompleted = releasedAttemptIds.has(attempt.id);
+          if (!bothCompleted || release.attempt.id < attempt.id) {
+            recordDouble(attempt, allocation, release, creationByAttempt.get(attempt.id) ?? [allocation.id, attempt.id]);
+            evaluated("double-free", attempt.id, true, release.attempt.id);
+            break;
+          }
+          continue;
+        }
+        mark(doubled, "The order of release attempts is unavailable.");
         continue;
       }
       recordDouble(attempt, allocation, release, after);

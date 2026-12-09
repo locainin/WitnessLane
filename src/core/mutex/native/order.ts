@@ -31,7 +31,6 @@ function journalOrderMutexHandoffs(records: readonly NativeObservation[], pid: s
   const disqualified = new Set<string>();
   const owner = new Map<string, { tid: string; acquire: LockRecord; depth: number }>();
   const lastRelease = new Map<string, { owner: LockRecord; release: LockRecord; tid: string }>();
-  const pendingRelease = new Map<string, { owner: LockRecord; release: LockRecord }>();
   const edges: NativeMutexHandoff[] = [];
   let syntheticToken = 0;
 
@@ -80,18 +79,15 @@ function journalOrderMutexHandoffs(records: readonly NativeObservation[], pid: s
       held.depth--;
       if (held.depth === 0) {
         owner.delete(key);
-        pendingRelease.set(key, { owner: held.acquire, release: item });
         lastRelease.set(key, { owner: held.acquire, release: item, tid: item.tid });
       }
     } else if (item.kind === "lock-released") {
       if (item.status !== "0") { disqualified.add(key); continue; }
-      pendingRelease.delete(key);
     } else if (item.kind === "lock-release-failed" || item.kind === "lock-destroy-failed") {
       disqualified.add(key);
     } else if (item.kind === "lock-destroyed") {
       owner.delete(key);
       lastRelease.delete(key);
-      pendingRelease.delete(key);
     }
   }
   return edges.filter((edge) => !disqualified.has(`${edge.pid}:${edge.lockId}`));

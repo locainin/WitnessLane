@@ -8,6 +8,7 @@ import { parseNativeWaitReportCycles, type NativeWaitCycle } from "../../wait/na
 import { decodeNativeChannel, decodeNativeJournal, type NativeObservation } from "../../journal/records";
 import { matchesPthreadRecord } from "../../coverage/pthread";
 import { evidenceAuthority } from "../../authority";
+import { isWrappedMutexSite } from "../../trace/site-id";
 import type { ValidatedTrace } from "../../trace";
 import { parseUnambiguousJson } from "../../recording/input";
 
@@ -30,7 +31,7 @@ function custodyState(evidence?: MutexCustodyEvidence) {
   const closedUnlocks = new Set(evidence?.compilerObserver ? evidence.compilerInventory?.sites.flatMap((site) =>
     site.kind === "pthread" && (site.closedUnlockSite || (site.peerClosedSite && site.operation === "pthread_mutex_unlock")) ? [compilerSiteId(site)] : []) ?? [] : []);
   const hasWrapMutex = !!evidence?.compilerObserver &&
-    !!evidence.timeline?.siteMap.some((site) => site.id === "wl-wrap-mutex-lock");
+    !!evidence.timeline?.siteMap.some((site) => isWrappedMutexSite(site.id));
   const register = (item: NativeObservation): void => {
     if (item.kind !== "lock-created" || item.mode === "rust-std-mutex" || closedCreations.has(item.site)) return;
     // Process-wide link-time pthread interposition observes every pthread_mutex_* call in the process;

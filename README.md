@@ -151,15 +151,12 @@ cd WitnessLane
 
 ## Scope & Limitations
 
-- **Compiled-ahead-of-time C, Rust, and mixed C/Rust on Linux x86-64:** Native coverage covers application C and Rust source supplied to WitnessLane and compiled into the target **before the target starts** (standalone single-file FFI repros—not multi-crate workspaces, separately built libraries, runtime-generated code, or `dlopen` modules). When an unobserved module may affect a participating thread or object, dependent conclusions stay **Incomplete**.
-- **Positive defect witnesses vs. whole-process clean claims:**
-  - **Local positive witness (`Finding`):** In a directly supervised capture with a verified executable and build receipt and no observed process boundary, a complete local defect witness (generation-backed heap UAF/double-free/invalid-free, mutex misuse, frozen futex wait-cycle deadlock, or launch-closed native data race) reports **`Finding`**, with any remaining whole-process coverage gap noted alongside.
-  - **Whole-process clean claim (`No Counterexample`):** Claiming absence of counterexamples with full process coverage additionally requires verified `LD_AUDIT` loaded-object closure, untruncated channels, and compiler process-boundary coverage across every compiled unit. Otherwise checks without a finding remain **`Incomplete`** rather than claiming clean.
-  - **Imported recordings:** Offline/imported traces cannot authenticate their producer and withhold automatic findings (**`Process-Unproved`**) while keeping raw diagnostics inspectable.
-- **Supported primitives:** glibc `malloc`/`calloc`/`realloc`/`free` (nonzero `realloc` sizes; no custom `#[global_allocator]` or interposed allocators), standard Rust `std::alloc`, `pthread_create`/`join`/`detach`, `pthread_barrier_t`, private `pthread_mutex_t` (default, normal, error-checking, recursive), `std::sync::Mutex` (futex backend), and C/Rust atomics.
-- **Explicitly out of scope:**
-  - Stack-variable lifetimes (use-after-return / stack-use-after-scope) and general spatial bounds checking (buffer overflows)
-  - Application-level concurrency/protocol bugs: ABA, lost updates made with legal atomics, write skew, quorum violations, and stale authorization
-  - Starvation, livelock, and deadlocks involving unmodeled synchronization (`Condvar`, `RwLock`, channels, spinlocks)
-  - Schedule exploration / exhaustive interleaving search or claims about unobserved executions (single-run dynamic analysis; up to 128 threads in wait snapshots; `--deadline` 1–60s)
-- **Trust model:** The native target runs with your normal user permissions; the optional `--tsan-companion` runs isolated inside Linux Bubblewrap (`bwrap`).
+- **Single-file C, Rust, and mixed C/Rust on Linux x86-64:** WitnessLane instruments the C and Rust source you pass to `wl` (single-file FFI programs—not multi-crate workspaces, external prebuilt libraries, JIT code, or `dlopen` plugins).
+- **Verdicts:**
+  - **`Finding`** — WitnessLane caught and proved a concrete bug in this run.
+  - **`No Counterexample`** — The full run was observed cleanly and no bugs occurred in that execution.
+  - **`Incomplete`** — Part of the run couldn't be fully observed (such as an uninstrumented library or a full trace buffer), so WitnessLane won't falsely report it as clean.
+  - **`Process-Unproved`** — An imported recording opened offline; raw events stay viewable, while automatic verdicts are withheld.
+- **Supported primitives:** glibc `malloc`/`calloc`/`realloc`/`free` (nonzero `realloc` sizes; no custom `#[global_allocator]`), standard Rust `std::alloc`, `pthread_create`/`join`/`detach`, `pthread_barrier_t`, private `pthread_mutex_t` (default, normal, error-checking, recursive), `std::sync::Mutex`, and C/Rust atomics.
+- **Out of scope:** Stack use-after-return, buffer overflows, logic bugs made with valid atomics (ABA, lost updates, write skew), starvation/livelock, unmodeled sync (`Condvar`, `RwLock`, channels, spinlocks), and multi-schedule fuzzing (WitnessLane analyzes one real execution at a time, up to 128 threads in wait snapshots, `--deadline` 1–60s).
+- **Sandboxing:** The native target runs with your normal user permissions; the optional `--tsan-companion` runs isolated inside Linux Bubblewrap (`bwrap`).

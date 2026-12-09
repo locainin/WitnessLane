@@ -2,7 +2,7 @@
 // Does not infer a symbol, module, or completed call from the address
 
 import type { ValidatedTrace } from "../trace";
-import { parseUnambiguousJson } from "../recording/input";
+import { decodeRawRows } from "../recording/raw-rows";
 
 export function validIndirectCallRaw(trace: ValidatedTrace, raw: string | undefined): boolean {
   const events = trace.bundle.events.filter((event) => event.indirectCall);
@@ -11,15 +11,10 @@ export function validIndirectCallRaw(trace: ValidatedTrace, raw: string | undefi
   const threads = new Map(trace.bundle.threads.map((thread) => [thread.id, thread.nativeId]));
   const expected = new Map(events.map((event) => [`${threads.get(event.threadId)}:${event.sequence}`, event]));
   if (expected.size !== events.length) return false;
+  const decoded = decodeRawRows(raw, "skip-malformed");
+  if (decoded.mode === "error") return false;
   const seen = new Set<string>();
-  for (const line of raw.split("\n")) {
-    if (!line) continue;
-    let item: unknown;
-    try { item = parseUnambiguousJson(line); }
-    catch (error) {
-      if (error instanceof SyntaxError) continue;
-      throw error;
-    }
+  for (const item of decoded.rows) {
     if (!item || typeof item !== "object" || !("tid" in item) || !("seq" in item) ||
         typeof item.tid !== "string" || typeof item.seq !== "string") continue;
     const key = `${item.tid}:${item.seq}`;

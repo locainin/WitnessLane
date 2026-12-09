@@ -58,30 +58,13 @@ export function parseUnambiguousJson(text: string): unknown {
   return value;
 }
 
-interface ParsedEventsCacheEntry {
-  readonly raw: string;
-  readonly rows: readonly unknown[] | null;
-}
-const rawEventsChannelCache = new WeakMap<{ readonly text: string }, ParsedEventsCacheEntry>();
+import { decodeRawRows } from "./raw-rows";
 
 // Caches unambiguous NDJSON decoding per retained raw events channel object
 export function decodeRawEventsChannel(channel: { readonly text: string }): readonly unknown[] | null {
-  const cached = rawEventsChannelCache.get(channel);
-  if (cached && cached.raw === channel.text) return cached.rows;
-  const raw = channel.text;
-  let rows: readonly unknown[] | null = null;
-  if (raw.endsWith("\n")) {
-    const parsed: unknown[] = [];
-    const lines = raw.slice(0, -1).split("\n");
-    try {
-      for (let i = 0; i < lines.length; i++) parsed.push(parseUnambiguousJson(lines[i]!));
-      rows = parsed;
-    } catch {
-      rows = null;
-    }
-  }
-  rawEventsChannelCache.set(channel, { raw, rows });
-  return rows;
+  if (!channel.text) return null;
+  const decoded = decodeRawRows(channel, "complete");
+  return decoded.mode === "complete" ? decoded.rows : null;
 }
 
 export function readRecordingJson(text: string, reject: (message: string) => never): unknown {

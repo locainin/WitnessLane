@@ -6,11 +6,11 @@ import { z } from "zod";
 import { CompilerInventorySchema, compilerSiteId, type CompilerInventory } from "../../capture/compiler-inventory";
 import { cThreadCustody } from "../../thread/native/custody";
 import { nativeAccessEvidence } from "../../evidence/native-access-context";
-import { onlyScopeStackDrops, processBoundaryCoverageGap, supervisedLaunchClosed } from "../../coverage/process-boundary";
+import { evidenceAuthority, onlyScopeStackDrops } from "../../authority";
 import { raceCoverageCandidateGap } from "./coverage";
 import type { NativeRecordingBundle } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
-import { decodeRawEventsChannel, parseUnambiguousJson } from "../../recording/input";
+import { decodeRawRows } from "../../recording/raw-rows";
 
 const rawEvent = z.object({ pid: z.string(), tid: z.string(), seq: z.string(), kind: z.string(),
   site: z.string().nullable(), value: z.string().nullable(), extra: z.string() });
@@ -24,7 +24,7 @@ interface StorageGroup {
 
 // A recorded address corroborates a compiler identity; it never creates one
 export function qualifiedStaticStorage(trace: ValidatedTrace, evidence?: NativeRecordingBundle): ReadonlyMap<string, string> {
-  if (processBoundaryCoverageGap(evidence, trace) && !supervisedLaunchClosed(evidence, trace)) return new Map();
+  if (evidenceAuthority(trace, evidence).tier !== "closed") return new Map();
   return recordedStaticStorageCandidate(trace, evidence);
 }
 
@@ -56,18 +56,9 @@ export function recordedStaticStorageCandidate(trace: ValidatedTrace, evidence?:
 // These address matches are candidates until the caller proves process custody
 export function staticStorageCandidates(trace: ValidatedTrace, inventory: CompilerInventory, rawSource: string | { readonly text: string }): ReadonlyMap<string, string> {
   const empty = new Map<string, string>();
-  let rows: readonly unknown[] | null;
-  if (typeof rawSource === "string") {
-    if (!rawSource.endsWith("\n")) return empty;
-    const parsed: unknown[] = [];
-    try {
-      for (const line of rawSource.slice(0, -1).split("\n")) parsed.push(parseUnambiguousJson(line));
-    } catch { return empty; }
-    rows = parsed;
-  } else {
-    rows = decodeRawEventsChannel(rawSource);
-    if (!rows) return empty;
-  }
+  const decoded = decodeRawRows(rawSource, "complete");
+  if (decoded.mode !== "complete") return empty;
+  const rows = decoded.rows;
   const sites = new Map(inventory.sites.map((site) => [compilerSiteId(site), site]));
   const nativeThreads = new Map(trace.bundle.threads.map((thread) => [thread.id, thread.nativeId]));
   if (new Set(nativeThreads.values()).size !== nativeThreads.size) return empty;

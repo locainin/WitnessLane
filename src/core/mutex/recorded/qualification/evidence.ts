@@ -2,7 +2,7 @@
 
 import type { RecordedSourceMap } from "../../../recording/native";
 import type { ValidatedTrace } from "../../../trace";
-import { parseUnambiguousJson } from "../../../recording/input";
+import { decodeRawRows } from "../../../recording/raw-rows";
 
 export function mappedBoundary(offset: number, original: number, map: RecordedSourceMap): boolean {
   let left = 0;
@@ -22,13 +22,11 @@ export function mappedBoundary(offset: number, original: number, map: RecordedSo
 // The root receipt binds every checked libc symbol to one loaded ELF build
 export function providerReceipt(trace: ValidatedTrace, raw: string): { readonly buildId: string;
   readonly cThreadCustody: boolean } | null {
+  if (!raw.includes("libcThreadProviderBuildId") && !raw.includes("\\u")) return null;
+  const decoded = decodeRawRows(raw, "complete");
+  if (decoded.mode !== "complete") return null;
   let receipt: { readonly buildId: string; readonly cThreadCustody: boolean } | null = null;
-  for (const line of raw.split("\n")) {
-    if (!line) continue;
-    // Fast-skip ordinary rows that cannot declare a provider build ID (while still catching Unicode-escaped keys)
-    if (!line.includes("libcThreadProviderBuildId") && !line.includes("\\u")) continue;
-    let value: unknown;
-    try { value = parseUnambiguousJson(line); } catch { return null; }
+  for (const value of decoded.rows) {
     if (!value || typeof value !== "object" || !("libcThreadProviderBuildId" in value)) continue;
     if (receipt !== null || !("kind" in value) || value.kind !== "threadstart" ||
         !("pid" in value) || value.pid !== trace.bundle.process.nativeId || !("tid" in value) || value.tid !== value.pid ||

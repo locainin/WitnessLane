@@ -9,11 +9,10 @@ import { decimal, isLockAttempt, parseNativeObservations, type NativeLockMode, t
 import { AtomicRmwPayloadSchema, BarrierObservationSchema, CompareExchangePayloadSchema, type TraceEvent, type ValidatedTrace } from "../trace";
 import type { NativeRecordingBundle, RawCaptureChannels, ValidatedNativeTrace } from "../recording/native";
 import { unqualifiedPthreadMutexes } from "../mutex/native/custody";
-import { onlyScopeStackDrops } from "../coverage/process-boundary";
+import { attachedEnvelope, evidenceAuthority, onlyScopeStackDrops } from "../authority";
 import { matchesRawHeap } from "../heap/native-records";
-import { processBoundaryCoverageGap } from "../coverage/process-boundary";
 import { ProvenanceWireRawRecordSchema, ProvenanceWireRecordSchema } from "../recording/provenance";
-import { decodeRawEventsChannel, parseUnambiguousJson } from "../recording/input";
+import { decodeRawRows } from "../recording/raw-rows";
 
 export interface AccessLock {
   readonly lockId: string;
@@ -63,20 +62,9 @@ function readEvents(trace: ValidatedTrace, source: string | { readonly text: str
   Pick<NativeAccessEvidence, "rootLibcProvider" | "rootCThreadCustodyProvider"> | null {
   let rootLibcProvider = false;
   let rootCThreadCustodyProvider = false;
-  let rows: readonly unknown[] | null;
-  if (typeof source === "string") {
-    if (!source.endsWith("\n")) return null;
-    const parsed: unknown[] = [];
-    try {
-      for (const line of source.slice(0, -1).split("\n")) parsed.push(parseUnambiguousJson(line));
-    } catch {
-      return null;
-    }
-    rows = parsed;
-  } else {
-    rows = decodeRawEventsChannel(source);
-    if (!rows) return null;
-  }
+  const decoded = decodeRawRows(source, "complete");
+  if (decoded.mode !== "complete") return null;
+  const rows = decoded.rows;
   const threads = new Map(trace.bundle.threads.map((thread) => [thread.id, thread.nativeId]));
   const sites = new Map(trace.bundle.siteMap.map((site) => [site.id, site]));
   const events = new Map(trace.bundle.events.map((event) => [`${threads.get(event.threadId)}:${event.sequence}`, event]));
@@ -318,9 +306,8 @@ export function observationBoundary<T extends { readonly order: bigint }>(
 
 export function accessLockContexts(trace: ValidatedTrace, channels: RawCaptureChannels | undefined,
   evidence?: NativeRecordingBundle): ReadonlyMap<string, readonly AccessLock[]> | null {
-  const attached = "envelope" in trace ? (trace as ValidatedNativeTrace).envelope : undefined;
-  const recording = evidence ?? attached;
+  const recording = evidence ?? attachedEnvelope(trace);
   // Derived ownership requires the same qualified recording and retained channels
-  if (processBoundaryCoverageGap(recording, trace) || recording?.rawChannels !== channels) return null;
+  if (!evidenceAuthority(trace, recording).processComplete || recording?.rawChannels !== channels) return null;
   return nativeAccessEvidence(trace, channels, recording)?.contexts ?? null;
 }

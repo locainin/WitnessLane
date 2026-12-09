@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { matchesRawHeap } from "../native-records";
 import { decimal } from "../../journal/records";
-import { decodeRawEventsChannel, parseUnambiguousJson } from "../../recording/input";
+import { decodeRawRows } from "../../recording/raw-rows";
 import type { RawCaptureChannels } from "../../recording/native";
 import { BarrierObservationSchema, type TraceEvent, type ValidatedTrace } from "../../trace";
 
@@ -35,20 +35,9 @@ export function matchedNativeHeapEvents(
   const lastSequence = new Map<string, bigint>();
   const positions = new Map<string, number>();
   const dependencies = new Map<string, string>();
-  const cachedRows = typeof raw === "object" && raw !== null && !raw.truncated ? decodeRawEventsChannel(raw) : null;
-  let parsedRows: readonly unknown[];
-  if (cachedRows) {
-    parsedRows = cachedRows;
-  } else {
-    const lines = text.split("\n");
-    // A partial final line cannot establish an observation
-    lines.pop();
-    const values: unknown[] = [];
-    for (const line of lines) {
-      try { values.push(parseUnambiguousJson(line)); } catch { break; }
-    }
-    parsedRows = values;
-  }
+  const decoded = decodeRawRows(raw!, "prefix");
+  if (decoded.mode === "error") return matched;
+  const parsedRows = decoded.rows;
   for (const value of parsedRows) {
     const parsed = record.safeParse(value);
     if (!parsed.success || parsed.data.pid !== trace.bundle.process.nativeId) break;

@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { matchesRawHeap } from "../heap/native-records";
 import type { TraceBundle, TraceEvent } from "../trace";
-import { parseUnambiguousJson } from "./input";
+import { decodeRawRows } from "./raw-rows";
 import { positiveU64DecimalSchema, u64DecimalSchema } from "../trace/primitives";
 
 const unsigned = u64DecimalSchema;
@@ -167,14 +167,15 @@ export function assessProvenanceWire(events: readonly TraceEvent[], threads: rea
 // Version selection uses retained raw rows even when normalization stopped early
 export function rawHasProvenance(text: string): boolean {
   if (!text.includes("provenance") && !text.includes("\\u")) return false;
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const value: unknown = parseUnambiguousJson(line);
+  const decoded = decodeRawRows(text, "prefix");
+  if (decoded.mode !== "error") {
+    for (const value of decoded.rows) {
       if (value !== null && typeof value === "object" && !Array.isArray(value) && "kind" in value && value.kind === "provenance") return true;
-    } catch {
+    }
+    if (decoded.mode === "prefix" && decoded.hasTrailingPartial) {
+      const tail = text.slice(text.lastIndexOf("\n") + 1);
       // The recorder writes the kind first; a complete prefix survives an interrupted row
-      if (/^\s*\{\s*"kind"\s*:\s*"provenance"(?=\s*(?:,|}|$))/.test(line)) return true;
+      if (/^\s*\{\s*"kind"\s*:\s*"provenance"(?=\s*(?:,|}|$))/.test(tail)) return true;
     }
   }
   return false;
@@ -189,16 +190,11 @@ export function provenanceEventsMatchRaw(trace: TraceBundle, channel: { text: st
   const seenSupport = new Set<string>();
   const orders = new Map<string, bigint>();
   const sequences = new Map<string, bigint>();
-  const lines = channel.text.split("\n");
-  const tail = lines.pop();
-  let incomplete = channel.truncated || !!tail;
+  const decoded = decodeRawRows(channel, "prefix");
+  let incomplete = decoded.mode !== "complete";
   let supportIncomplete = events.size !== trace.events.length;
-  for (const line of lines) {
-    let value: unknown;
-    try { value = parseUnambiguousJson(line); } catch {
-      incomplete = true;
-      break;
-    }
+  const rows = decoded.mode === "error" ? [] : decoded.rows;
+  for (const value of rows) {
     const order = rawOrder.safeParse(value);
     if (!order.success) {
       incomplete = true;

@@ -4,11 +4,11 @@
 import type { NativeWaitCycle } from "../../core/wait/native/analysis";
 import type { NativeFinding } from "../../core/review/check-registry";
 import type { ValidatedTrace } from "../../core/trace";
-import { traceIndex } from "../../core/trace/indexing";
 import { journalFindingContexts, sameFinding, type FindingTarget, type JournalFindingContext } from "../finding/position";
 import type { DetectorReports } from "../finding/detector/report";
 import type { InteractionCanvas } from "../interaction/canvas";
 import type { Picture } from "../interaction/picture";
+import { presentFinding, type FindingDispatchContext } from "./finding-dispatch";
 import type { FindingPresentation } from "./finding-presentation";
 import type { FindingReview } from "./finding-review";
 import type { FindingWorkspace } from "./finding-workspace";
@@ -37,18 +37,47 @@ interface FindingNavigationActions {
   readonly seekFinding: (position: number) => void;
   readonly presentRace: (trace: ValidatedTrace, finding: NativeFinding, reopen: () => void) => void;
   readonly presentWaitCycle: (trace: ValidatedTrace, finding: NativeFinding, cycle: NativeWaitCycle,
-    reopen: () => void, onSelectEdge: (index: number) => void) => void;
+    reopen: () => void, onSelectEdge?: (index: number) => void) => void;
   readonly presentMutexMisuse: (trace: ValidatedTrace, finding: NativeFinding,
     detail: Extract<NonNullable<NativeFinding["detail"]>, { readonly kind: "mutex" }>, reopen: () => void) => void;
   readonly nativePicture: (trace: ValidatedTrace, finding: NativeFinding) => Picture | null;
   readonly selectSite: (id: string) => void;
   readonly revealSource: () => void;
+  readonly revealCompanionReport: (reportIndex: number) => void;
 }
 
 export class FindingNavigation {
   private journalContexts: ReadonlyMap<string, JournalFindingContext> | null = null;
+  private readonly dispatchCtx: FindingDispatchContext;
 
-  constructor(private readonly views: FindingNavigationViews, private readonly actions: FindingNavigationActions) {}
+  constructor(private readonly views: FindingNavigationViews, private readonly actions: FindingNavigationActions) {
+    this.dispatchCtx = {
+      container: views.container,
+      flow: views.flow,
+      review: views.review,
+      presentation: views.presentation,
+      workspace: views.workspace,
+      reports: views.reports,
+      inspector: views.inspector,
+      loop: views.loop,
+      trace: actions.trace,
+      cursor: actions.cursor,
+      begin: actions.begin,
+      pause: actions.pause,
+      seek: actions.seek,
+      seekFinding: actions.seekFinding,
+      presentRace: actions.presentRace,
+      presentWaitCycle: actions.presentWaitCycle,
+      presentMutexMisuse: actions.presentMutexMisuse,
+      nativePicture: actions.nativePicture,
+      selectSite: actions.selectSite,
+      revealSource: actions.revealSource,
+      revealCompanionReport: actions.revealCompanionReport,
+      ensureJournalContexts: (trace) => this.ensureJournalContexts(trace),
+      reactivateTarget: (trace, finding) => this.reactivateTarget(trace, finding),
+      frame: () => this.frame(),
+    };
+  }
 
   clearJournalContexts(): void { this.journalContexts = null; }
 
@@ -111,93 +140,11 @@ export class FindingNavigation {
     if (current >= 0) this.open(current, review.targets[current]!);
   }
 
+  presentMatched(matched: { readonly index: number; readonly target: Extract<FindingTarget, { kind: "native" }> }): void {
+    presentFinding(matched.index, matched.target, this.dispatchCtx, "scene");
+  }
+
   open(index: number, finding: FindingTarget, jumpToFirst = false): void {
-    const { container, flow, review, presentation, workspace, reports, inspector, loop } = this.views;
-    this.actions.begin();
-    container.toggleAttribute("data-finding-report", finding.kind === "report");
-    this.actions.pause();
-    presentation.clear();
-    if (finding.kind !== "report") reports.scene.hidden = true;
-    if (finding.kind === "report") {
-      // A qualified wait snapshot has its own steps, separate from replay events
-      const snapshotTrace = jumpToFirst && finding.cycleIndex !== undefined ? this.actions.trace() : null;
-      if (snapshotTrace) this.actions.seek(snapshotTrace.orderedEvents.length);
-      reports.showReport(finding.index, finding.cycleIndex, "focus", snapshotTrace !== null);
-      if (snapshotTrace && presentation.hasSnapshot) {
-        presentation.showContext(snapshotTrace.orderedEvents.length
-          ? `Replay context: Event ${this.actions.cursor()} is the last retained replay event. The snapshot is separate and has no verified replay position.`
-          : "No replay events were retained. The snapshot has its own evidence steps.");
-      }
-    }
-    if (finding.kind === "event") {
-      flow.showEvent();
-      this.actions.seekFinding(finding.position);
-    }
-    const trace = this.actions.trace();
-    if (finding.kind === "retained" && trace) {
-      inspector.show("review");
-      reports.showRetainedCheck(finding.index, () => this.reactivateTarget(trace, finding));
-    }
-    if (finding.kind === "native" && trace) {
-      flow.showEvent();
-      if (finding.finding.checkId === "data-race") {
-        if (finding.position !== undefined) this.actions.seekFinding(finding.position);
-        if (review.active !== index || !flow.showingFindingContent) {
-          this.actions.presentRace(trace, finding.finding, () => this.reactivateTarget(trace, finding));
-        }
-      } else if (finding.finding.detail?.kind === "wait-cycle") {
-        const cycle = finding.finding.detail.cycle;
-        // Jumping to a stopped deadlock moves the replay slider to the final retained event
-        if (jumpToFirst) this.actions.seek(trace.orderedEvents.length);
-        const sites = traceIndex(trace).sitesById;
-        const firstRequest = cycle.edges[0]?.requestSite;
-        const site = firstRequest && sites.has(firstRequest) ? firstRequest : finding.finding.siteIds?.find((id) => sites.has(id));
-        if (site) this.actions.selectSite(site);
-        this.actions.presentWaitCycle(trace, finding.finding, cycle,
-          () => this.reactivateTarget(trace, finding),
-          (edgeIndex) => presentation.selectWaitStep(edgeIndex));
-        presentation.showWaitCycle(trace, finding.finding.id, cycle);
-        presentation.showContext(jumpToFirst
-          ? trace.orderedEvents.length
-            ? `Replay context: Event ${this.actions.cursor()} is the last retained replay event. The snapshot is separate and has no verified replay position.`
-            : "No replay events were retained. The snapshot has its own evidence steps."
-          : `The snapshot has its own evidence steps. Replay stays at Event ${this.actions.cursor()}.`);
-        if (site) this.actions.revealSource();
-      } else if (finding.finding.detail?.kind === "mutex") {
-        const detail = finding.finding.detail;
-        // Journal order supplies nearby context, not an exact replay position
-        const context = this.ensureJournalContexts(trace).get(finding.finding.id);
-        if (context) this.actions.seek(context.position);
-        const sites = traceIndex(trace).sitesById;
-        const site = sites.has(detail.operationSite) ? detail.operationSite : finding.finding.siteIds?.find((id) => sites.has(id));
-        if (site) this.actions.selectSite(site);
-        this.actions.presentMutexMisuse(trace, finding.finding, detail, () => this.reactivateTarget(trace, finding));
-        presentation.showContext(context
-          ? `Replay context: Event ${context.position} is the ${context.relation === "after" ? "first" : "last"} retained event on Thread ${context.tid} ${context.relation} the journal record. The selected journal operation is separate.`
-          : `The journal operation has no verified replay position. Replay stays at Event ${this.actions.cursor()}.`);
-        presentation.showJournal(trace, finding.finding);
-        // Pane expansion can move the selected source below the inspector viewport
-        if (site) this.actions.revealSource();
-      } else {
-        const scene = this.actions.nativePicture(trace, finding.finding);
-        if (scene?.replayPosition) {
-          this.actions.seekFinding(scene.replayPosition.cursor);
-          flow.report(scene);
-        } else {
-          const sites = traceIndex(trace).sitesById;
-          const site = finding.finding.siteIds?.find((id) => sites.has(id));
-          if (site) this.actions.selectSite(site);
-          flow.report(scene ?? { title: `${finding.finding.title}${finding.qualification ? " · process-unproved" : ""}`, lanes: [], object: "Recorded evidence", value: "",
-            note: "No supporting timeline event is available for this finding.", finding: true }, () => this.reactivateTarget(trace, finding));
-          if (site) this.actions.revealSource();
-        }
-      }
-    }
-    review.active = index;
-    if (!presentation.active) workspace.open();
-    workspace.showReportAction(finding.kind === "report");
-    this.frame();
-    if (finding.kind !== "report") loop.selectFinding();
-    review.refresh();
+    presentFinding(index, finding, this.dispatchCtx, "navigate", jumpToFirst);
   }
 }

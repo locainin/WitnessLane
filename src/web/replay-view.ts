@@ -71,7 +71,7 @@ export class ReplayView {
     openSite: (id) => this.openSiteSource(id),
     onResults: (analysis) => {
       this.findingNavigation.clearJournalContexts();
-      this.detectorReports.setFindingCount(this.findingReview.targets.length, analysis);
+      this.detectorReports.setFindingCount(this.findingReview.primaryTargetCount, analysis);
     },
   });
   private seeking = false;
@@ -231,7 +231,6 @@ export class ReplayView {
         if (this.workspaceSession.active) this.workspaceSession.leave(false);
         this.followRange(range);
       },
-      openFinding: (index, target) => this.findingNavigation.open(index, target),
     });
     this.findingNavigation = new FindingNavigation({
       container, flow: this.flow, review: this.findingReview, presentation: this.findingPresentation,
@@ -252,6 +251,12 @@ export class ReplayView {
       nativePicture: (trace, finding) => this.findingScenes.nativePicture(trace, finding),
       selectSite: (id) => this.selectSiteWithoutEvent(id),
       revealSource: () => this.details.sources.revealSelection(),
+      revealCompanionReport: (reportIndex) => {
+        this.compact.revealFinding();
+        this.layout.reveal("replay-inspector");
+        this.inspector.show("review");
+        this.findingReview.automatic.revealCompanionReport(reportIndex);
+      },
     });
     mountReplayWorkspace({
       container, openRecording, investigation: this.investigation, evidenceStatus: this.evidenceStatus,
@@ -284,7 +289,7 @@ export class ReplayView {
     this.metadata.open(trace, name, provenance, evidence, companion !== undefined);
     this.details.sources.setCompilerInventory(evidence?.compilerInventory);
     this.loopControls.reset();
-    this.findingReview.prepare(trace, evidence, checks);
+    this.findingReview.prepare(trace, evidence, checks, companion);
     this.compact.open();
     this.empty.hidden = true;
     this.toolbar.scrub.max = String(trace.orderedEvents.length);
@@ -395,7 +400,7 @@ export class ReplayView {
       this.render();
       const matched = !keepFinding && !this.workspaceSession.active
         ? this.findingNavigation.findingAtCursor(this.trace, this.cursor) : undefined;
-      if (matched) this.findingScenes.presentMatched(this.trace, matched);
+      if (matched) this.findingNavigation.presentMatched(matched);
     } finally {
       this.seeking = false;
     }

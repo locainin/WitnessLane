@@ -111,8 +111,56 @@ const OBSERVER_HEADERS: &[(&str, &str)] = &[
     ),
 ];
 
+const COMPILER_BRIDGE_BYTES: usize = 192 * 1024;
+
+const BRIDGE_HEADERS: &[(&str, &str)] = &[
+    (
+        "bridge/shadow.h",
+        include_str!("../../tools/capture/llvm-observer/bridge/shadow.h"),
+    ),
+    (
+        "bridge/quarantine.h",
+        include_str!("../../tools/capture/llvm-observer/bridge/quarantine.h"),
+    ),
+    (
+        "bridge/heap-hooks.h",
+        include_str!("../../tools/capture/llvm-observer/bridge/heap-hooks.h"),
+    ),
+    (
+        "bridge/wrap-alloc.h",
+        include_str!("../../tools/capture/llvm-observer/bridge/wrap-alloc.h"),
+    ),
+    (
+        "bridge/memory-events.h",
+        include_str!("../../tools/capture/llvm-observer/bridge/memory-events.h"),
+    ),
+];
+
 pub(super) fn observer_header_names() -> impl Iterator<Item = &'static str> {
     OBSERVER_HEADERS.iter().map(|&(name, _)| name)
+}
+
+fn expand_headers(
+    root: &str,
+    headers: &[(&str, &str)],
+    max_bytes: usize,
+    label: &str,
+) -> Result<String, String> {
+    let mut source = root.to_owned();
+    for &(name, header) in headers {
+        let marker = format!("#include \"{name}\"");
+        let Some((before, after)) = source.split_once(&marker) else {
+            return Err(format!("{label} header is missing"));
+        };
+        if after.contains(&marker) {
+            return Err(format!("{label} header is ambiguous"));
+        }
+        source = format!("{before}{header}{after}");
+    }
+    if source.len() > max_bytes {
+        return Err(format!("{label} source exceeds its limit"));
+    }
+    Ok(source)
 }
 
 /// Assemble the compiler observer source with its embedded headers
@@ -122,21 +170,29 @@ pub(super) fn observer_header_names() -> impl Iterator<Item = &'static str> {
 pub fn compiler_pass_snapshot() -> io::Result<String> {
     static SNAPSHOT: OnceLock<Result<String, String>> = OnceLock::new();
     let cached = SNAPSHOT.get_or_init(|| {
-        let mut source = include_str!("../../tools/capture/llvm-observer/pass.cpp").to_owned();
-        for &(name, header) in OBSERVER_HEADERS {
-            let marker = format!("#include \"{name}\"");
-            let Some((before, after)) = source.split_once(&marker) else {
-                return Err("Compiler observer header is missing".into());
-            };
-            if after.contains(&marker) {
-                return Err("Compiler observer header is ambiguous".into());
-            }
-            source = format!("{before}{header}{after}");
-        }
-        if source.len() > COMPILER_PASS_BYTES {
-            return Err("Compiler observer source exceeds its limit".into());
-        }
-        Ok(source)
+        expand_headers(
+            include_str!("../../tools/capture/llvm-observer/pass.cpp"),
+            OBSERVER_HEADERS,
+            COMPILER_PASS_BYTES,
+            "Compiler observer",
+        )
+    });
+    cached.clone().map_err(io::Error::other)
+}
+
+/// Assemble the native observer bridge source with its embedded headers
+///
+/// # Errors
+/// Returns an error if an include marker is missing or ambiguous, or the source is too large
+pub fn compiler_bridge_snapshot() -> io::Result<String> {
+    static SNAPSHOT: OnceLock<Result<String, String>> = OnceLock::new();
+    let cached = SNAPSHOT.get_or_init(|| {
+        expand_headers(
+            include_str!("../../tools/capture/llvm-observer/native-bridge.c"),
+            BRIDGE_HEADERS,
+            COMPILER_BRIDGE_BYTES,
+            "Observer bridge",
+        )
     });
     cached.clone().map_err(io::Error::other)
 }

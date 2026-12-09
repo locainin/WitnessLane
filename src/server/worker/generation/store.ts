@@ -13,7 +13,8 @@ export const observerHeaders = Object.freeze([
   "heap/model.h", "threads/sync.h", "process/provider.h", "process/targets.h",
   "threads/profile.h", "heap/pointer-proof.h", "threads/handoffs.h", "threads/mixed-custody.h",
   "process/recorder.h", "heap/transfers.h", "heap/analysis.h", "process/mixed.h",
-  "pass/context.h", "pass/process-boundaries.h", "pass/heap-instrument.h", "pass/instruction-instrument.h"]
+  "pass/context.h", "pass/process-boundaries.h", "pass/heap-instrument.h", "pass/instruction-instrument.h",
+  "bridge/shadow.h", "bridge/quarantine.h", "bridge/heap-hooks.h", "bridge/wrap-alloc.h", "bridge/memory-events.h"]
   .map((name) => `tools/capture/llvm-observer/${name}`));
 export const processProviderSource = "tools/capture/llvm-observer/process-provider-effects.json";
 export const processOwnerSources = ["native/worker/process-owner.c", "native/worker/process-owner-launch.c",

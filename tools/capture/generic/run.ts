@@ -21,7 +21,7 @@ import type { RunContext } from "../run-plan";
 import { run, type RunResult } from "../supervisor";
 import { prepareCapturedRecording } from "../bundle";
 import { buildCompilerObserver } from "../llvm-observer/build";
-import { compilerPassSource } from "../llvm-observer/source";
+import { compilerBridgeSource, compilerPassSource } from "../llvm-observer/source";
 import { compilerSites, reconcileAssertions } from "../llvm-observer/inventory";
 import { compilerFocus } from "../llvm-observer/focus";
 import { UnsupportedCapture } from "../source-edits";
@@ -76,7 +76,12 @@ async function stageInputs(plan: SourceCapturePlan, context: RunContext): Promis
     const text = await readBoundedFile(join(context.root, path), limit);
     const file = join(context.scratch, name);
     await writeFile(file, text, { flag: "wx", mode: 0o644 });
-    snapshots.push({ id, text: id === "compiler-pass-cpp" ? await compilerPassSource(text, stageHeader) : text, file });
+    const snapshotText = id === "compiler-pass-cpp"
+      ? await compilerPassSource(text, stageHeader)
+      : id === "compiler-probe-c"
+        ? await compilerBridgeSource(text, stageHeader)
+        : text;
+    snapshots.push({ id, text: snapshotText, file });
   }
   for (const language of ["c", "rust"] as const) {
     if (!plan.units[language]) continue;

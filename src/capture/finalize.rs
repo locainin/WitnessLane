@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::bridge::Bridge;
-use crate::compile::{Builder, compiler_pass_snapshot};
+use crate::compile::{Builder, compiler_bridge_snapshot, compiler_pass_snapshot};
 use crate::process::{self, Termination};
 use crate::recording::archive::ArchiveSpool;
 use crate::toolchain::{CaptureProfile, Toolchain};
@@ -248,6 +248,7 @@ struct ManifestInput<'a> {
     execution_value: &'a Value,
     canceled: bool,
     pass_snapshot: &'a str,
+    bridge_snapshot: &'a str,
     reports: usize,
     detector: &'a str,
     observation: &'a Value,
@@ -272,6 +273,7 @@ fn write_manifest(retained: &Path, input: &ManifestInput<'_>) -> io::Result<Valu
         execution_value,
         canceled,
         pass_snapshot,
+        bridge_snapshot,
         reports,
         detector,
         observation,
@@ -284,7 +286,7 @@ fn write_manifest(retained: &Path, input: &ManifestInput<'_>) -> io::Result<Valu
         "toolchain":{"rustc":toolchain.rust_version,"clang":toolchain.clang_version},"buildCommands":commands,
         "execution":execution_value,"canceled":canceled,
         "compilerObserver": {"llvm":"23.1.5", "passSha256":format!("{:x}", Sha256::digest(pass_snapshot.as_bytes())),
-            "bridgeSha256":format!("{:x}", Sha256::digest(include_bytes!("../../tools/capture/llvm-observer/native-bridge.c")))},"reports":reports,
+            "bridgeSha256":format!("{:x}", Sha256::digest(bridge_snapshot.as_bytes()))},"reports":reports,
         "detector":{"name":"ThreadSanitizer","status":detector,"observation":observation,"processStatus":process_status,
             "coverage":if detector == "disabled" { "ThreadSanitizer was disabled." } else { DETECTOR_COVERAGE }}});
     if let Some(receipt) = c_preflight {
@@ -367,6 +369,7 @@ fn build_normalize_request(
     sources: &[Value],
     resource_record: Option<&Value>,
     pass_snapshot: &str,
+    bridge_snapshot: &str,
 ) -> io::Result<Value> {
     let identity = format!("{}; LLVM 23.1.5", run.toolchain.identity());
     let mut request = json!({
@@ -387,7 +390,7 @@ fn build_normalize_request(
         "compilerInventory": run.compiler_inventory,
         "compilerSources": {
             "pass": pass_snapshot,
-            "bridge": include_str!("../../tools/capture/llvm-observer/native-bridge.c"),
+            "bridge": bridge_snapshot,
         },
     });
     let units = run.builder.compiler_units();
@@ -432,6 +435,7 @@ struct PublishInput<'a> {
     run_result: &'a Value,
     recording: &'a Value,
     pass_snapshot: &'a str,
+    bridge_snapshot: &'a str,
     detector: &'static str,
     observation: &'a Value,
     process_status: &'a str,
@@ -470,6 +474,7 @@ fn publish_artifacts(input: PublishInput<'_>) -> io::Result<(PathBuf, Value)> {
             execution_value: &input.run_result["execution"],
             canceled: input.canceled,
             pass_snapshot: input.pass_snapshot,
+            bridge_snapshot: input.bridge_snapshot,
             reports: input.recording["reports"].as_array().map_or(0, Vec::len),
             detector: input.detector,
             observation: input.observation,
@@ -605,6 +610,7 @@ pub(super) fn finish(mut run: Finalization<'_>) -> io::Result<CaptureRun> {
         eprintln!("Validating the recording...");
     }
     let pass_snapshot = compiler_pass_snapshot().map_err(fail)?;
+    let bridge_snapshot = compiler_bridge_snapshot().map_err(fail)?;
     let request = build_normalize_request(
         &run,
         mode,
@@ -612,6 +618,7 @@ pub(super) fn finish(mut run: Finalization<'_>) -> io::Result<CaptureRun> {
         &sources,
         run.resource_record.as_ref(),
         &pass_snapshot,
+        &bridge_snapshot,
     )
     .map_err(fail)?;
     let normalized = helper_result(run.bridge.request(&request).map_err(fail)?).map_err(fail)?;
@@ -636,6 +643,7 @@ pub(super) fn finish(mut run: Finalization<'_>) -> io::Result<CaptureRun> {
         run_result: &run_result,
         recording,
         pass_snapshot: &pass_snapshot,
+        bridge_snapshot: &bridge_snapshot,
         detector,
         observation,
         process_status,

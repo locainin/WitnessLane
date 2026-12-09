@@ -42,7 +42,7 @@ mod target;
 #[path = "compile/tooling.rs"]
 mod tooling;
 
-pub use assets::{asset_digests, compiler_pass_snapshot};
+pub use assets::{asset_digests, compiler_bridge_snapshot, compiler_pass_snapshot};
 pub use tooling::compiler_config_flags;
 
 fn rust_uses_filename(source: &str) -> bool {

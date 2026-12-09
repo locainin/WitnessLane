@@ -49,3 +49,8 @@ rust-pthread-uses.rs	tools/capture/llvm-observer/rust/pthread-uses.rs
 rust-pthread-uses-type-content.rs	tools/capture/llvm-observer/rust/pthread-uses/type_content.rs
 rust-pthread-uses-calls.rs	tools/capture/llvm-observer/rust/pthread-uses/calls.rs
 observer-bridge.c	tools/capture/llvm-observer/native-bridge.c
+bridge/shadow.h	tools/capture/llvm-observer/bridge/shadow.h
+bridge/quarantine.h	tools/capture/llvm-observer/bridge/quarantine.h
+bridge/heap-hooks.h	tools/capture/llvm-observer/bridge/heap-hooks.h
+bridge/wrap-alloc.h	tools/capture/llvm-observer/bridge/wrap-alloc.h
+bridge/memory-events.h	tools/capture/llvm-observer/bridge/memory-events.h

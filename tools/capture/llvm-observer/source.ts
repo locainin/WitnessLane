@@ -12,6 +12,11 @@ export const compilerHeaders = [
   "pass/context.h", "pass/process-boundaries.h", "pass/heap-instrument.h", "pass/instruction-instrument.h",
 ] as const;
 
+export const bridgeHeaders = [
+  "bridge/shadow.h", "bridge/quarantine.h", "bridge/heap-hooks.h",
+  "bridge/wrap-alloc.h", "bridge/memory-events.h",
+] as const;
+
 export async function compilerPassSource(pass: string, readHeader: (name: (typeof compilerHeaders)[number]) => Promise<string>): Promise<string> {
   for (const name of compilerHeaders) {
     const include = `#include "${name}"`;
@@ -23,8 +28,24 @@ export async function compilerPassSource(pass: string, readHeader: (name: (typeo
   return pass;
 }
 
+export async function compilerBridgeSource(bridge: string, readHeader: (name: (typeof bridgeHeaders)[number]) => Promise<string>): Promise<string> {
+  for (const name of bridgeHeaders) {
+    const include = `#include "${name}"`;
+    const first = bridge.indexOf(include);
+    if (first < 0 || first !== bridge.lastIndexOf(include)) throw new Error(`Expected one bridge include for ${name}`);
+    bridge = bridge.slice(0, first) + await readHeader(name) + bridge.slice(first + include.length);
+  }
+  if (Buffer.byteLength(bridge) > COMPILER_SOURCE_BYTES) throw new Error("Observer bridge source exceeds its limit");
+  return bridge;
+}
+
 export async function readCompilerPassSource(path: string): Promise<string> {
   // Read the files beside the compiled translation unit, including in a staged build
   return compilerPassSource(await readBoundedFile(path, COMPILER_PASS_BYTES),
+    (name) => readBoundedFile(join(dirname(path), name), COMPILER_SOURCE_BYTES));
+}
+
+export async function readCompilerBridgeSource(path: string): Promise<string> {
+  return compilerBridgeSource(await readBoundedFile(path, COMPILER_SOURCE_BYTES),
     (name) => readBoundedFile(join(dirname(path), name), COMPILER_SOURCE_BYTES));
 }

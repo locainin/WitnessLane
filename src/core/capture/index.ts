@@ -6,7 +6,7 @@ import { z } from "zod";
 import type { Inspection, SourceRegion } from "../source/protocol";
 import { sourceUnits } from "./units";
 import { TargetEnvSchema, type TargetEnv } from "./target-env";
-import type { RawArchivePage } from "../recording/raw-stream";
+import type { RawArchiveBytesPage, RawArchivePage } from "../recording/raw-stream";
 import { CaptureOptionsSchema, type CaptureOptions } from "./options";
 export { CapturePlanError } from "./units";
 
@@ -62,6 +62,7 @@ export interface CaptureWorker {
   capture(plan: CapturePlan, context: { signal: AbortSignal; onPhase: (phase: CapturePhase) => void;
     workerGeneration?: string | null; capturePlanId?: string; releaseEvidence?: { budgetBytes: number } }): Promise<CaptureWorkerResult>;
   rawPage?(runId: string, offset: number, limit: number): Promise<RawArchivePage> | null;
+  rawBytesPage?(runId: string, offset: number, limit: number): Promise<RawArchiveBytesPage> | null;
   discardRaw?(runId: string): void;
   disposeRaw?(): void;
   buildEvidence?(runId: string): { runId: string; bytes: number; entries: number; truncated: boolean; manifest: string | null;

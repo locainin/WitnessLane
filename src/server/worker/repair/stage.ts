@@ -56,7 +56,10 @@ class StageStop {
   private anchored = false;
   private exited = false;
 
-  constructor(private readonly child: ChildProcess) {}
+  constructor(
+    private readonly child: ChildProcess,
+    private readonly closeControl: () => void,
+  ) {}
 
   get hasAnchor(): boolean { return this.anchored; }
 
@@ -69,12 +72,12 @@ class StageStop {
   stop(reason: StopReason): void {
     if (this.reason !== null || this.exited) return;
     this.reason = reason;
-    if (this.anchored) this.signalGroup("SIGTERM");
-    else this.child.kill("SIGTERM");
+    if (!this.anchored) this.closeControl();
+    // Child is spawned detached so its PID is its own PGID while unreaped
+    this.signalGroup("SIGTERM");
     this.timer = setTimeout(() => {
       if (this.exited) return;
-      if (this.anchored) this.signalGroup("SIGKILL");
-      else this.child.kill("SIGKILL");
+      this.signalGroup("SIGKILL");
     }, killDelayMs);
   }
 
@@ -86,6 +89,7 @@ class StageStop {
 
   exit(): void {
     this.exited = true;
+    this.closeControl();
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -163,7 +167,11 @@ function stageResult(output: Buffer, status: number | null, reason: StopReason |
 }
 
 async function waitForStage(child: ChildProcess, signal: AbortSignal, cache: string, jobId: string): Promise<string> {
-  const stop = new StageStop(child);
+  const control = child.stdio[3];
+  const closeControl = () => {
+    if (control && "destroy" in control && typeof control.destroy === "function") control.destroy();
+  };
+  const stop = new StageStop(child, closeControl);
   const chunks: Buffer[] = [];
   let stdoutSize = 0;
   let stderrSize = 0;
@@ -184,7 +192,6 @@ async function waitForStage(child: ChildProcess, signal: AbortSignal, cache: str
   }, stagingIntervalMs);
   child.on("error", () => stop.stop("spawn"));
   child.once("exit", () => stop.exit());
-  const control = child.stdio[3];
   const expectedHandshake = "WITNESS_ANCHOR\n";
   let handshake = "";
   control?.on("data", (chunk: Buffer) => {

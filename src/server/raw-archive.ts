@@ -6,7 +6,7 @@ import { createHash, type Hash } from "node:crypto";
 import { closeSync, constants, mkdtempSync, openSync, read, rmdirSync, unlinkSync, write } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { join } from "node:path";
-import type { RawArchivePage, RawArchiveSummary } from "../core/recording/raw-stream";
+import type { RawArchiveBytesPage, RawArchivePage, RawArchiveSummary } from "../core/recording/raw-stream";
 
 export const maxRawPageBytes = 64 * 1024;
 export class RawArchiveBusy extends Error {}
@@ -124,7 +124,7 @@ export class RawArchive {
     return this.summary;
   }
 
-  async page(offset: number, limit: number): Promise<RawArchivePage> {
+  async pageBytes(offset: number, limit: number): Promise<RawArchiveBytesPage> {
     const summary = this.info();
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.size ||
         !Number.isSafeInteger(limit) || limit <= 0 || limit > maxRawPageBytes) throw new RangeError("Invalid archive window");
@@ -140,11 +140,17 @@ export class RawArchive {
         if (count <= 0) throw new Error("Archive changed during reading");
         used += count;
       }
-      return { ...summary, offset, nextOffset: offset + used, data: bytes.toString("base64") };
+      return { ...summary, offset, nextOffset: offset + used, data: bytes };
     } finally {
       this.readers--;
       this.closeWhenIdle();
     }
+  }
+
+  async page(offset: number, limit: number): Promise<RawArchivePage> {
+    const raw = await this.pageBytes(offset, limit);
+    return { size: raw.size, truncated: raw.truncated, sha256: raw.sha256, offset: raw.offset, nextOffset: raw.nextOffset,
+      data: Buffer.from(raw.data.buffer, raw.data.byteOffset, raw.data.byteLength).toString("base64") };
   }
 
   private closeWhenIdle(): void {

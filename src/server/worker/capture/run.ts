@@ -236,6 +236,7 @@ export function createCaptureWorker(paths: { root: string; cache: string } = wor
     get reason() { return ready(state) ? null : unavailable; },
     capture: (plan, context) => execute(state, plan, context),
     rawPage: (runId, offset, limit) => state.archives.get(runId)?.page(offset, limit) ?? null,
+    rawBytesPage: (runId, offset, limit) => state.archives.get(runId)?.pageBytes(offset, limit) ?? null,
     discardRaw: (runId) => { state.archives.get(runId)?.close(); state.archives.delete(runId); },
     disposeRaw: () => { for (const archive of state.archives.values()) archive.close(); state.archives.clear(); },
     buildEvidence: (runId) => {

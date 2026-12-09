@@ -123,8 +123,8 @@ async function rawDownload(captures: Captures, id: string, signal: AbortSignal):
     abort();
     throw new Error("Archive download canceled");
   }
-  let first: Awaited<ReturnType<Captures["raw"]>>;
-  try { first = await captures.raw(id, 0, maxRawPageBytes); }
+  let first: Awaited<ReturnType<Captures["rawBytes"]>>;
+  try { first = await captures.rawBytes(id, 0, maxRawPageBytes); }
   catch (error) { done(); throw error; }
   if (signal.aborted) { done(); throw new Error("Archive download canceled"); }
   let page = first;
@@ -135,13 +135,13 @@ async function rawDownload(captures: Captures, id: string, signal: AbortSignal):
         if (signal.aborted) throw new Error("Archive download canceled");
         if (page.size !== first.size || page.sha256 !== first.sha256 || page.truncated !== first.truncated ||
             page.offset < 0 || page.nextOffset < page.offset || page.nextOffset > page.size) throw new Error("Archive changed");
-        const bytes = Buffer.from(page.data, "base64");
-        if (bytes.length !== page.nextOffset - page.offset || bytes.toString("base64") !== page.data) throw new Error("Invalid archive page");
-        if (bytes.length) controller.enqueue(bytes);
+        const bytes = page.data;
+        if (bytes.byteLength !== page.nextOffset - page.offset) throw new Error("Invalid archive page");
+        if (bytes.byteLength) controller.enqueue(bytes);
         if (page.nextOffset === page.size) { controller.close(); done(); }
         else {
-          if (!bytes.length) throw new Error("Archive download stalled");
-          page = await captures.raw(id, page.nextOffset, maxRawPageBytes);
+          if (!bytes.byteLength) throw new Error("Archive download stalled");
+          page = await captures.rawBytes(id, page.nextOffset, maxRawPageBytes);
         }
       } catch (error) {
         if (!stopped) controller.error(error);

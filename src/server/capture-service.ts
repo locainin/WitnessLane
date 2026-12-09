@@ -242,6 +242,28 @@ class CaptureService {
     return entry.recording;
   }
 
+  async rawBytes(id: string, offset: number, limit: number) {
+    const entry = this.entry(id);
+    if (entry.recording === null) throw new InspectionError(404, "RECORDING_NOT_READY", "No validated recording is available.");
+    if (this.worker.rawBytesPage) {
+      try {
+        const page = await this.worker.rawBytesPage(id, offset, limit);
+        if (page) return page;
+      } catch (error) {
+        if (error instanceof RangeError) throw new InspectionError(400, "INVALID_WINDOW", "The requested archive window is invalid.");
+        if (error instanceof RawArchiveBusy) throw new InspectionError(429, "RAW_ARCHIVE_BUSY", "The archive is serving other pages. Try again shortly.");
+        throw error;
+      }
+      throw new InspectionError(404, "RAW_ARCHIVE_NOT_FOUND", "No raw archive is available for this capture.");
+    }
+    const page = await this.raw(id, offset, limit);
+    const bytes = Buffer.from(page.data, "base64");
+    if (bytes.length !== page.nextOffset - page.offset || bytes.toString("base64") !== page.data) {
+      throw new Error("Invalid archive page");
+    }
+    return { size: page.size, truncated: page.truncated, sha256: page.sha256, offset: page.offset, nextOffset: page.nextOffset, data: bytes };
+  }
+
   async raw(id: string, offset: number, limit: number) {
     const entry = this.entry(id);
     if (entry.recording === null) throw new InspectionError(404, "RECORDING_NOT_READY", "No validated recording is available.");

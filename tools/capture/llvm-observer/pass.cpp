@@ -161,6 +161,66 @@ void collectFunctionInstructions(Function &function, std::vector<Instruction *> 
   }
 }
 
+static bool isSmallRustMemoryHelper(Function &callee, const ObserverConfig &config,
+                                    const HeapModuleState &heapState, unsigned depth = 0) {
+  const auto *sub = callee.getSubprogram();
+  if (callee.isDeclaration() || callee.isVarArg() || callee.hasFnAttribute(Attribute::NoInline) ||
+      callee.getName().starts_with("__wl_") || callee.getName().starts_with("__witnesslane_") ||
+      heapState.rustAllocator.reachable.contains(&callee) || !sub || config.sourceMatches(sub->getFile())) return false;
+  unsigned instCount = 0; bool hasMemoryOp = false;
+  for (BasicBlock &bb : callee) for (Instruction &inst : bb) {
+    if (++instCount > 48 || isa<InvokeInst>(&inst) || isa<LandingPadInst>(&inst) || isa<ResumeInst>(&inst) ||
+        isa<AtomicRMWInst>(&inst) || isa<AtomicCmpXchgInst>(&inst) || isa<FenceInst>(&inst)) return false;
+    if (const auto *a = dyn_cast<AllocaInst>(&inst); a && !a->isStaticAlloca()) return false;
+    if (const auto *l = dyn_cast<LoadInst>(&inst)) {
+      if (l->isAtomic()) return false;
+      hasMemoryOp |= !isa<AllocaInst>(getUnderlyingObject(l->getPointerOperand()));
+    } else if (const auto *s = dyn_cast<StoreInst>(&inst)) {
+      if (s->isAtomic()) return false;
+      hasMemoryOp |= !isa<AllocaInst>(getUnderlyingObject(s->getPointerOperand()));
+    } else if (isa<MemIntrinsic>(&inst)) { hasMemoryOp = true; }
+    else if (auto *cb = dyn_cast<CallBase>(&inst)) {
+      if (cb->isInlineAsm() || cb->isMustTailCall()) return false;
+      if (isa<IntrinsicInst>(cb)) continue;
+      StringRef m; bool b1 = false, b2 = false, b3 = false;
+      Function *t = cb->getCalledFunction();
+      if (!t || processBoundaryCall(*cb) || rustFenceCall(*cb) || rustAtomicMethod(*cb, m, b1, b2, b3) ||
+          !pthreadMutexOperation(t).empty() || !pthreadBarrierOperation(t).empty() ||
+          t->getName().starts_with("__wl_") || t->getName().starts_with("__rust_") ||
+          t->getName() == "malloc" || t->getName() == "calloc" || t->getName() == "realloc" || t->getName() == "free") return false;
+      if (const auto *ts = t->getSubprogram(); ts && config.sourceMatches(ts->getFile())) return false;
+      if (depth == 0 && !t->isDeclaration() && t != &callee && isSmallRustMemoryHelper(*t, config, heapState, 1)) hasMemoryOp = true;
+    }
+  }
+  return hasMemoryOp;
+}
+
+static void inlineRustMemoryHelpers(Function &function, const ObserverConfig &config, const HeapModuleState &heapState,
+    const HeapPlan &heap, const DenseSet<Instruction *> &borrowedUses, const DenseSet<Instruction *> &threadUses,
+    const DenseMap<const CallBase *, ClosedMutexDecision> &closedDecisions) {
+  if (!config.isRust || config.atomicOnly) return;
+  for (unsigned pass = 0, inlined = 0; pass < 2 && inlined < 64; ++pass) {
+    std::vector<CallBase *> worklist;
+    for (BasicBlock &bb : function) for (Instruction &inst : bb) {
+      auto *cb = dyn_cast<CallBase>(&inst);
+      if (!cb || cb->isMustTailCall() || isa<IntrinsicInst>(cb) || heap.origins.contains(cb) || borrowedUses.contains(cb) ||
+          threadUses.contains(cb) || closedDecisions.contains(cb) || heapState.rustCustody.contains(cb)) continue;
+      const DILocation *loc = cb->getDebugLoc().get();
+      while (loc && !config.sourceMatches(loc->getFile())) loc = loc->getInlinedAt();
+      Value *a = nullptr, *v = nullptr; unsigned k = 0; StringRef m; bool b1 = false, b2 = false, b3 = false;
+      if (!loc || rustVolatileCall(*cb, a, v, k) || processBoundaryCall(*cb) || rustFenceCall(*cb) ||
+          rustAtomicMethod(*cb, m, b1, b2, b3)) continue;
+      if (Function *c = cb->getCalledFunction(); c && c != &function && isSmallRustMemoryHelper(*c, config, heapState)) worklist.push_back(cb);
+    }
+    bool progress = false;
+    for (CallBase *cb : worklist) if (inlined < 64) {
+      InlineFunctionInfo ifi;
+      if (InlineFunction(*cb, ifi).isSuccess()) { ++inlined; progress = true; }
+    }
+    if (!progress) break;
+  }
+}
+
 void instrumentAuthoredFunction(Module &module, Function &function, const DISubprogram *subprogram,
                                 ObserverConfig &config, const ObserverHooks &hooks,
                                 HeapModuleState &heapState,
@@ -203,6 +263,10 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
     for (Instruction *use : found->second) threadUses.insert(use);
   if (auto found = heapState.transfers.accesses.find(&function); found != heapState.transfers.accesses.end())
     for (Instruction *access : found->second) borrowedUses.insert(access);
+  inlineRustMemoryHelpers(function, config, heapState, heap, borrowedUses, threadUses, closedDecisions);
+  original.clear();
+  mustTail = false;
+  collectFunctionInstructions(function, original, mustTail);
   DenseSet<Instruction *> neededAllocations;
   DenseSet<Instruction *> neededFrees;
   computeFocusedHeapLifetimes(original, heap, config, neededAllocations, neededFrees);
@@ -219,12 +283,10 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
     instrumentRustAllocatorScope(function, call, location, config, hooks, heapState.rustAllocator,
       emitter, allocatorLocations, rustAllocSlot, rustAllocActive, rustAllocUnwinds);
     if (location && !config.sourceMatches(location->getFile()) && config.isRust) {
-      // Rust can inline atomic and volatile methods through the core library
-      const auto *load = dyn_cast<LoadInst>(instruction);
-      const auto *store = dyn_cast<StoreInst>(instruction);
-      if ((load && (load->isVolatile() || load->isAtomic() || borrowedUses.contains(instruction) || heap.origins.contains(instruction))) ||
-          (store && (store->isVolatile() || store->isAtomic() || borrowedUses.contains(instruction) || heap.origins.contains(instruction))) ||
-          isa<AtomicRMWInst>(instruction) || isa<AtomicCmpXchgInst>(instruction) || isa<FenceInst>(instruction) || wrappedVolatile) {
+      // Rust inlines core/std memory operations (ptr, slice, cell, atomic, volatile) through library files
+      if (isa<LoadInst>(instruction) || isa<StoreInst>(instruction) || isa<MemIntrinsic>(instruction) ||
+          isa<AtomicRMWInst>(instruction) || isa<AtomicCmpXchgInst>(instruction) || isa<FenceInst>(instruction) ||
+          wrappedVolatile) {
         while (location && !config.sourceMatches(location->getFile())) location = location->getInlinedAt();
       }
     }

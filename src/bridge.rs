@@ -88,7 +88,7 @@ fn verify_cached_helper(path: &std::path::Path) -> bool {
         && meta.len() == expected_len
         && meta.nlink() == 1
         && meta.uid() == nix::unistd::geteuid().as_raw()
-        && meta.permissions().mode() & 0o777 == 0o700
+        && meta.permissions().mode() & 0o7777 == 0o700
         && !volume
             .flags()
             .contains(nix::sys::statvfs::FsFlags::ST_NOEXEC)
@@ -107,9 +107,12 @@ fn cached_helper() -> Option<PathBuf> {
         .tempfile_in(&directory)
         .ok()?;
     staging.write_all(BUNDLED_HELPER).ok()?;
-    staging.flush().ok()?;
+    staging.as_file().sync_all().ok()?;
     if staging.persist(&target).is_err() {
         return verify_cached_helper(&target).then_some(target);
+    }
+    if let Ok(parent) = fs::File::open(&directory) {
+        let _ = parent.sync_all();
     }
     verify_cached_helper(&target).then_some(target)
 }

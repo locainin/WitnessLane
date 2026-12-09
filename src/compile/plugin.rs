@@ -5,6 +5,9 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+use crate::process::{self, Limits, Termination};
 
 use super::assets;
 use super::c_preflight;
@@ -127,22 +130,42 @@ fn verify_observer_plugin(opt: &Path, plugin: &Path, work_dir: &Path) -> io::Res
         .tempfile_in(work_dir)?;
     // LD_BIND_NOW=1 forces eager resolution of every PLT symbol at dlopen() time so
     // any symbol missing from a static opt binary fails here instead of mid-capture.
-    let output = Command::new(opt)
+    let mut command = Command::new(opt);
+    command
+        .current_dir(work_dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", work_dir)
+        .env("TMPDIR", work_dir)
+        .env("LANG", "C")
         .env("LD_BIND_NOW", "1")
         .arg("-load-pass-plugin")
         .arg(plugin)
         .args(["-passes=no-op-module", "-disable-output"])
-        .arg(probe.path())
-        .output()?;
-    if output.status.success() {
+        .arg(probe.path());
+    let output = process::run(
+        command,
+        Limits {
+            deadline: Duration::from_secs(15),
+            output_bytes: 65_536,
+        },
+        None,
+    )?;
+    if output.termination == Termination::Exited(0) {
         return Ok(());
+    }
+    if output.termination == Termination::Canceled {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Compiler observer plugin check canceled",
+        ));
     }
     let detail = String::from_utf8_lossy(&output.stderr);
     let summary = detail.trim();
     Err(io::Error::other(format!(
-        "Compiler observer plugin failed to load in {} ({}): {}. Ensure your LLVM 23.1.5 opt supports -load-pass-plugin (shared libLLVM or a plugin-enabled build).",
+        "Compiler observer plugin failed to load in {} ({:?}): {}. Ensure your LLVM 23.1.5 opt supports -load-pass-plugin (shared libLLVM or a plugin-enabled build).",
         opt.display(),
-        output.status,
+        output.termination,
         if summary.is_empty() {
             "no diagnostic output"
         } else {

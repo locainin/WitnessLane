@@ -54,10 +54,14 @@ pub struct Request<'a> {
 fn install_cancellation() -> io::Result<()> {
     let state = CANCELED.get_or_init(|| {
         let flag = Arc::new(AtomicBool::new(false));
-        signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&flag))
+        let sigint = signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&flag))
             .map_err(|error| error.to_string())?;
-        signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&flag))
-            .map_err(|error| error.to_string())?;
+        if let Err(error) =
+            signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&flag))
+        {
+            signal_hook::low_level::unregister(sigint);
+            return Err(error.to_string());
+        }
         Ok(flag)
     });
     state
@@ -77,7 +81,12 @@ struct Job(Child, OwnedFd, bool);
 
 impl Job {
     fn wait(&self, flags: WaitPidFlag) -> nix::Result<WaitStatus> {
-        waitid(Id::PIDFd(self.1.as_fd()), flags)
+        loop {
+            match waitid(Id::PIDFd(self.1.as_fd()), flags) {
+                Err(nix::errno::Errno::EINTR) => {}
+                result => return result,
+            }
+        }
     }
     fn signal(&self, group: bool) -> io::Result<()> {
         match identity::signal(&self.1, nix::libc::SIGKILL, group) {
@@ -95,8 +104,13 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         if self.2 {
-            let _ = self.terminate();
-            let _ = self.wait(WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG);
+            let killed = self.terminate().is_ok() || self.signal(false).is_ok();
+            let flags = if killed {
+                WaitPidFlag::WEXITED
+            } else {
+                WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG
+            };
+            let _ = self.wait(flags);
         }
     }
 }

@@ -197,6 +197,8 @@ static _Thread_local uint64_t rust_alloc_sites;
 static _Thread_local int wl_direct_c_heap;
 static _Thread_local int wl_in_rust_alloc;
 static _Thread_local uint64_t wl_last_heap_access_addr;
+static _Thread_local uint64_t wl_realloc_resolved_addr;
+static _Thread_local uint64_t wl_realloc_resolved_seq;
 
 static size_t live_alloc_slot(uint64_t address) {
     return (size_t)((address * UINT64_C(11400714819323198485)) >> 50) & (LIVE_ALLOC_CAPACITY - 1U);
@@ -373,6 +375,48 @@ static int live_alloc_take_inner(uint64_t address, int allow_freed, uint64_t *th
             if (was_live && entry->size > 0 && entry->bloomed == 0U) {
                 entry->bloomed = bloom_add_locked(entry->address, entry->size);
             }
+            live_alloc_release();
+            return was_live ? 1 : 2;
+        }
+    }
+    if (live_alloc_used > 0) {
+        for (size_t i = 0; i < LIVE_ALLOC_CAPACITY; ++i) {
+            const struct live_alloc_entry *entry = &live_allocs[i];
+            if (entry->state == 0U || !entry->address || !entry->size) continue;
+            if (entry->state == 2U && !allow_freed) continue;
+            uint64_t end = entry->address <= UINT64_MAX - entry->size ? entry->address + entry->size : UINT64_MAX;
+            if (address > entry->address && address < end) {
+                if (thread_out) *thread_out = entry->thread;
+                if (sequence_out) *sequence_out = entry->sequence;
+                if (domain_out) *domain_out = entry->domain;
+                if (size_out) *size_out = entry->size;
+                if (interior_out) *interior_out = 1;
+                live_alloc_release();
+                return 3;
+            }
+        }
+    }
+    live_alloc_release();
+    return 0;
+}
+
+static int live_alloc_peek_any(uint64_t address, int allow_freed, uint64_t *thread_out, uint64_t *sequence_out,
+                               enum witness_heap_allocator *domain_out, uint64_t *size_out, int *interior_out) {
+    if (!address) return 0;
+    if (interior_out) *interior_out = 0;
+    if (size_out) *size_out = 0;
+    live_alloc_acquire();
+    size_t start = live_alloc_slot(address);
+    for (size_t offset = 0; offset < LIVE_ALLOC_CAPACITY; ++offset) {
+        size_t index = (start + offset) & (LIVE_ALLOC_CAPACITY - 1U);
+        const struct live_alloc_entry *entry = &live_allocs[index];
+        if (entry->state == 0U) break;
+        if ((entry->state == 1U || (allow_freed && entry->state == 2U)) && entry->address == address) {
+            int was_live = (entry->state == 1U);
+            if (thread_out) *thread_out = entry->thread;
+            if (sequence_out) *sequence_out = entry->sequence;
+            if (domain_out) *domain_out = entry->domain;
+            if (size_out) *size_out = entry->size;
             live_alloc_release();
             return was_live ? 1 : 2;
         }
@@ -793,16 +837,37 @@ void __wl_heap_free_complete(uint32_t id, uint64_t attempt_sequence, uint32_t la
 uint64_t __wl_heap_realloc_attempt(uint32_t id, uint64_t address, uint64_t allocation_sequence,
                                    uint64_t size, uint32_t language) {
     ++wl_direct_c_heap;
+    wl_realloc_resolved_addr = 0;
+    wl_realloc_resolved_seq = 0;
     int saved_errno = errno;
     if (!witness_probe_enter()) { errno = saved_errno; return 0; }
     if (!heap_token_available(allocation_sequence)) allocation_sequence = 0;
-    unsigned reason = !size ? 1 : address && !allocation_sequence ? 2 : !c_reallocator_qualified() ? 3 : 0;
+    uint64_t resolved_seq = allocation_sequence;
+    uint64_t resolved_thread = 0;
+    int reallocator_ok = c_reallocator_qualified();
+    if (address && !resolved_seq && reallocator_ok) {
+        uint64_t live_thread = 0;
+        uint64_t live_seq = 0;
+        enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
+        int found = live_alloc_peek_any(address, 1, &live_thread, &live_seq, &live_domain, NULL, NULL);
+        if (found && live_seq) {
+            uint64_t self = witness_thread_id();
+            resolved_seq = live_seq;
+            resolved_thread = live_thread == self ? 0 : live_thread;
+            if (found == 1 && live_domain == WITNESS_HEAP_ALLOCATOR_C_MALLOC) {
+                wl_realloc_resolved_addr = address;
+                wl_realloc_resolved_seq = live_seq;
+            }
+        }
+    }
+    unsigned reason = !size ? 1 : address && !resolved_seq ? 2 : !reallocator_ok ? 3 : 0;
     int qualified = reason == 0;
     uint64_t sequence = 0;
     char site[64];
     if (heap_site(site, sizeof(site), "free", id, language)) {
-        sequence = witness_heap_free_attempt(site, address, qualified && address ? allocation_sequence : 0,
-            qualified, reason, WITNESS_REALLOC_ATTEMPT);
+        sequence = witness_heap_free_attempt_layout(site, address, qualified && address ? resolved_seq : 0,
+            qualified && address ? resolved_thread : 0, 0, 0,
+            qualified ? WITNESS_HEAP_ALLOCATOR_C_MALLOC : WITNESS_HEAP_ALLOCATOR_NONE, reason, WITNESS_REALLOC_ATTEMPT);
     } else witness_record_dropped();
     witness_probe_leave();
     errno = saved_errno;
@@ -813,6 +878,12 @@ uint64_t __wl_heap_realloc_result(uint32_t free_id, uint32_t alloc_id, uint64_t 
                                   uint64_t old_address, uint64_t old_base, uint64_t old_sequence, uint64_t address,
                                   uint64_t size, uint32_t language) {
     if (wl_direct_c_heap > 0) --wl_direct_c_heap;
+    if (!old_sequence && old_address && wl_realloc_resolved_addr == old_address && wl_realloc_resolved_seq) {
+        old_base = old_address;
+        old_sequence = wl_realloc_resolved_seq;
+    }
+    wl_realloc_resolved_addr = 0;
+    wl_realloc_resolved_seq = 0;
     int saved_errno = errno;
     if (!witness_probe_enter()) { errno = saved_errno; return 0; }
     int qualified = size && attempt_sequence &&
@@ -992,16 +1063,18 @@ void *__wrap_realloc(void *ptr, size_t size) {
     uint64_t old_addr = (uint64_t)(uintptr_t)ptr;
     uint64_t attempt_seq = 0;
     int qualified = c_reallocator_qualified();
+    int old_live_c = 0;
     if (witness_probe_enter()) {
         uint64_t live_thread = 0;
         uint64_t live_seq = 0;
         enum witness_heap_allocator live_domain = WITNESS_HEAP_ALLOCATOR_NONE;
-        int found = old_addr ? live_alloc_take_inner(old_addr, 1, &live_thread, &live_seq, &live_domain, NULL, NULL) : 0;
+        int found = old_addr ? live_alloc_peek_any(old_addr, 1, &live_thread, &live_seq, &live_domain, NULL, NULL) : 0;
         uint64_t self = witness_thread_id();
         uint64_t rseq = (qualified && found) ? live_seq : 0;
         uint64_t rthr = (qualified && found && live_thread != self) ? live_thread : 0;
-        if (old_addr && size > 0 && qualified && found && rthr == 0) {
-            attempt_seq = witness_heap_free_attempt_layout("wl-wrap-heap-free", old_addr, rseq, 0, 0, 0,
+        old_live_c = (found == 1 && live_domain == WITNESS_HEAP_ALLOCATOR_C_MALLOC);
+        if (old_addr && size > 0 && qualified && found) {
+            attempt_seq = witness_heap_free_attempt_layout("wl-wrap-heap-free", old_addr, rseq, rthr, 0, 0,
                 WITNESS_HEAP_ALLOCATOR_C_MALLOC, 0, WITNESS_REALLOC_ATTEMPT);
         }
         witness_probe_leave();
@@ -1012,6 +1085,9 @@ void *__wrap_realloc(void *ptr, size_t size) {
         if (attempt_seq) {
             witness_heap_free_complete("wl-wrap-heap-free", attempt_seq,
                 (old_addr && next) ? WITNESS_REALLOC_RELEASED : WITNESS_REALLOC_RETAINED);
+        }
+        if (old_addr && next && old_live_c) {
+            (void)live_alloc_take(old_addr, NULL, NULL, NULL);
         }
         if (next) {
             uint64_t naddr = (uint64_t)(uintptr_t)next;
@@ -1131,6 +1207,12 @@ static void check_runtime_uaf(const char *site, uint64_t address, uint32_t width
         return;
     }
     wl_last_heap_access_addr = 0;
+    // Clear any munmap'd large heap shadow entry whose VA range Linux reused for this thread's stack.
+    volatile uint8_t stack_probe = 0;
+    uint64_t stack_addr = (uint64_t)(uintptr_t)&stack_probe;
+    if (page_may_have_freed(stack_addr, 1U)) {
+        live_alloc_clear_range(stack_addr, 1U);
+    }
     uint64_t alloc_thread = 0;
     uint64_t alloc_seq = 0;
     uint64_t overlap_addr = address;

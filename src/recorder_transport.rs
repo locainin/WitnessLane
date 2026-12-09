@@ -208,7 +208,7 @@ impl Channel {
             if keep != batch.bytes.len() {
                 return Ok((bytes, true));
             }
-            if !batch.pending || !batch.progressed {
+            if !batch.pending || !batch.progressed || batch.prefix.is_closed() {
                 return Ok((bytes, incomplete));
             }
             cursor = batch.next;

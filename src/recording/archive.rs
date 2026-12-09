@@ -371,6 +371,7 @@ impl ArchiveSpool {
                     }
                     Err(mpsc::TrySendError::Full(_)) => {
                         self.incomplete();
+                        let _ = self.worker.take();
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
                             "Archive spool did not finish",

@@ -12,7 +12,7 @@ use crate::recording::archive::{ArchiveBudget, EVENT_PACKET_BYTES, EventArchive}
 
 use super::planning::helper_result;
 
-pub(super) const REPLAY_PREVIEW_BYTES: usize = 512 * 1024;
+pub(super) const REPLAY_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
 // Bound cumulative archive storage even when the filesystem has ample space
 const MAX_RETAINED_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 

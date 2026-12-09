@@ -1,6 +1,6 @@
 // Checks bounded compiler dependencies for the C semantic preflight
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -214,11 +214,14 @@ struct Dependency {
     path: PathBuf,
 }
 
-fn dependency_entries(
+pub type DependencyDigestCache = HashMap<PathBuf, (PathBuf, String, u64)>;
+
+fn dependency_entries_with_cache(
     paths: &[PathBuf],
     work: &Path,
     toolchain: &Path,
     allow_external: bool,
+    mut cache: Option<&mut DependencyDigestCache>,
 ) -> io::Result<Vec<Dependency>> {
     if paths.len() > MAX_DEPENDENCIES {
         return Err(invalid());
@@ -230,7 +233,19 @@ fn dependency_entries(
         if !path.is_absolute() {
             return Err(invalid());
         }
-        let (resolved, digest, bytes) = resolved_digest(path, MAX_HEADER_BYTES, &mut buffer)?;
+        let (resolved, digest, bytes) = if let Some(cached) = cache
+            .as_deref()
+            .and_then(|map| map.get(path))
+            .cloned()
+        {
+            cached
+        } else {
+            let entry = resolved_digest(path, MAX_HEADER_BYTES, &mut buffer)?;
+            if let Some(map) = cache.as_deref_mut() {
+                map.insert(path.clone(), entry.clone());
+            }
+            entry
+        };
         let (class, logical) = if let Ok(relative) = resolved.strip_prefix(work) {
             ("work", relative)
         } else if let Ok(relative) = resolved.strip_prefix("/usr/include") {
@@ -282,7 +297,18 @@ fn dependency_entries(
 }
 
 pub fn dependency_digest(paths: &[PathBuf], work: &Path, toolchain: &Path) -> io::Result<String> {
-    let bytes = serde_json::to_vec(&dependency_entries(paths, work, toolchain, true)?)?;
+    dependency_digest_cached(paths, work, toolchain, None)
+}
+
+pub fn dependency_digest_cached(
+    paths: &[PathBuf],
+    work: &Path,
+    toolchain: &Path,
+    cache: Option<&mut DependencyDigestCache>,
+) -> io::Result<String> {
+    let bytes = serde_json::to_vec(&dependency_entries_with_cache(
+        paths, work, toolchain, true, cache,
+    )?)?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
@@ -298,7 +324,7 @@ pub fn dependency_summary(
     work: &Path,
     toolchain: &Path,
 ) -> io::Result<(String, Option<DependencyArtifacts>)> {
-    let entries = dependency_entries(paths, work, toolchain, true)?;
+    let entries = dependency_entries_with_cache(paths, work, toolchain, true, None)?;
     let has_external = entries.iter().any(|entry| entry.class == "external");
     let descriptor = serde_json::to_vec(&entries)?;
     let digest = format!("{:x}", Sha256::digest(&descriptor));
@@ -317,7 +343,16 @@ pub fn dependency_artifacts(
     work: &Path,
     toolchain: &Path,
 ) -> io::Result<DependencyArtifacts> {
-    let entries = dependency_entries(paths, work, toolchain, false)?;
+    dependency_artifacts_cached(paths, work, toolchain, None)
+}
+
+pub fn dependency_artifacts_cached(
+    paths: &[PathBuf],
+    work: &Path,
+    toolchain: &Path,
+    cache: Option<&mut DependencyDigestCache>,
+) -> io::Result<DependencyArtifacts> {
+    let entries = dependency_entries_with_cache(paths, work, toolchain, false, cache)?;
     let bytes = serde_json::to_vec(&entries)?;
     let files = entries
         .into_iter()
@@ -337,8 +372,20 @@ pub fn verify_adapted_inputs(
     work: &Path,
     toolchain: &Path,
 ) -> io::Result<()> {
+    verify_adapted_inputs_cached(source, source_sha256, dependencies, expected, work, toolchain, None)
+}
+
+pub fn verify_adapted_inputs_cached(
+    source: &Path,
+    source_sha256: &str,
+    dependencies: &[PathBuf],
+    expected: &DependencyArtifacts,
+    work: &Path,
+    toolchain: &Path,
+    cache: Option<&mut DependencyDigestCache>,
+) -> io::Result<()> {
     if file_digest(source, MAX_ADAPTED_BYTES)?.0 != source_sha256
-        || dependency_artifacts(dependencies, work, toolchain)? != *expected
+        || dependency_artifacts_cached(dependencies, work, toolchain, cache)? != *expected
     {
         return Err(io::Error::other("Adapted C comparison inputs changed"));
     }

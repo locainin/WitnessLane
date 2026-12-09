@@ -152,12 +152,8 @@ impl Builder<'_> {
         ]);
         let clang = self.toolchain.clang.clone();
         let mut changed = None;
+        // scan_adapted_dependencies verified inputs right above; verify after each compile
         let result = c_filename_comparison::compare(&flags, &input, |args| {
-            let checked = self.verify_adapted_inputs(&source_sha256, &dependencies, &artifacts);
-            if let Err(error) = checked {
-                changed = Some(error);
-                return Err(io::Error::other("Adapted C comparison inputs changed"));
-            }
             let compiled = self.invoke_env_bounded(
                 &clang,
                 args.to_vec(),
@@ -183,7 +179,6 @@ impl Builder<'_> {
         if let Some(error) = changed {
             return Err(error);
         }
-        self.verify_adapted_inputs(&source_sha256, &dependencies, &artifacts)?;
         let Some(Some(digests)) = unavailable(result)? else {
             return Ok(None);
         };

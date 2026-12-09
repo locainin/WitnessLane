@@ -347,7 +347,8 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
       emitter.skip(function, location->getLine(), location->getColumn(), "load", "non-integer");
       return;
     }
-    if (!load->isAtomic() && nonIntScalar && isNonEscapingLocalAlloca(load->getPointerOperand())) {
+    if (!load->isAtomic() && !load->isVolatile() && (nonIntScalar || !config.focusedLines) &&
+        isNonEscapingLocalAlloca(load->getPointerOperand())) {
       return;
     }
     address = load->getPointerOperand(); value = load; kind = 4;
@@ -360,7 +361,8 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
       emitter.skip(function, location->getLine(), location->getColumn(), "store", "non-integer");
       return;
     }
-    if (!store->isAtomic() && nonIntScalar && isNonEscapingLocalAlloca(store->getPointerOperand())) {
+    if (!store->isAtomic() && !store->isVolatile() && (nonIntScalar || !config.focusedLines) &&
+        isNonEscapingLocalAlloca(store->getPointerOperand())) {
       return;
     }
     address = store->getPointerOperand(); value = store->getValueOperand(); kind = 5;

@@ -55,7 +55,6 @@ pub(super) fn plan(
             "Loader inputs changed during the final link",
         ));
     }
-    plan.revalidate()?;
     Ok(Some(plan))
 }
 

@@ -45,10 +45,22 @@ fn same(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     )
 }
 
-fn finish(file: &File, path: &Path, before: &fs::Metadata, total: u64) -> io::Result<()> {
+fn finish(
+    file: &File,
+    path: &Path,
+    before: &fs::Metadata,
+    total: u64,
+    nofollow: bool,
+) -> io::Result<()> {
+    let current = if nofollow {
+        fs::symlink_metadata(path)?
+    } else {
+        fs::metadata(path)?
+    };
     if total != before.len()
+        || !current.is_file()
         || !same(before, &file.metadata()?)
-        || !same(before, &fs::metadata(path)?)
+        || !same(before, &current)
     {
         return Err(invalid("Linker input changed while it was read"));
     }
@@ -62,7 +74,7 @@ pub fn read_stable(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         .take(limit.saturating_add(1))
         .read_to_end(&mut bytes)?;
     let total = u64::try_from(bytes.len()).map_err(|_| invalid("Linker input is too large"))?;
-    finish(&file, path, &before, total)?;
+    finish(&file, path, &before, total, true)?;
     Ok(bytes)
 }
 
@@ -70,7 +82,7 @@ fn digest(path: &Path, limit: u64, nofollow: bool) -> io::Result<String> {
     let (mut file, before) = open(path, limit, nofollow)?;
     let mut hash = Sha256::new();
     let total = io::copy(&mut file.by_ref().take(limit.saturating_add(1)), &mut hash)?;
-    finish(&file, path, &before, total)?;
+    finish(&file, path, &before, total, nofollow)?;
     Ok(format!("{:x}", hash.finalize()))
 }
 
@@ -94,7 +106,7 @@ pub fn pinned_linker(path: &Path, limit: u64) -> io::Result<(File, String, fs::M
     let total = copied
         .checked_add(4)
         .ok_or_else(|| invalid("Linker input is too large"))?;
-    finish(&file, path, &before, total)?;
+    finish(&file, path, &before, total, false)?;
     Ok((file, format!("{:x}", hash.finalize()), before))
 }
 

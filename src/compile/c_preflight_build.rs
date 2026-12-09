@@ -311,17 +311,22 @@ impl Builder<'_> {
         let Some(identity) = &self.c_preflight else {
             return Ok(());
         };
+        let toolchain_root = self.c_toolchain_root()?;
+        // Reuse per-path header digests across baseline and adapted dependency lists within one check
+        let mut header_cache = c_preflight::DependencyDigestCache::new();
         let dependencies_changed = if let Some(expected) = &identity.dependency_artifacts {
-            c_preflight::dependency_artifacts(
+            c_preflight::dependency_artifacts_cached(
                 &identity.dependencies,
                 self.directory,
-                &self.c_toolchain_root()?,
+                &toolchain_root,
+                Some(&mut header_cache),
             )? != *expected
         } else {
-            c_preflight::dependency_digest(
+            c_preflight::dependency_digest_cached(
                 &identity.dependencies,
                 self.directory,
-                &self.c_toolchain_root()?,
+                &toolchain_root,
+                Some(&mut header_cache),
             )? != identity.dependencies_sha256
         };
         if (check_source && c_preflight::file_digest(&self.directory.join("source.c"), crate::source::MAX_DOCUMENT_BYTES)?.0 != identity.source_sha256)
@@ -338,13 +343,14 @@ impl Builder<'_> {
             return Err(io::Error::other("C semantic preflight inputs changed before compilation"));
         }
         if let Some(adapted) = &identity.adapted {
-            c_preflight::verify_adapted_inputs(
+            c_preflight::verify_adapted_inputs_cached(
                 &self.directory.join("source.c"),
                 &adapted.source_sha256,
                 &adapted.dependencies,
                 &adapted.dependency_artifacts,
                 self.directory,
-                &self.c_toolchain_root()?,
+                &toolchain_root,
+                Some(&mut header_cache),
             )?;
         }
         Ok(())

@@ -6,6 +6,8 @@ import { nativeMutexLinks } from "../mutex/native/order";
 import { nativeThreadOrdering } from "../thread/native/order";
 import { computeClocks } from "../race/recorded/runtime/clock-graph";
 import { inferAtomicSyncEdges } from "../race/recorded/runtime/atomic-sync";
+import { HB_ATOMIC_FIXPOINT_ROUNDS, HB_MAX_THREADS } from "../limits";
+import type { OrderingOmission } from "./omissions";
 import type { NativeMutexHandoff } from "../mutex/native/handoffs";
 import type { NativeThreadHandoff } from "../thread/native/handoffs";
 import type { NativeRecordingBundle, RawCaptureChannels, ValidatedNativeTrace } from "../recording/native";
@@ -27,7 +29,7 @@ export function localOrderingGraph(trace: ValidatedTrace): OrderingGraph {
     if (before) addEdge(edges, before, event.id, "thread");
     previous.set(event.threadId, event.id);
   }
-  return { edges, anchors: new Map() };
+  return { edges, anchors: new Map(), omissions: [] };
 }
 
 export interface CandidateOrderingOptions {
@@ -54,14 +56,19 @@ export function candidateOrderingGraph(trace: ValidatedTrace, channels?: RawCapt
   for (const relation of trace.bundle.relations) {
     if (relation.kind === "barrier" || relation.kind === "join") addEdge(graph, relation.beforeId, relation.afterId, relation.kind);
   }
-  const fallback: OrderingGraph = { edges: graph, anchors: new Map() };
+  const omissions: OrderingOmission[] = [];
+  const fallback: OrderingGraph = { edges: graph, anchors: new Map(), omissions };
   const attached = "envelope" in trace && "reports" in trace && "additionalFailedChecks" in trace
     ? (trace as ValidatedNativeTrace).envelope : undefined;
   const raw = channels ?? attached?.rawChannels;
-  const handoffs = nativeMutexLinks(trace, raw, evidence);
+  const handoffs = nativeMutexLinks(trace, raw, evidence,
+    options?.includePrivateJoins ? { includeJournalOrderHandoffs: true } : undefined);
   const threads = nativeThreadOrdering(trace, raw, evidence,
     options?.includePrivateJoins ? { includePrivateJoins: true } : undefined);
   const barriers = options?.includeBarriers ? nativeBarrierCandidates(trace, raw) : undefined;
+  if (barriers && barriers.status === "incomplete" && barriers.reason) {
+    omissions.push({ kind: "barrier-incomplete", reason: barriers.reason });
+  }
   const barrierRounds = barriers?.historyValid ? barriers.candidates : [];
   const wantsAtomics = !!options?.includeAtomics && !!raw && !raw.events.truncated &&
     (trace.bundle.coverage.memory?.droppedEvents ?? 0) === 0 && hasAtomicSyncCandidate(trace);
@@ -94,7 +101,9 @@ export function candidateOrderingGraph(trace: ValidatedTrace, channels?: RawCapt
     };
     for (const event of trace.orderedEvents) register(event.id, event.threadId);
     for (const anchor of threads.anchors) register(anchor.id, anchor.threadId);
-    if (threadIndex.size <= 256) {
+    if (threadIndex.size > HB_MAX_THREADS) {
+      omissions.push({ kind: "thread-cap", observed: threadIndex.size, limit: HB_MAX_THREADS, subsystem: "atomic-sync" });
+    } else {
       const edgeSets = new Map<string, Set<string>>();
       for (const [from, list] of extended) {
         if (!nodes.has(from)) continue;
@@ -102,15 +111,54 @@ export function candidateOrderingGraph(trace: ValidatedTrace, channels?: RawCapt
         for (const item of list) if (nodes.has(item.to) && item.to !== from) set.add(item.to);
         if (set.size) edgeSets.set(from, set);
       }
-      const baseClocks = computeClocks(nodes, threadIndex, edgeSets);
-      const atomicEdges = baseClocks ? inferAtomicSyncEdges(trace, baseClocks, false) : null;
-      if (atomicEdges?.length) {
-        for (const [src, dst] of atomicEdges) addEdge(extended, src, dst, "atomic-sync");
+      const inferred = new Set<string>();
+      for (let round = 0; round < HB_ATOMIC_FIXPOINT_ROUNDS; round++) {
+        const clocks = computeClocks(nodes, threadIndex, edgeSets);
+        if (!clocks) {
+          omissions.push({ kind: "atomic-inference-unavailable", reason: "Synchronization graph could not be topologically ordered for atomic inference." });
+          break;
+        }
+        const atomicEdges = inferAtomicSyncEdges(trace, clocks, false);
+        if (!atomicEdges) {
+          omissions.push({ kind: "atomic-inference-unavailable", reason: "Atomic release-acquire inference could not qualify all loads." });
+          break;
+        }
+        let added = 0;
+        for (const [src, dst] of atomicEdges) {
+          const edgeKey = `${src}->${dst}`;
+          if (inferred.has(edgeKey)) continue;
+          inferred.add(edgeKey);
+          addEdge(extended, src, dst, "atomic-sync");
+          if (nodes.has(src) && nodes.has(dst) && src !== dst) {
+            let set = edgeSets.get(src);
+            if (!set) { set = new Set(); edgeSets.set(src, set); }
+            set.add(dst);
+          }
+          added++;
+        }
+        if (added === 0) break;
       }
     }
   }
-  const result = { edges: extended, anchors };
-  return acyclicOrdering(result, [...trace.orderedEvents.map((event) => event.id), ...anchors.keys()]) ? result : fallback;
+  const allNodes = [...trace.orderedEvents.map((event) => event.id), ...anchors.keys()];
+  const result: OrderingGraph = { edges: extended, anchors, omissions };
+  if (acyclicOrdering(result, allNodes)) return result;
+  // Never silently discard every sync edge on a cycle: drop only the minimal offending edge class and record an omission
+  const dropOrder: readonly OrderingStep["kind"][] = ["atomic-sync", "barrier", "mutex-handoff", "thread-join", "thread-create"];
+  const dropped: OrderingStep["kind"][] = [];
+  let pruned = extended;
+  for (const kind of dropOrder) {
+    dropped.push(kind);
+    const next = new Map<string, OrderingEdge[]>();
+    for (const [from, list] of pruned) {
+      const filtered = list.filter((edge) => edge.kind !== kind);
+      if (filtered.length) next.set(from, filtered);
+    }
+    pruned = next;
+    const candidate: OrderingGraph = { edges: pruned, anchors, omissions: [...omissions, { kind: "cycle", droppedEdgeKinds: [...dropped] }] };
+    if (acyclicOrdering(candidate, allNodes)) return candidate;
+  }
+  return { ...fallback, omissions: [...omissions, { kind: "cycle", droppedEdgeKinds: [...dropped] }] };
 }
 
 function acyclicOrdering(graph: OrderingGraph, events: readonly string[]): boolean {

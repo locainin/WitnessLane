@@ -2,18 +2,19 @@
 // Rejects duplicate identities and contradictory causal histories
 // Bounds each search and returns its concrete evidence path
 
+import { HB_BFS_BUDGET, HEAP_MAX_VECTOR_CLOCK_CHAINS } from "../limits";
 import type { HeapEvidence, HeapEvent } from "./evidence";
 import { nativeRangeFits } from "../trace/memory-access";
 
 interface Edge { readonly to: string; readonly evidence: readonly string[] }
-export const maximumHeapOrderingWork = 1_000_000;
+export const maximumHeapOrderingWork = HB_BFS_BUDGET;
 interface HeapClocks {
   readonly width: number;
   readonly nodeIndex: ReadonlyMap<string, number>;
   readonly coord: ReadonlyMap<string, { readonly chain: number; readonly tick: number }>;
   readonly clocks: Uint32Array;
 }
-const maxHeapVectorClockChains = 128;
+const maxHeapVectorClockChains = HEAP_MAX_VECTOR_CLOCK_CHAINS;
 
 export interface HeapOrder {
   readonly events: ReadonlyMap<string, HeapEvent>;

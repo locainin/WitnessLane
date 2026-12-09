@@ -4,12 +4,13 @@
 
 import { decodeNativeChannel } from "../../journal/records";
 import { journalReplayOrders, nativeAccessEvidence } from "../../evidence/native-access-context";
-import { onlyScopeStackDrops } from "../../coverage/process-boundary";
+import { onlyScopeStackDrops } from "../../authority";
 import { clockPrecedes } from "../native/coherence";
 import type { NativeRaceFinding } from "../native/model";
 import { forEachRacePair, racePairOverlap } from "../native/pairs";
 import type { NativeRecordingBundle } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
+import { HB_ATOMIC_FIXPOINT_ROUNDS } from "../../limits";
 import { addEdge, buildRuntimeGraph, computeClocks, computePrefixCutoffNs } from "./runtime/clock-graph";
 import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges } from "./runtime/sync-edges";
 import { inferAtomicSyncEdges } from "./runtime/atomic-sync";
@@ -81,12 +82,21 @@ export function analyzeRuntimeDataRaces(
   const baseClocks = computeClocks(graph.nodes, graph.threadIndex, graph.edges);
   if (!baseClocks) return null;
 
-  // Pass 2: infer sound atomic release -> acquire edges and recompute clocks (fail closed on cycles)
-  const atomicEdges = inferAtomicSyncEdges(trace, baseClocks, eventsPrefixTruncated);
-  if (!atomicEdges) return null;
+  // Pass 2+: iterate sound atomic release -> acquire inference to a bounded fixpoint (fail closed on cycles)
   let clocks = baseClocks;
-  if (atomicEdges.length > 0) {
-    for (const [src, dst] of atomicEdges) addEdge(graph.edges, src, dst);
+  const inferredAtomics = new Set<string>();
+  for (let round = 0; round < HB_ATOMIC_FIXPOINT_ROUNDS; round++) {
+    const atomicEdges = inferAtomicSyncEdges(trace, clocks, eventsPrefixTruncated);
+    if (!atomicEdges) return null;
+    let added = 0;
+    for (const [src, dst] of atomicEdges) {
+      const key = `${src}->${dst}`;
+      if (inferredAtomics.has(key)) continue;
+      inferredAtomics.add(key);
+      addEdge(graph.edges, src, dst);
+      added++;
+    }
+    if (added === 0) break;
     const updated = computeClocks(graph.nodes, graph.threadIndex, graph.edges);
     if (!updated) return null;
     clocks = updated;

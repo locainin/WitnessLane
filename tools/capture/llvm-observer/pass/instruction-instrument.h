@@ -1,5 +1,250 @@
 // Per-instruction instrumentation: calls, pthread/barrier sync, comparisons, assertions, atomics, and memory ops
 
+struct AtomicFieldOffset {
+  uint64_t offset = 0;
+  unsigned width = 0;
+};
+
+struct GlobalAtomicLocation {
+  GlobalVariable *global = nullptr;
+  uint64_t offset = 0;
+  unsigned width = 0;
+};
+
+static bool isRustAtomicDIType(const DICompositeType *ct) {
+  if (!ct) return false;
+  const auto *nsAtomic = dyn_cast_or_null<DINamespace>(ct->getScope());
+  if (!nsAtomic || nsAtomic->getName() != "atomic") return false;
+  const auto *nsSync = dyn_cast_or_null<DINamespace>(nsAtomic->getScope());
+  if (!nsSync || nsSync->getName() != "sync") return false;
+  const auto *nsCore = dyn_cast_or_null<DINamespace>(nsSync->getScope());
+  return nsCore && nsCore->getName() == "core";
+}
+
+static uint64_t diTypeSizeBits(const DIType *type, unsigned depth = 0) {
+  if (!type || depth > 16) return 0;
+  if (uint64_t bits = type->getSizeInBits()) return bits;
+  if (const auto *derived = dyn_cast<DIDerivedType>(type)) {
+    const unsigned tag = derived->getTag();
+    if (tag == dwarf::DW_TAG_typedef || tag == dwarf::DW_TAG_const_type ||
+        tag == dwarf::DW_TAG_volatile_type || tag == dwarf::DW_TAG_restrict_type ||
+        tag == dwarf::DW_TAG_atomic_type) {
+      return diTypeSizeBits(derived->getBaseType(), depth + 1);
+    }
+  }
+  return 0;
+}
+
+static void collectAtomicFieldsImpl(const DIType *type, uint64_t baseOffset,
+                                    SmallVectorImpl<AtomicFieldOffset> &out,
+                                    SmallPtrSetImpl<const DIType *> &visiting, unsigned depth) {
+  if (!type || depth > 16 || out.size() >= 64) return;
+  if (!visiting.insert(type).second) return;
+  scope_exit guard([&] { visiting.erase(type); });
+
+  if (const auto *derived = dyn_cast<DIDerivedType>(type)) {
+    const unsigned tag = derived->getTag();
+    if (tag == dwarf::DW_TAG_atomic_type) {
+      const uint64_t bits = diTypeSizeBits(derived);
+      if (bits == 8 || bits == 16 || bits == 32 || bits == 64) {
+        out.push_back({baseOffset, static_cast<unsigned>(bits / 8)});
+      }
+      return;
+    }
+    if (tag == dwarf::DW_TAG_typedef || tag == dwarf::DW_TAG_const_type ||
+        tag == dwarf::DW_TAG_volatile_type || tag == dwarf::DW_TAG_restrict_type) {
+      collectAtomicFieldsImpl(derived->getBaseType(), baseOffset, out, visiting, depth + 1);
+    }
+    return;
+  }
+
+  const auto *composite = dyn_cast<DICompositeType>(type);
+  if (!composite) return;
+  if (isRustAtomicDIType(composite)) {
+    const uint64_t bits = composite->getSizeInBits();
+    if (bits == 8 || bits == 16 || bits == 32 || bits == 64) {
+      out.push_back({baseOffset, static_cast<unsigned>(bits / 8)});
+    }
+    return;
+  }
+
+  const unsigned tag = composite->getTag();
+  if (tag == dwarf::DW_TAG_structure_type || tag == dwarf::DW_TAG_class_type) {
+    for (const DINode *node : composite->getElements()) {
+      if (out.size() >= 64) break;
+      const auto *member = dyn_cast_or_null<DIDerivedType>(node);
+      if (!member || member->getTag() != dwarf::DW_TAG_member ||
+          member->isStaticMember() || member->isBitField()) continue;
+      if ((member->getOffsetInBits() % 8) != 0) continue;
+      collectAtomicFieldsImpl(member->getBaseType(), baseOffset + (member->getOffsetInBits() / 8),
+        out, visiting, depth + 1);
+    }
+    return;
+  }
+
+  if (tag == dwarf::DW_TAG_array_type) {
+    const uint64_t elemBits = diTypeSizeBits(composite->getBaseType());
+    if (!elemBits || (elemBits % 8) != 0) return;
+    const uint64_t elemBytes = elemBits / 8;
+    uint64_t totalCount = 1;
+    bool hasSubrange = false;
+    for (const DINode *node : composite->getElements()) {
+      const auto *sub = dyn_cast_or_null<DISubrange>(node);
+      if (!sub) continue;
+      auto *countCI = dyn_cast_if_present<ConstantInt *>(sub->getCount());
+      if (!countCI || countCI->isNegative()) return;
+      const uint64_t c = countCI->getZExtValue();
+      if (c == 0 || c > 32 || totalCount > 32 / c) return;
+      totalCount *= c;
+      hasSubrange = true;
+    }
+    if (!hasSubrange) return;
+    SmallVector<AtomicFieldOffset, 4> elemFields;
+    collectAtomicFieldsImpl(composite->getBaseType(), 0, elemFields, visiting, depth + 1);
+    if (elemFields.empty()) return;
+    for (uint64_t i = 0; i < totalCount && out.size() < 64; ++i) {
+      for (const AtomicFieldOffset &f : elemFields) {
+        if (out.size() >= 64) break;
+        out.push_back({baseOffset + i * elemBytes + f.offset, f.width});
+      }
+    }
+  }
+}
+
+static void collectAtomicFields(const DIType *type, SmallVectorImpl<AtomicFieldOffset> &out) {
+  SmallPtrSet<const DIType *, 16> visiting;
+  collectAtomicFieldsImpl(type, 0, out, visiting, 0);
+  std::sort(out.begin(), out.end(), [](const AtomicFieldOffset &a, const AtomicFieldOffset &b) {
+    return a.offset != b.offset ? a.offset < b.offset : a.width < b.width;
+  });
+  out.erase(std::unique(out.begin(), out.end(), [](const AtomicFieldOffset &a, const AtomicFieldOffset &b) {
+    return a.offset == b.offset && a.width == b.width;
+  }), out.end());
+}
+
+static void emitAtomicInitWrites(IRBuilder<> &builder, Value *basePtr,
+                                 const SmallVectorImpl<AtomicFieldOffset> &fields,
+                                 const Function &function, unsigned line, unsigned column,
+                                 const ObserverHooks &hooks, ObserverEmitter &emitter,
+                                 bool recordStorage) {
+  LLVMContext &ctx = builder.getContext();
+  Type *i8Ty = Type::getInt8Ty(ctx);
+  for (const AtomicFieldOffset &field : fields) {
+    Value *fieldPtr = field.offset
+      ? builder.CreateInBoundsGEP(i8Ty, basePtr, ConstantInt::get(hooks.u64, field.offset))
+      : basePtr;
+    IntegerType *valTy = IntegerType::get(ctx, field.width * 8);
+    LoadInst *loaded = builder.CreateLoad(valTy, fieldPtr);
+    loaded->setAlignment(Align(1));
+    unsigned id = emitter.site("valuewrite", function, line, column, -1, false, false,
+      field.width, "", "", "", false, "", "", 0, recordStorage ? fieldPtr : nullptr);
+    Value *val = builder.CreateZExtOrTrunc(builder.CreateFreeze(loaded), hooks.u64);
+    Value *addr = builder.CreatePtrToInt(builder.CreateFreeze(fieldPtr), hooks.u64);
+    builder.CreateCall(hooks.memory, {ConstantInt::get(hooks.u32, 5), ConstantInt::get(hooks.u32, id),
+      ConstantInt::get(hooks.u32, field.width), val, addr});
+  }
+}
+
+static void recordObservedGlobalAtomic(const Module &module, Value *ptr, unsigned widthBytes,
+                                       SmallVectorImpl<GlobalAtomicLocation> &observedGlobals) {
+  if (!ptr || (widthBytes != 1 && widthBytes != 2 && widthBytes != 4 && widthBytes != 8)) return;
+  const DataLayout &dl = module.getDataLayout();
+  APInt offset(dl.getIndexTypeSizeInBits(ptr->getType()), 0);
+  Value *base = ptr->stripAndAccumulateConstantOffsets(dl, offset, true);
+  auto *gv = dyn_cast<GlobalVariable>(base);
+  if (!gv || !gv->hasInitializer() || gv->isConstant() || gv->isThreadLocal() || offset.isNegative()) return;
+  const uint64_t byteOffset = offset.getZExtValue();
+  const uint64_t totalSize = dl.getTypeAllocSize(gv->getValueType());
+  if (byteOffset + widthBytes > totalSize) return;
+  observedGlobals.push_back({gv, byteOffset, widthBytes});
+}
+
+static void instrumentGlobalAtomicInitializers(Module &module, const ObserverConfig &config,
+                                               const ObserverHooks &hooks, ObserverEmitter &emitter,
+                                               const SmallVectorImpl<GlobalAtomicLocation> &observedGlobals) {
+  if (config.atomicOnly || config.focusedLines) return;
+  const DataLayout &dl = module.getDataLayout();
+  SmallVector<GlobalAtomicLocation, 16> locations(observedGlobals.begin(), observedGlobals.end());
+  for (GlobalVariable &gv : module.globals()) {
+    if (!gv.hasInitializer() || gv.isConstant() || gv.isThreadLocal()) continue;
+    SmallVector<DIGlobalVariableExpression *, 2> gves;
+    gv.getDebugInfo(gves);
+    const uint64_t totalSize = dl.getTypeAllocSize(gv.getValueType());
+    for (const DIGlobalVariableExpression *gve : gves) {
+      const DIGlobalVariable *digv = gve ? gve->getVariable() : nullptr;
+      if (!digv || !digv->getType()) continue;
+      SmallVector<AtomicFieldOffset, 8> fields;
+      collectAtomicFields(digv->getType(), fields);
+      for (const AtomicFieldOffset &f : fields) {
+        if (f.offset + f.width <= totalSize) locations.push_back({&gv, f.offset, f.width});
+      }
+    }
+  }
+  if (locations.empty()) return;
+  std::sort(locations.begin(), locations.end(), [](const GlobalAtomicLocation &a, const GlobalAtomicLocation &b) {
+    if (a.global != b.global) return a.global < b.global;
+    if (a.offset != b.offset) return a.offset < b.offset;
+    return a.width < b.width;
+  });
+  locations.erase(std::unique(locations.begin(), locations.end(),
+    [](const GlobalAtomicLocation &a, const GlobalAtomicLocation &b) {
+      return a.global == b.global && a.offset == b.offset && a.width == b.width;
+    }), locations.end());
+
+  Function *mainFn = nullptr;
+  const DISubprogram *mainSub = nullptr;
+  Function *fallbackAuthored = nullptr;
+  const DISubprogram *fallbackSub = nullptr;
+  for (Function &fn : module) {
+    if (fn.isDeclaration() || fn.getName().starts_with("__witnesslane_check_eq_")) continue;
+    const auto *sub = fn.getSubprogram();
+    if (!sub || !config.sourceMatches(sub->getFile())) continue;
+    if (!fallbackAuthored) { fallbackAuthored = &fn; fallbackSub = sub; }
+    if (config.isC ? fn.getName() == "main" : sub->getName() == "main") {
+      mainFn = &fn;
+      mainSub = sub;
+      break;
+    }
+  }
+
+  auto findAuthoredLineCol = [&](const Function &fn, const DISubprogram *sub) -> std::pair<unsigned, unsigned> {
+    for (const BasicBlock &bb : fn) {
+      for (const Instruction &inst : bb) {
+        const DILocation *loc = inst.getDebugLoc().get();
+        if (loc && config.sourceMatches(loc->getFile()) && loc->getLine() > 0 && loc->getColumn() > 0) {
+          return {loc->getLine(), loc->getColumn()};
+        }
+      }
+    }
+    return {sub->getLine() ? sub->getLine() : 1U, 1U};
+  };
+
+  if (mainFn && mainSub) {
+    auto [line, col] = findAuthoredLineCol(*mainFn, mainSub);
+    Instruction *insertion = &*mainFn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca();
+    IRBuilder<> entry(insertion);
+    for (const GlobalAtomicLocation &loc : locations) {
+      SmallVector<AtomicFieldOffset, 1> single{{loc.offset, loc.width}};
+      emitAtomicInitWrites(entry, loc.global, single, *mainFn, line, col, hooks, emitter, true);
+    }
+    return;
+  }
+
+  if (!fallbackAuthored || !fallbackSub) return;
+  auto [line, col] = findAuthoredLineCol(*fallbackAuthored, fallbackSub);
+  LLVMContext &ctx = module.getContext();
+  auto *initFn = Function::Create(FunctionType::get(Type::getVoidTy(ctx), false),
+    GlobalValue::InternalLinkage, "__wl_init_global_atomics", &module);
+  BasicBlock *bb = BasicBlock::Create(ctx, "entry", initFn);
+  IRBuilder<> body(bb);
+  for (const GlobalAtomicLocation &loc : locations) {
+    SmallVector<AtomicFieldOffset, 1> single{{loc.offset, loc.width}};
+    emitAtomicInitWrites(body, loc.global, single, *fallbackAuthored, line, col, hooks, emitter, true);
+  }
+  body.CreateRetVoid();
+  appendToGlobalCtors(module, initFn, 65535);
+}
+
 // Returns true if the instruction was handled as a pthread/barrier call and should skip further hooks
 bool instrumentCallControlAndSync(Module &module, Function &function, CallBase *call, const DILocation *location,
                                   const ObserverConfig &config, const ObserverHooks &hooks,
@@ -142,7 +387,8 @@ void instrumentComparisonCallsiteAndAssert(Module &module, Function &function, I
 void instrumentRustAtomicCall(const Module &module, const Function &function, Instruction *instruction, CallBase *call,
                               const DILocation *location, StringRef rustMethod, bool rustBoolean, bool rustPointer,
                               bool rustCompare, bool rustLoad, bool rustStore, bool rustRmw,
-                              const ObserverHooks &hooks, ObserverEmitter &emitter) {
+                              const ObserverHooks &hooks, ObserverEmitter &emitter,
+                              SmallVectorImpl<GlobalAtomicLocation> &observedGlobals) {
   auto *u32 = hooks.u32;
   auto *u64 = hooks.u64;
   if (rustCompare) {
@@ -201,6 +447,7 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
     after.CreateCall(hooks.compare, {ConstantInt::get(u32, id), ConstantInt::get(u32, bits / 8), expected,
       extend(call->getArgOperand(2)), oldBits, address, success,
       ConstantInt::get(u32, successCode), ConstantInt::get(u32, failureCode), ConstantInt::get(u32, weak)});
+    recordObservedGlobalAtomic(module, call->getArgOperand(0), bits / 8, observedGlobals);
     if (rustPointer) emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
     return;
   }
@@ -259,6 +506,7 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
     after.CreateCall(hooks.memory, {ConstantInt::get(u32, rustLoad ? 4 : 5), ConstantInt::get(u32, id),
       ConstantInt::get(u32, bits / 8), extend(value), address});
   }
+  recordObservedGlobalAtomic(module, call->getArgOperand(0), bits / 8, observedGlobals);
   if (rustPointer) emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
 }
 
@@ -283,7 +531,8 @@ static bool isNonEscapingLocalAlloca(const Value *ptr) {
 void instrumentAtomicAndMemory(const Module &module, const Function &function, Instruction *instruction, CallBase *call,
                                const DILocation *location, bool wrappedVolatile, Value *wrappedAddress,
                                Value *wrappedValue, unsigned wrappedKind, const ObserverConfig &config,
-                               const ObserverHooks &hooks, ObserverEmitter &emitter) {
+                               const ObserverHooks &hooks, ObserverEmitter &emitter,
+                               SmallVectorImpl<GlobalAtomicLocation> &observedGlobals) {
   auto *u32 = hooks.u32;
   auto *u64 = hooks.u64;
   StringRef rustMethod;
@@ -331,7 +580,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   }
   if (rustCompare || rustLoad || rustStore || rustRmw) {
     instrumentRustAtomicCall(module, function, instruction, call, location, rustMethod, rustBoolean, rustPointer,
-      rustCompare, rustLoad, rustStore, rustRmw, hooks, emitter);
+      rustCompare, rustLoad, rustStore, rustRmw, hooks, emitter, observedGlobals);
     return;
   }
 
@@ -403,6 +652,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     after.CreateCall(hooks.rmw, {ConstantInt::get(u32, id), ConstantInt::get(u32, bits / 8),
       ConstantInt::get(u32, exchange ? 0 : 1), extend(operand), extend(observed), extend(result),
       recordAddress, ConstantInt::get(u32, orderCode(rmw->getOrdering()))});
+    recordObservedGlobalAtomic(module, rmw->getPointerOperand(), bits / 8, observedGlobals);
     if (rmw->getValOperand()->getType()->isPointerTy())
       emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
     return;
@@ -438,6 +688,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
       extend(compare->getCompareOperand()), extend(compare->getNewValOperand()), extend(oldValue), recordAddress,
       after.CreateZExt(after.CreateFreeze(success), u32), ConstantInt::get(u32, orderCode(compare->getSuccessOrdering())),
       ConstantInt::get(u32, orderCode(compare->getFailureOrdering())), ConstantInt::get(u32, compare->isWeak())});
+    recordObservedGlobalAtomic(module, compare->getPointerOperand(), bits / 8, observedGlobals);
     if (compare->getCompareOperand()->getType()->isPointerTy())
       emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
     return;
@@ -520,6 +771,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   auto *observedAddress = after.CreatePtrToInt(after.CreateFreeze(address), u64);
   after.CreateCall(hooks.memory, {ConstantInt::get(u32, kind), ConstantInt::get(u32, id),
                    ConstantInt::get(u32, bits / 8), observed, observedAddress});
+  if (isAtomic) recordObservedGlobalAtomic(module, address, bits / 8, observedGlobals);
   if (isAtomic && value->getType()->isPointerTy())
     emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
 }

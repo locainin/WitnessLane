@@ -22,6 +22,7 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Analysis/ValueTracking.h"
+#include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IRReader/IRReader.h"
 #include "llvm/Support/MD5.h"
@@ -45,6 +46,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 using namespace llvm;
@@ -225,7 +227,8 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
                                 ObserverConfig &config, const ObserverHooks &hooks,
                                 HeapModuleState &heapState,
                                 const DenseMap<const CallBase *, ClosedMutexDecision> &closedDecisions,
-                                unsigned &pthreadWork, ObserverEmitter &emitter) {
+                                unsigned &pthreadWork, ObserverEmitter &emitter,
+                                SmallVectorImpl<GlobalAtomicLocation> &observedGlobals) {
   if (!heapState.rustAllocator.complete)
     emitter.skip(function, subprogram->getLine(), 0, "rust-global-allocator", "analysis-limit");
 
@@ -314,7 +317,7 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
       continue;
     instrumentComparisonCallsiteAndAssert(module, function, instruction, call, location, config, hooks, emitter);
     instrumentAtomicAndMemory(module, function, instruction, call, location, wrappedVolatile, wrappedAddress,
-      wrappedValue, wrappedKind, config, hooks, emitter);
+      wrappedValue, wrappedKind, config, hooks, emitter, observedGlobals);
   }
   if (rustAllocSlot && rustAllocActive) {
     Type *i1Ty = Type::getInt1Ty(function.getContext());
@@ -365,14 +368,16 @@ struct ObserverPass : PassInfoMixin<ObserverPass> {
     const DenseMap<const CallBase *, ClosedMutexDecision> closedDecisions = computeClosedMutexDecisions(
       module, config.isC, config.isRust, closedMutexEligible, rustPeerClosedEligible,
       heapState.transferPeer.get(), sourceMatches, pthreadWork);
+    SmallVector<GlobalAtomicLocation, 16> observedGlobals;
     for (Function &function : module) {
       // Generated check forwarding code does not describe authored memory accesses
       if (function.isDeclaration() || function.getName().starts_with("__witnesslane_check_eq_")) continue;
       const auto *subprogram = function.getSubprogram();
       if (!subprogram || !config.sourceMatches(subprogram->getFile())) continue;
       instrumentAuthoredFunction(module, function, subprogram, config, hooks, heapState,
-        closedDecisions, pthreadWork, emitter);
+        closedDecisions, pthreadWork, emitter, observedGlobals);
     }
+    instrumentGlobalAtomicInitializers(module, config, hooks, emitter, observedGlobals);
     instrumentRustGlobalAllocatorCalls(module, config, hooks, heapState.rustAllocator);
     lowerBoundedCInlineMemory(module, config);
     for (const auto &assertion : config.assertions) {

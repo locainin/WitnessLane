@@ -1,0 +1,268 @@
+// What: Tests CLI native race, atomic, deadline, wait-cycle, and stale-lease detectors (distinguishes atomic control, reports cross language conflict, printed diagnostic is stderr).
+// Why: Verifies the Rust CLI/runtime contract for CLI native race, atomic, deadline, wait-cycle, and stale-lease detectors against real files, processes, and error boundaries.
+// Expected: Valid inputs produce exact expected outputs/states; malformed, incomplete, or unauthorized cases fail closed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+use crate::test_cache;
+
+fn capture(source: &str, state: &Path) -> (Value, Value) {
+    capture_with_profile(source, state, true)
+}
+
+fn capture_with_profile(source: &str, state: &Path, tsan: bool) -> (Value, Value) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_wl"));
+    command
+        .arg(source)
+        .env("XDG_STATE_HOME", state)
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
+    if tsan {
+        command.arg("--tsan");
+    } else {
+        command.arg("--no-tsan");
+    }
+    command.env("XDG_CACHE_HOME", test_cache::shared_test_cache());
+    let output = command.output().expect("run command");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let path = PathBuf::from(
+        String::from_utf8(output.stdout)
+            .expect("decode UTF-8")
+            .trim(),
+    );
+    let trace: Value =
+        serde_json::from_slice(&fs::read(&path).expect("read file")).expect("parse JSON");
+    let manifest: Value = serde_json::from_slice(
+        &fs::read(path.parent().expect("parent path").join("manifest.json")).expect("read file"),
+    )
+    .expect("parse JSON");
+    assert_eq!(trace["schemaVersion"], if tsan { 5 } else { 3 });
+    assert_eq!(trace["timeline"]["runId"], manifest["runId"]);
+    (trace, manifest)
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly, Clang, and TSan standard library"]
+fn distinguishes_atomic_control() {
+    let state = tempfile::tempdir().expect("create temp dir");
+    let (racing, race_manifest) = capture("tests/fixtures/native/race/two-cell.c", state.path());
+    assert_eq!(
+        race_manifest["detector"]["observation"]["channel"],
+        "reported"
+    );
+    assert!(
+        racing["reports"]
+            .as_array()
+            .expect("expected JSON array")
+            .iter()
+            .any(|report| report["kind"] == "data-race")
+    );
+    assert_eq!(race_manifest["execution"]["code"], "66");
+
+    let (atomic, atomic_manifest) =
+        capture("tests/fixtures/native/race/two-cell-atomic.c", state.path());
+    assert_eq!(
+        atomic_manifest["detector"]["observation"]["channel"],
+        "no-report"
+    );
+    assert_eq!(atomic_manifest["execution"]["code"], "0");
+    assert_eq!(
+        atomic["reports"]
+            .as_array()
+            .expect("expected JSON array")
+            .as_slice(),
+        &[] as &[Value]
+    );
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly, Clang, and TSan standard library"]
+fn reports_cross_language_conflict() {
+    let state = tempfile::tempdir().expect("create temp dir");
+    let (trace, manifest) = capture(
+        "tests/fixtures/native/race/cross-language-race.c",
+        state.path(),
+    );
+    assert_eq!(manifest["detector"]["observation"]["channel"], "reported");
+    let diagnostic = trace["rawChannels"]["tsan"]["text"]
+        .as_str()
+        .expect("expected JSON string");
+    assert!(diagnostic.contains("source.c:"));
+    assert!(diagnostic.contains("source.rs:"));
+    assert_eq!(trace["rawChannels"]["tsan"]["truncated"], false);
+    assert!(
+        trace["reports"]
+            .as_array()
+            .expect("expected JSON array")
+            .iter()
+            .any(|report| report["kind"] == "data-race")
+    );
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly, Clang, and TSan standard library"]
+fn printed_diagnostic_is_stderr() {
+    let state = tempfile::tempdir().expect("create temp dir");
+    let (trace, manifest) = capture(
+        "tests/fixtures/native/review/printed-diagnostic.c",
+        state.path(),
+    );
+    assert_eq!(manifest["execution"]["code"], "0");
+    assert_eq!(manifest["detector"]["status"], "incomplete");
+    assert!(
+        trace["output"]["stderr"]
+            .as_str()
+            .expect("expected JSON string")
+            .contains("WARNING: ThreadSanitizer")
+    );
+    assert_eq!(trace["rawChannels"]["tsan"]["text"], "");
+    assert_eq!(
+        trace["reports"]
+            .as_array()
+            .expect("expected JSON array")
+            .as_slice(),
+        &[] as &[Value]
+    );
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly, Clang, and TSan standard library"]
+fn rejects_detector_startup_hook() {
+    let state = tempfile::tempdir().expect("create temp dir");
+    let fixture = tempfile::tempdir().expect("create temp dir");
+    let source = fixture.path().join("defaults.c");
+    let mut text = fs::read_to_string("tests/fixtures/native/race/cross-language-race.c")
+        .expect("read file as UTF-8");
+    text.push_str("\nconst char *__tsan_default_options(void) { return \"log_exe_name=1:log_suffix=.txt\"; }\n");
+    fs::write(&source, text).expect("write file");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .arg(source)
+        .arg("--tsan")
+        .env("XDG_STATE_HOME", state.path())
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .expect("run command");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("sanitizer startup hook"));
+    assert_eq!(output.stdout, b"");
+}
+
+#[test]
+#[ignore = "requires the qualified local mixed-language TSan toolchain"]
+fn race_follows_synchronization() {
+    let directory = tempfile::tempdir().expect("create temp dir");
+    let path = directory.path().join("data_race.c");
+    let state = tempfile::tempdir().expect("create temp dir");
+    // Both versions share their filename, symbols and access sites
+    let source = include_str!("../../fixtures/native/review/ticket-stamp.c");
+    fs::write(&path, source).expect("write file");
+    let (guarded, _) = capture(path.to_str().expect("UTF-8 path"), state.path());
+    assert_eq!(
+        guarded["reports"]
+            .as_array()
+            .expect("expected JSON array")
+            .as_slice(),
+        &[] as &[Value]
+    );
+    assert_eq!(guarded["rawChannels"]["tsan"]["text"], "");
+
+    // Remove the common lock while leaving the observed operations in place
+    let unlocked = source.replace("#define GUARD_TICKET 1", "#define GUARD_TICKET 0");
+    fs::write(&path, unlocked).expect("write file");
+    let (racing, _) = capture(path.to_str().expect("UTF-8 path"), state.path());
+    let reports = racing["reports"].as_array().expect("expected JSON array");
+    assert!(reports.iter().any(|report| report["kind"] == "data-race"));
+    assert_ne!(guarded["timeline"]["runId"], racing["timeline"]["runId"]);
+}
+
+#[test]
+#[ignore = "requires the qualified compiler observer"]
+fn records_stale_lease_check() {
+    let state = tempfile::tempdir().expect("create temp dir");
+    let (trace, manifest) = capture_with_profile(
+        "tests/fixtures/native/review/aba-lease.c",
+        state.path(),
+        false,
+    );
+
+    assert_eq!(
+        manifest["captureOptions"],
+        serde_json::json!({"profile": "observe"})
+    );
+    assert_eq!(trace["observationProfile"], "observe");
+    assert_eq!(manifest["execution"]["code"], "0");
+    assert_eq!(trace["reports"], serde_json::json!([]));
+    assert!(
+        trace["output"]["stdout"]
+            .as_str()
+            .expect("expected JSON string")
+            .contains("ownership_invariant=FAIL")
+    );
+    let site = trace["timeline"]["siteMap"]
+        .as_array()
+        .expect("expected JSON array")
+        .iter()
+        .find(|site| site["label"] == "stale cancellation leaves current lease active")
+        .expect("recorded ownership predicate");
+    let checks = trace["timeline"]["events"]
+        .as_array()
+        .expect("expected JSON array");
+    let in_preview = checks.iter().any(|event| {
+        event["siteId"] == site["id"] && event["kind"] == "check" && event["passed"] == false
+    });
+    let retained = trace["rawChannels"]["failedChecks"]["text"]
+        .as_str()
+        .expect("expected JSON string")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("parse JSON"))
+        .any(|check| check["site"] == site["id"] && check["value"] == "0" && check["extra"] == "1");
+    let failed_checks_truncated = trace["rawChannels"]["failedChecks"]["truncated"]
+        .as_bool()
+        .unwrap_or(false);
+    assert!(
+        in_preview || retained || failed_checks_truncated,
+        "expected the failed ownership check or explicit channel truncation"
+    );
+}
+
+#[test]
+#[ignore = "requires the qualified local compiler observer"]
+fn captures_deadlock_after_main_pthread_exit() {
+    let state = tempfile::tempdir().expect("create temp dir");
+    let (trace, manifest) = capture_with_profile(
+        "tests/fixtures/native/waits/zombie-wait.c",
+        state.path(),
+        false,
+    );
+    assert_eq!(manifest["execution"]["termination"], "timeout");
+    assert!(
+        trace["reports"]
+            .as_array()
+            .expect("expected JSON array")
+            .is_empty(),
+        "{trace}"
+    );
+    let snapshot = &trace["waitSnapshot"];
+    assert_eq!(snapshot["runId"], trace["timeline"]["runId"]);
+    assert_eq!(snapshot["producer"], "linux-futex-snapshot");
+    let evidence: Value =
+        serde_json::from_str(snapshot["raw"].as_str().expect("expected JSON string"))
+            .expect("parse JSON");
+    assert!(
+        evidence["snapshot"]["tasks"]
+            .as_array()
+            .expect("expected JSON array")
+            .iter()
+            .any(|task| task["state"] == "Z"),
+        "expected zombie leader task in snapshot"
+    );
+}

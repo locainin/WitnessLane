@@ -12,7 +12,7 @@ import {
   type ProcessBoundaryAssessment,
   type ProcessBoundaryReason,
 } from "../coverage/process-boundary";
-import type { NativeRecordingBundle, ValidatedNativeTrace } from "../recording/native";
+import type { NativeRecordingBundle, RawCaptureChannels, ValidatedNativeTrace } from "../recording/native";
 import type { CheckId } from "../review/check-registry";
 import type { ValidatedTrace } from "../trace";
 
@@ -48,6 +48,15 @@ export interface EvidenceAuthority {
 
 export function attachedEnvelope(trace: ValidatedTrace): NativeRecordingBundle | undefined {
   return "envelope" in trace ? (trace as ValidatedNativeTrace).envelope : undefined;
+}
+
+// True when an exited or signaled run has completely untruncated native + event channels and zero memory drops
+// Covers signaled crashes and abrupt _exit() calls where atexit/threadend teardown was bypassed
+export function hasIntactRawChannels(trace: ValidatedTrace, channels: RawCaptureChannels | undefined): boolean {
+  const term = trace.bundle.supervisor.termination;
+  return !!channels && (term === "signaled" || term === "exited") &&
+    !channels.native.truncated && !channels.events.truncated &&
+    (trace.bundle.coverage.memory?.droppedEvents ?? 0) === 0;
 }
 
 const authorityCache = new WeakMap<ValidatedTrace, {

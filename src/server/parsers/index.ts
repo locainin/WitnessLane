@@ -116,7 +116,7 @@ function unresolvedCandidate(text: string, token: Token, content: CandidateConte
 function appendCandidate(text: string, token: Token, content: CandidateContent, pair: GrammarPair,
   regions: SourceRegion[], selected: Observation[], diagnostics: Diagnostic[]): boolean {
   const found = chooseLanguage(pair.c, pair.rust);
-  if (!found || (found.parsed.diagnostics.length > 0 && found.parsed.functions.length === 0)) {
+  if (!found || (found.parsed.diagnostics.length > 0 && !found.parsed.functions.some((fn) => fn.kind === "definition"))) {
     return unresolvedCandidate(text, token, content, pair, regions, diagnostics);
   }
   regions.push(region(text, content.span, found.language, token.type, "candidate", "unconfirmed",

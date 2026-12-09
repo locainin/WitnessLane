@@ -125,6 +125,25 @@ function priorDestruction(item: MutexRecord, state: LockState, threadEdges: read
   return null;
 }
 
+// Glibc returning EINVAL (22) on a uniquely created, non-ambiguous lock with a cross-thread clean
+// destruction that is not causally after the failed operation proves operation-after-destroy even when
+// cross-thread synchronization occurs outside pthread create/join (e.g. Rust std::sync::Barrier).
+// Same-thread operations are fully ordered by priorDestruction so pre-destroy failures stay withheld.
+function hasCrossThreadDestruction(item: MutexRecord, state: LockState, threadEdges: readonly ThreadOrderEdge[],
+  budgetExceeded: { value: boolean }): boolean {
+  const itemSeq = BigInt(item.seq);
+  for (const destroyed of state.destructions) {
+    if (destroyed === item || destroyed.tid === item.tid) continue;
+    const reverse = happensBefore(item.tid, itemSeq, destroyed.tid, BigInt(destroyed.seq), threadEdges);
+    if (reverse === "unknown") {
+      budgetExceeded.value = true;
+      continue;
+    }
+    if (reverse === "unordered") return true;
+  }
+  return false;
+}
+
 function qualifiedPrefix(records: readonly NativeObservation[]): { bad: ReadonlySet<string>; end: number } {
   const sequences = new Map<string, bigint>();
   const orders = new Map<string, bigint>();
@@ -278,7 +297,7 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
       const request = requests.get(thread);
       requests.delete(thread);
       if (request && request.site === item.site && sameMutex(request, item) && BigInt(item.seq) === BigInt(request.seq) + 1n) {
-        if (postDestroy && !closedLifetime && item.kind === "lock-failed" && item.status === "22") {
+        if ((postDestroy || hasCrossThreadDestruction(item, state, threadEdges, budgetExceeded)) && !closedLifetime && item.kind === "lock-failed" && item.status === "22") {
           evaluatedOperations++;
           findings.push(finding("operation-after-destroy", item, state.created, "Mutex operation after destruction"));
         } else if (!postDestroy && request.kind === "lock-request" && state.created.mode === "pthread-errorcheck" && item.kind === "lock-failed" &&
@@ -301,7 +320,7 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
       const start = pending.get(thread);
       pending.delete(thread);
       if (!start || start.site !== item.site || !sameMutex(start, item) || BigInt(item.seq) !== BigInt(start.seq) + 1n) continue;
-      if (postDestroy && !closedLifetime && item.kind === "lock-release-failed" && item.status === "22") {
+      if ((postDestroy || hasCrossThreadDestruction(item, state, threadEdges, budgetExceeded)) && !closedLifetime && item.kind === "lock-release-failed" && item.status === "22") {
         evaluatedOperations++;
         findings.push(finding("operation-after-destroy", item, state.created, "Mutex operation after destruction"));
       } else if (!postDestroy && rejectsForeignUnlock(state.created.mode) && item.kind === "lock-release-failed" && item.status === "1") {

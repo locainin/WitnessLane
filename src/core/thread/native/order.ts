@@ -3,6 +3,7 @@
 // Retains the original journal references with each resulting edge
 
 import { journalReplayOrders, nativeAccessEvidence, observationBoundary } from "../../evidence/native-access-context";
+import { hasIntactRawChannels } from "../../authority";
 import { decodeNativeChannel } from "../../journal/records";
 import { qualifiedThreadCallSites } from "../../capture/compiler-inventory";
 import { cThreadCustody } from "./custody";
@@ -33,16 +34,14 @@ export function nativeThreadOrdering(trace: ValidatedTrace, channels: RawCapture
   const empty: NativeThreadOrdering = { anchors: [], handoffs: [], threadLinks: [] };
   const envelope = recording ?? ("envelope" in trace ? (trace as ValidatedNativeTrace).envelope : undefined);
   const inventory = envelope?.compilerInventory;
-  const signaledIntact = !!options?.includePrivateJoins && !!channels &&
-    trace.bundle.supervisor.termination === "signaled" &&
-    !channels.native.truncated && !channels.events.truncated;
+  const intactChannels = !!options?.includePrivateJoins && hasIntactRawChannels(trace, channels);
   if (!channels || !inventory || !envelope?.compilerObserver || envelope.observationProfile !== "observe" ||
       envelope.timeline.runId !== trace.bundle.runId || envelope.timeline.process.nativeId !== trace.bundle.process.nativeId ||
       envelope.timeline.instrumentation.siteMapHash !== trace.bundle.instrumentation.siteMapHash ||
-      (trace.bundle.supervisor.completeness !== "complete" && !signaledIntact)) return empty;
+      (trace.bundle.supervisor.completeness !== "complete" && !intactChannels)) return empty;
   const evidence = nativeAccessEvidence(trace, channels, envelope);
   let observationOrders = evidence?.observationOrders;
-  if (!observationOrders && signaledIntact) {
+  if (!observationOrders && intactChannels) {
     const decoded = decodeNativeChannel(channels.native, new Set(trace.bundle.siteMap.map(({ id }) => id)), channels.native.truncated);
     if (decoded.status !== "invalid") observationOrders = journalReplayOrders(trace, channels, decoded.records) ?? undefined;
   }
@@ -59,7 +58,7 @@ export function nativeThreadOrdering(trace: ValidatedTrace, channels: RawCapture
     (!!options?.includePrivateJoins && !!inventory.cJoinHandleCustody && !!checkedSites?.size);
   if (!qualifiedJoins && !checkedSites?.size) return empty;
   const qualified = nativeThreadHandoffs(channels.native, new Set(trace.bundle.siteMap.map(({ id }) => id)),
-    trace.bundle.process.nativeId, channels.native.truncated, qualifiedJoins ? "all" : "creates", signaledIntact);
+    trace.bundle.process.nativeId, channels.native.truncated, qualifiedJoins ? "all" : "creates", intactChannels);
   if (qualified.status !== "qualified") return empty;
   // The create wrapper binds the native handle to the child that supplied this token
   const verifiedCreates = new Set(qualified.edges.filter((handoff) => handoff.kind === "create" &&

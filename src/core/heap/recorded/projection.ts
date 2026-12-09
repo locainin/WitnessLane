@@ -9,6 +9,7 @@ import { checkOutcome, heapCheckIds, unavailable } from "../../review/check-regi
 import type { ValidatedTrace } from "../../trace";
 import { traceIndex } from "../../trace/indexing";
 import { isWrappedHeapSite } from "../../trace/site-id";
+import { hasIntactRawChannels } from "../../authority";
 import { orderingGraph } from "../../ordering/graph";
 import { journalReplayOrders, nativeAccessEvidence } from "../../evidence/native-access-context";
 import { decodeNativeChannel } from "../../journal/records";
@@ -45,13 +46,12 @@ export function projectHeapEvidence(trace: ValidatedTrace, channels?: RawCapture
   });
   const bound = channels || evidence || "envelope" in trace ? matchedNativeHeapEvents(trace, raw?.events) : null;
   let orders = graph.anchors.size ? nativeAccessEvidence(trace, raw, evidence)?.observationOrders : undefined;
-  const signaledIntact = !!raw && trace.bundle.supervisor.termination === "signaled" &&
-    !raw.native.truncated && !raw.events.truncated;
-  if (graph.anchors.size && !orders && signaledIntact) {
-    const decoded = decodeNativeChannel(raw.native, new Set(trace.bundle.siteMap.map(({ id }) => id)), raw.native.truncated);
-    if (decoded.status !== "invalid") orders = journalReplayOrders(trace, raw, decoded.records) ?? undefined;
+  const intactChannels = hasIntactRawChannels(trace, raw);
+  if (graph.anchors.size && !orders && intactChannels) {
+    const decoded = decodeNativeChannel(raw!.native, new Set(trace.bundle.siteMap.map(({ id }) => id)), raw!.native.truncated);
+    if (decoded.status !== "invalid") orders = journalReplayOrders(trace, raw!, decoded.records) ?? undefined;
   }
-  if (graph.anchors.size && (!orders || (trace.hasRepresentedEvidenceLoss && !signaledIntact))) {
+  if (graph.anchors.size && (!orders || (trace.hasRepresentedEvidenceLoss && !intactChannels))) {
     const checks: Partial<Record<HeapRuleId, Outcome>> = {};
     for (const id of heapCheckIds) checks[id] = unavailable("incomplete", "Native journal ordering could not be validated.");
     return { checks };

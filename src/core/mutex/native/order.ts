@@ -3,6 +3,7 @@
 // Supports per-lock journal-order handoffs for non-token modes and signaled crashes
 
 import { journalReplayOrders, nativeAccessEvidence, observationBoundary } from "../../evidence/native-access-context";
+import { hasIntactRawChannels } from "../../authority";
 import { decodeNativeChannel, type NativeObservation } from "../../journal/records";
 import type { NativeRecordingBundle, RawCaptureChannels, ValidatedNativeTrace } from "../../recording/native";
 import type { TraceEvent, ValidatedTrace } from "../../trace";
@@ -98,16 +99,14 @@ function journalOrderMutexHandoffs(records: readonly NativeObservation[], pid: s
 
 function buildMutexLinks(trace: ValidatedTrace, channels: RawCaptureChannels, evidence?: NativeRecordingBundle,
   options?: NativeMutexLinkOptions): readonly NativeMutexLink[] {
-  const signaledIntact = !!options?.includeJournalOrderHandoffs &&
-    trace.bundle.supervisor.termination === "signaled" &&
-    !channels.events.truncated && !channels.native.truncated;
-  if (trace.bundle.supervisor.completeness !== "complete" && !signaledIntact) return [];
+  const intactChannels = !!options?.includeJournalOrderHandoffs && hasIntactRawChannels(trace, channels);
+  if (trace.bundle.supervisor.completeness !== "complete" && !intactChannels) return [];
   const sites = new Set(trace.bundle.siteMap.map((site) => site.id));
   const access = nativeAccessEvidence(trace, channels, evidence);
   let observationOrders = access?.observationOrders;
   const decoded = !observationOrders || options?.includeJournalOrderHandoffs
     ? decodeNativeChannel(channels.native, sites, channels.native.truncated) : undefined;
-  if (!observationOrders && signaledIntact && decoded && decoded.status !== "invalid") {
+  if (!observationOrders && intactChannels && decoded && decoded.status !== "invalid") {
     observationOrders = journalReplayOrders(trace, channels, decoded.records) ?? undefined;
   }
   if (!observationOrders) return [];

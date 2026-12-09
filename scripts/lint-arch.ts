@@ -32,7 +32,7 @@ for (const file of tsFiles) {
 }
 
 // 2. No banned bypass flags re-introduced in src/
-const bannedTokens = ["allowDiagnosticOrdering", "signaledHeap", "diagnosticHeap", "intactPrefix"];
+const bannedTokens = ["allowDiagnosticOrdering", "signaledHeap", "diagnosticHeap", "intactPrefix", "signaledIntact"];
 for (const file of tsFiles) {
   const rel = relative(repoRoot, file);
   const text = readFileSync(file, "utf8");

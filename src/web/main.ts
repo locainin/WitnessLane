@@ -384,12 +384,8 @@ if (embedded) {
     try {
       const bytes = embeddedBytes(embedded);
       text = decodeRecording(bytes.buffer as ArrayBuffer);
-      if (wantsSupervised) {
-        if (!expectedHash) {
-          provenance = "supervised";
-        } else if ((await sha256Hex(bytes)) === expectedHash) {
-          provenance = "supervised";
-        }
+      if (wantsSupervised && expectedHash && (await sha256Hex(bytes)) === expectedHash) {
+        provenance = "supervised";
       }
     } catch (error) {
       void importRecording("Local recording", () => { throw error; }, "imported");

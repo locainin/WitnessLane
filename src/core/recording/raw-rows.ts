@@ -13,7 +13,8 @@ export type DecodedRawRows =
 interface CachedPair {
   readonly text: string;
   complete?: DecodedRawRows;
-  prefix?: DecodedRawRows;
+  prefixTruncated?: DecodedRawRows;
+  prefixUntruncated?: DecodedRawRows;
 }
 
 const channelCache = new WeakMap<{ readonly text: string }, CachedPair>();
@@ -92,8 +93,12 @@ export function decodeRawRows(source: RawChannelSource, mode: "complete" | "pref
       entry.complete ??= parseComplete(text);
       return entry.complete;
     }
-    entry.prefix ??= parsePrefix(text, truncated);
-    return entry.prefix;
+    if (truncated) {
+      entry.prefixTruncated ??= parsePrefix(text, true);
+      return entry.prefixTruncated;
+    }
+    entry.prefixUntruncated ??= parsePrefix(text, false);
+    return entry.prefixUntruncated;
   }
   return mode === "complete" ? parseComplete(text) : parsePrefix(text, false);
 }

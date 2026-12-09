@@ -1,12 +1,12 @@
 // Signs and verifies locally supervised recordings with a per-install HMAC-SHA256 key
 // Keeps trace.json bytes untouched while proving local producer authenticity on re-open
 
-use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
+use tempfile::Builder as TempBuilder;
 
 const KEY_BYTES: usize = 32;
 const BLOCK_BYTES: usize = 64;
@@ -39,26 +39,23 @@ fn load_or_create_key() -> io::Result<[u8; KEY_BYTES]> {
         key.copy_from_slice(&bytes);
         return Ok(key);
     }
-    if let Some(parent) = path.parent() {
-        crate::private::create_private_directory(parent)?;
-    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Provenance key path has no parent directory"))?;
+    crate::private::create_private_directory(parent)?;
     let mut key = [0u8; KEY_BYTES];
     let first = uuid::Uuid::new_v4();
     let second = uuid::Uuid::new_v4();
     key[..16].copy_from_slice(first.as_bytes());
     key[16..].copy_from_slice(second.as_bytes());
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-    {
-        Ok(mut file) => {
-            file.write_all(&key)?;
-            file.sync_all()?;
-            Ok(key)
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+    let mut temp = TempBuilder::new().prefix(".provenance.key.").tempfile_in(parent)?;
+    temp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    temp.write_all(&key)?;
+    temp.as_file().sync_all()?;
+    match temp.persist_noclobber(&path) {
+        Ok(_) => Ok(key),
+        Err(persist_error) if persist_error.error.kind() == io::ErrorKind::AlreadyExists => {
             let bytes = crate::private::read_bounded_regular(&path, KEY_BYTES as u64)?;
             if bytes.len() != KEY_BYTES {
                 return Err(io::Error::new(
@@ -70,7 +67,7 @@ fn load_or_create_key() -> io::Result<[u8; KEY_BYTES]> {
             existing.copy_from_slice(&bytes);
             Ok(existing)
         }
-        Err(error) => Err(error),
+        Err(persist_error) => Err(persist_error.error),
     }
 }
 
@@ -122,14 +119,16 @@ pub fn sign_recording(recording: &Path, bytes: &[u8]) -> io::Result<()> {
     let key = load_or_create_key()?;
     let mac = hmac_sha256_hex(&key, bytes);
     let path = mac_path(recording);
-    let _ = fs::remove_file(&path);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(mac.as_bytes())?;
-    file.sync_all()
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Recording MAC path has no parent directory"))?;
+    let mut temp = TempBuilder::new().prefix(".provenance.mac.").tempfile_in(parent)?;
+    temp.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    temp.write_all(mac.as_bytes())?;
+    temp.as_file().sync_all()?;
+    temp.persist(&path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 /// Checks whether `recording` has a valid sibling HMAC-SHA256 produced by this installation

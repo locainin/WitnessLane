@@ -199,8 +199,12 @@ impl Channel {
         let mut cursor = 0;
         let mut incomplete = false;
         let mut prefix = PrefixState::Open;
+        let stopped_at = if stopped {
+            Some(self.stopped_at.unwrap_or_else(|| self.atomic_word(32)))
+        } else {
+            None
+        };
         loop {
-            let stopped_at = if stopped { self.stopped_at } else { None };
             let batch = self.read_from(cursor, BATCH_SLOTS, stopped, stopped_at, prefix)?;
             let keep = batch.bytes.len().min(limit.saturating_sub(bytes.len()));
             bytes.extend_from_slice(&batch.bytes[..keep]);
@@ -209,7 +213,7 @@ impl Channel {
                 return Ok((bytes, true));
             }
             if !batch.pending || !batch.progressed || batch.prefix.is_closed() {
-                return Ok((bytes, incomplete));
+                return Ok((bytes, incomplete || batch.pending));
             }
             cursor = batch.next;
             prefix = batch.prefix;

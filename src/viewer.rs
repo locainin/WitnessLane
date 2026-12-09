@@ -33,16 +33,17 @@ const MAX_CACHED_VIEWERS: usize = 32;
 /// Returns an error if the recording cannot be read or packaged, the template is
 /// invalid, or the output cannot be created and written
 pub fn write_viewer(recording: &Path, output: &Path) -> io::Result<()> {
-    write_viewer_with_options(recording, output, None, false)
+    let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
+    write_viewer_bytes(recording, bytes, output, None, false)
 }
 
-fn write_viewer_with_options(
+fn write_viewer_bytes(
     recording: &Path,
+    bytes: Vec<u8>,
     output: &Path,
     title: Option<&str>,
     supervised: bool,
 ) -> io::Result<()> {
-    let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
     let input = crate::recording::json::from_slice(&bytes).map_err(io::Error::other)?;
     // Exported companions contain two recordings that the viewer validates separately
     if bytes.len() > usize::try_from(MAX_RECORDING).unwrap_or(usize::MAX)
@@ -131,18 +132,18 @@ fn write_viewer_with_options(
 ///
 /// Returns an error if the cache or viewer cannot be created or resolved
 pub fn open(recording: &Path) -> io::Result<PathBuf> {
-    open_with_provenance(recording, false)
+    let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
+    open_bytes_with_provenance(recording, bytes, false)
 }
 
-/// Creates and opens a cached standalone viewer for a locally supervised recording
+/// Creates and opens a cached standalone viewer for a locally supervised recording,
+/// requiring a verified local HMAC sidecar bound to the exact packaged bytes
 ///
 /// # Errors
 ///
 /// Returns an error if the cache or viewer cannot be created or resolved
 pub fn open_supervised(recording: &Path) -> io::Result<PathBuf> {
-    let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
-    let supervised = !matches!(verify_recording(recording, &bytes), ProvenanceMacStatus::Invalid);
-    open_with_provenance(recording, supervised)
+    open_verified(recording)
 }
 
 /// Creates and opens a cached standalone viewer, granting supervised provenance only when the recording's HMAC verifies
@@ -153,16 +154,16 @@ pub fn open_supervised(recording: &Path) -> io::Result<PathBuf> {
 pub fn open_verified(recording: &Path) -> io::Result<PathBuf> {
     let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
     let supervised = matches!(verify_recording(recording, &bytes), ProvenanceMacStatus::Verified);
-    open_with_provenance(recording, supervised)
+    open_bytes_with_provenance(recording, bytes, supervised)
 }
 
-fn open_with_provenance(recording: &Path, supervised: bool) -> io::Result<PathBuf> {
+fn open_bytes_with_provenance(recording: &Path, bytes: Vec<u8>, supervised: bool) -> io::Result<PathBuf> {
     let cache = crate::private::cache_root()?.join("witnesslane/viewers");
     crate::private::create_private_directory(&cache)?;
     let id = uuid::Uuid::new_v4();
     let html = cache.join(format!("viewer-{id}.html"));
     let title = format!("WitnessLane · Boundary Explorer · {id}");
-    write_viewer_with_options(recording, &html, Some(&title), supervised)?;
+    write_viewer_bytes(recording, bytes, &html, Some(&title), supervised)?;
     // Keep the newly written viewer and remove only older cached HTML files
     prune_cached_viewers(&cache, &html);
     let html = html.canonicalize()?;

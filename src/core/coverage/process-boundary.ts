@@ -48,6 +48,9 @@ export function assessLocalWitnessAuthority(evidence: NativeRecordingBundle | un
   const reasons: ProcessBoundaryReason[] = [];
   if (!evidence.processBoundaryMarker) reasons.push("missing-marker");
   if (native.provenance !== "supervised") reasons.push("unknown-producer");
+  if (native.semanticConsistency === "inconsistent") {
+    reasons.push("inconsistent-build-proof");
+  }
   if (!evidence.compilerObserver || !evidence.compilerInventory || !evidence.rawChannels ||
       (!supervisedBuildBound(evidence) && native.semanticConsistency !== "consistent")) {
     reasons.push("missing-build-proof");

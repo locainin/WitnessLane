@@ -107,9 +107,44 @@ if (actualLimits !== expectedLimits) {
   errors.push("[I5 limits] src/core/limits.ts is out of sync with limits.json; run `bun scripts/gen-limits.ts`.");
 }
 
+// 8. Anti-slop type-safety guard: no `any`, double assertions, or TS suppressions in src/
+const tsEscapePatterns: readonly { readonly pattern: RegExp; readonly label: string }[] = [
+  { pattern: /@ts-(?:ignore|nocheck|expect-error)\b/, label: "TS suppression directive" },
+  { pattern: /\bas\s+any\b/, label: "`as any` cast" },
+  { pattern: /:\s*any\b/, label: "`: any` annotation" },
+  { pattern: /\bas\s+unknown\s+as\b/, label: "`as unknown as` double cast" },
+];
+for (const file of tsFiles) {
+  const rel = relative(repoRoot, file);
+  const text = readFileSync(file, "utf8");
+  for (const { pattern, label } of tsEscapePatterns) {
+    if (pattern.test(text)) {
+      errors.push(`[I7 type-safety] ${rel} contains banned ${label}; narrow types instead of bypassing tsc.`);
+    }
+  }
+}
+
+// 9. No blanket warning suppression in Rust sources
+const rsFiles = walk(join(repoRoot, "src"), [".rs"]);
+for (const file of rsFiles) {
+  const rel = relative(repoRoot, file);
+  const text = readFileSync(file, "utf8");
+  if (/#!?\s*\[\s*allow\(\s*warnings\s*\)\s*\]/.test(text)) {
+    errors.push(`[I7 rust-safety] ${rel} uses allow(warnings); fix warnings instead of suppressing them.`);
+  }
+}
+
+// 10. build.rs must watch all embedded native and TypeScript source roots
+const buildRs = readFileSync(join(repoRoot, "build.rs"), "utf8");
+for (const dir of ["native/recorder", "native/launcher", "native/generic", "src/core", "src/web"]) {
+  if (!buildRs.includes(`"${dir}"`)) {
+    errors.push(`[I5 build-inputs] build.rs does not watch "${dir}" in cargo:rerun-if-changed.`);
+  }
+}
+
 if (errors.length > 0) {
   console.error(`Architectural lint failed with ${errors.length} violation(s):`);
   for (const err of errors) console.error(`  - ${err}`);
   process.exit(1);
 }
-console.log(`Architectural lint passed (${tsFiles.length} TypeScript files + launcher + limits checked).`);
+console.log(`Architectural lint passed (${tsFiles.length} TS + ${rsFiles.length} Rust files + launcher + limits + build inputs checked).`);

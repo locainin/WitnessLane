@@ -14,6 +14,11 @@
     "doctor": "bun scripts/doctor.ts",
     "check:fast": "bun run typecheck && bun run lint && bun run test",
     "check": "bun run typecheck && bun run lint && bun run test && bun run test:native && bun run test:e2e",
+    "verify:base": "bun scripts/verify-pyramid.ts --tier 0",
+    "verify:static": "bun scripts/verify-pyramid.ts --tier 1",
+    "verify:fast": "bun scripts/verify-pyramid.ts --tier 2",
+    "verify:product": "bun scripts/verify-pyramid.ts --tier 3",
+    "verify:full": "bun scripts/verify-pyramid.ts --tier 4",
     "release:check": "bun tests/runners/release-check.ts",
     "test:examples": "bun test tests/native/qualification/examples.test.ts tests/native/qualification/examples-matrix.test.ts"
   },

@@ -17,12 +17,9 @@ include = [
     "/playwright.config.ts",
     "/pyproject.toml",
     "/rust-toolchain.toml",
-    "/scope.md",
     "/tsconfig.*.json",
-    "/docs/**",
+    "/examples/**",
     "/native/**",
-    "/recordings/**",
-    "/samples/**",
     "/scripts/**",
     "/src/**",
     "/tests/**",
@@ -56,46 +53,18 @@ path = "tests/rust/build/main.rs"
 
 [[test]]
 name = "compile"
-path = "tests/rust/compile/compile.rs"
+path = "tests/rust/compile/main.rs"
 
 [[test]]
-name = "compiler_ir_order"
-path = "tests/rust/compile/compiler_ir_order.rs"
-
-[[test]]
-name = "companion_module"
-path = "tests/rust/compile/companion_module.rs"
-
-[[test]]
-name = "linker_runner"
-path = "tests/rust/compile/linker_runner.rs"
-
-[[test]]
-name = "io_bridge"
+name = "io"
 path = "tests/rust/io/main.rs"
 
 [[test]]
-name = "bridge_diagnostics"
-path = "tests/rust/io/bridge_diagnostics.rs"
+name = "launch"
+path = "tests/rust/launch/main.rs"
 
 [[test]]
-name = "linker_audit"
-path = "tests/rust/launch/linker_audit.rs"
-
-[[test]]
-name = "observed_launch"
-path = "tests/rust/launch/observed_launch.rs"
-
-[[test]]
-name = "prelaunch_closure"
-path = "tests/rust/launch/prelaunch_closure.rs"
-
-[[test]]
-name = "vdso_identity"
-path = "tests/rust/launch/vdso_identity.rs"
-
-[[test]]
-name = "process_supervisor"
+name = "process"
 path = "tests/rust/process/main.rs"
 
 [[test]]
@@ -103,36 +72,8 @@ name = "recorder"
 path = "tests/rust/recorder/main.rs"
 
 [[test]]
-name = "recorder_assets"
-path = "tests/rust/recorder/assets.rs"
-
-[[test]]
-name = "recorder_transport"
-path = "tests/rust/recorder/transport.rs"
-
-[[test]]
-name = "execution_count"
-path = "tests/rust/review/execution_count.rs"
-
-[[test]]
-name = "native_capture"
-path = "tests/rust/review/native.rs"
-
-[[test]]
-name = "research_paths"
-path = "tests/rust/review/research_paths.rs"
-
-[[test]]
-name = "review_output"
-path = "tests/rust/review/review_output.rs"
-
-[[test]]
-name = "source_fidelity"
-path = "tests/rust/review/source_fidelity.rs"
-
-[[test]]
-name = "viewer"
-path = "tests/rust/review/viewer.rs"
+name = "review"
+path = "tests/rust/review/main.rs"
 
 [[test]]
 name = "runtime"
@@ -147,7 +88,7 @@ name = "supervision"
 path = "tests/rust/supervision/main.rs"
 
 [[test]]
-name = "wait_snapshot"
+name = "wait"
 path = "tests/rust/wait/main.rs"
 
 [dependencies]
@@ -164,6 +105,10 @@ uuid = { version = "=1.23.3", features = ["v4"] }
 inherits = "release"
 codegen-units = 1
 
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"

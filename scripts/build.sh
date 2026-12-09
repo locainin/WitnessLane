@@ -13,7 +13,7 @@ fail() { printf '%s\n' "$*" >&2; exit 2; }
 need() { command -v -- "$1" >/dev/null || fail "Required command not found: $1"; }
 usage() {
     printf '%s\n' \
-        'Usage: ./scripts/build.sh {build|run|extract} samples/{CinRust|RustInC}/case/case.{c|rs}' \
+        'Usage: ./scripts/build.sh {build|run|extract} tests/fixtures/samples/{CinRust|RustInC}/case/case.{c|rs}' \
         '       ./scripts/build.sh prepare-lints' \
         'build: prints a retained executable path; run: runs with a 3-second deadline.' \
         'extract: prints a retained directory containing both compiler inputs.' \
@@ -72,7 +72,7 @@ if [[ $mode == prepare-lints ]]; then
     mkdir -- "$work/include"
     printf '[workspace]\nresolver = "2"\nmembers = [\n' > "$work/Cargo.toml"
     shopt -s nullglob
-    sources=("$root"/samples/{CinRust,RustInC}/*/*.{c,rs})
+    sources=("$root"/tests/fixtures/samples/{CinRust,RustInC}/*/*.{c,rs})
     [[ ${#sources[@]} -gt 0 ]] || fail 'No samples found'
     for source in "${sources[@]}"; do
         case_name=$(basename -- "$(dirname -- "$source")")

@@ -2,6 +2,7 @@
 // Applies selected focus and collects the compiler inventory
 // Links the target with the selected observation profile
 
+import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { CompilerInventory } from "../../../src/core/capture/compiler-inventory";
@@ -178,7 +179,9 @@ async function link(context: BuildContext, units: SourceUnits, tools: CompilerTo
       ...(tools.profile === "observe-tsan" ? ["-fsanitize=thread"] : []), "-o", output]);
   } else {
     const launcher = join(context.scratch, "observer-launcher.rs");
-    const launcherAlloc = metadata ? "" : await readFile(resolve(import.meta.dir, "../../../native/launcher/global_alloc.rs"), "utf8");
+    const rootLauncher = join(context.root, "native/launcher/global_alloc.rs");
+    const launcherPath = existsSync(rootLauncher) ? rootLauncher : resolve(import.meta.dir, "../../../native/launcher/global_alloc.rs");
+    const launcherAlloc = metadata ? "" : await readFile(launcherPath, "utf8");
     await writeFile(launcher, `#![no_main]\nextern crate witness_runtime;\n${metadata ? "extern crate witness_compiler;\n" : ""}${launcherAlloc}`,
       { flag: "wx", mode: 0o644 });
     // Pre-link keeps recorder setup ahead of authored preinitializers and places

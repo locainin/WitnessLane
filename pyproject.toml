@@ -1,5 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests/scripts"]
 python_files = ["*.py"]
-norecursedirs = ["race_reference", "__pycache__"]
-addopts = ["--import-mode=importlib"]
+norecursedirs = ["__pycache__"]
+addopts = ["--import-mode=importlib", "-p", "no:cacheprovider"]
+asyncio_default_fixture_loop_scope = "function"

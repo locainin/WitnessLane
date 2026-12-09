@@ -22,7 +22,7 @@ verified to be byte-for-byte identical to the upstream release asset.
 The pinned `web-tree-sitter` runtime is checked against both binaries by:
 
 ```sh
-bun test tests/unit/server/parsers/wasm.test.ts
+bun test tests/unit/server/parsers.test.ts
 ```
 
 The Rust v0.24.2 grammar recognizes `unsafe extern`, but represents the

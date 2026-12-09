@@ -14,6 +14,7 @@ ASSETS = (
     "scripts/build.sh", "native/recorder/witness.c", "native/recorder/witness.h", "native/recorder/libc-build-id.h",
     "native/recorder/witness-events.c", "native/recorder/witness-events-internal.h",
     "native/recorder/transport.c", "native/recorder/transport.h", "native/rust-runtime/witness.rs",
+    "native/launcher/global_alloc.rs",
     "native/generic/witness-generic.h",
     "native/generic/locks.h", "native/generic/locks.c", "native/generic/locks.rs", "native/generic/check.rs",
     "native/generic/lock-threads.c", "native/generic/lock-barriers.c", "native/generic/locks-internal.h",

@@ -273,6 +273,9 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
   DenseSet<Instruction *> neededAllocations;
   DenseSet<Instruction *> neededFrees;
   computeFocusedHeapLifetimes(original, heap, config, neededAllocations, neededFrees);
+  DenseMap<const Value *, const DIType *> localTypes;
+  if (!config.focusedLines && !config.atomicOnly) collectLocalDITypes(function, localTypes);
+  SmallVector<std::pair<CallBase *, const DILocation *>, 8> pendingInitCalls;
 
   for (Instruction *instruction : original) {
     if (isa<ReturnInst>(instruction)) continue;
@@ -309,6 +312,12 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
       }
     }
     if (!location || !config.sourceMatches(location->getFile())) continue;
+    if (!config.focusedLines && !config.atomicOnly && call && call->getType()->isPointerTy()) {
+      if (const Function *callee = call->getCalledFunction(); callee &&
+          isSafeSingleThreadedInitCallee(*callee, config, heapState)) {
+        pendingInitCalls.push_back({call, location});
+      }
+    }
     if (instrumentCallControlAndSync(module, function, call, location, config, hooks, heapState.rustCustody,
           closedDecisions, pthreadDominators, pthreadWork, emitter))
       continue;
@@ -317,7 +326,10 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
       continue;
     instrumentComparisonCallsiteAndAssert(module, function, instruction, call, location, config, hooks, emitter);
     instrumentAtomicAndMemory(module, function, instruction, call, location, wrappedVolatile, wrappedAddress,
-      wrappedValue, wrappedKind, config, hooks, emitter, observedGlobals);
+      wrappedValue, wrappedKind, config, hooks, emitter, localTypes, observedGlobals);
+  }
+  for (const auto &[initCall, initLoc] : pendingInitCalls) {
+    instrumentCallResultAtomicInit(module, function, initCall, initLoc, localTypes, hooks, emitter);
   }
   if (rustAllocSlot && rustAllocActive) {
     Type *i1Ty = Type::getInt1Ty(function.getContext());

@@ -122,6 +122,88 @@ static void collectAtomicFields(const DIType *type, SmallVectorImpl<AtomicFieldO
   }), out.end());
 }
 
+// Structurally unwraps pointer types and single-pointer smart-pointer wrappers (Arc, Box, Rc, NonNull, Unique, Pin)
+static const DIType *resolvePointeeDIType(const DIType *type, unsigned depth = 0) {
+  if (!type || depth > 8) return nullptr;
+  if (const auto *derived = dyn_cast<DIDerivedType>(type)) {
+    const unsigned tag = derived->getTag();
+    if (tag == dwarf::DW_TAG_typedef || tag == dwarf::DW_TAG_const_type ||
+        tag == dwarf::DW_TAG_volatile_type || tag == dwarf::DW_TAG_restrict_type) {
+      return resolvePointeeDIType(derived->getBaseType(), depth + 1);
+    }
+    if (tag == dwarf::DW_TAG_pointer_type || tag == dwarf::DW_TAG_reference_type ||
+        tag == dwarf::DW_TAG_rvalue_reference_type) {
+      return derived->getBaseType();
+    }
+    return nullptr;
+  }
+  const auto *composite = dyn_cast<DICompositeType>(type);
+  if (!composite || composite->getTag() != dwarf::DW_TAG_structure_type) return nullptr;
+  const DIDerivedType *singleField = nullptr;
+  for (const DINode *node : composite->getElements()) {
+    const auto *member = dyn_cast_or_null<DIDerivedType>(node);
+    if (!member || member->getTag() != dwarf::DW_TAG_member || member->isStaticMember()) continue;
+    const uint64_t memberBits = diTypeSizeBits(member->getBaseType());
+    if (memberBits == 0) continue; // Ignore PhantomData / Global ZST markers
+    if (singleField || member->getOffsetInBits() != 0 || memberBits != 64) return nullptr;
+    singleField = member;
+  }
+  return singleField ? resolvePointeeDIType(singleField->getBaseType(), depth + 1) : nullptr;
+}
+
+static void collectLocalDITypes(Function &function, DenseMap<const Value *, const DIType *> &localTypes) {
+  for (BasicBlock &bb : function) {
+    for (Instruction &inst : bb) {
+      for (const DbgVariableRecord &dvr : filterDbgVars(inst.getDbgRecordRange())) {
+        if (!dvr.isDbgDeclare()) continue;
+        const DILocalVariable *var = dvr.getVariable();
+        const Value *addr = dvr.getAddress();
+        if (var && addr && var->getType()) localTypes.try_emplace(addr, var->getType());
+      }
+      if (const auto *ddi = dyn_cast<DbgDeclareInst>(&inst)) {
+        const DILocalVariable *var = ddi->getVariable();
+        const Value *addr = ddi->getAddress();
+        if (var && addr && var->getType()) localTypes.try_emplace(addr, var->getType());
+      }
+    }
+  }
+}
+
+static bool isSafeSingleThreadedInitCallee(const Function &callee, const ObserverConfig &config,
+                                           const HeapModuleState &heapState) {
+  if (config.isC && callee.isDeclaration() && callee.getName() == "calloc") return true;
+  if (!config.isRust || callee.isDeclaration()) return false;
+  const auto *sub = callee.getSubprogram();
+  if (sub && config.sourceMatches(sub->getFile())) return false;
+  if (!heapState.rustAllocator.reachableAlloc.contains(&callee)) return false;
+
+  SmallVector<const Function *, 16> worklist{&callee};
+  SmallPtrSet<const Function *, 32> visited{&callee};
+  while (!worklist.empty()) {
+    const Function *cur = worklist.pop_back_val();
+    for (const BasicBlock &bb : *cur) {
+      for (const Instruction &inst : bb) {
+        const auto *cb = dyn_cast<CallBase>(&inst);
+        if (!cb || isa<IntrinsicInst>(cb)) continue;
+        if (cb->isInlineAsm()) return false;
+        const Function *target = cb->getCalledFunction();
+        if (!target) return false;
+        if (rustAllocatorOp(*target) != RustAllocatorOp::None) continue;
+        if (target->isDeclaration()) {
+          if (target->doesNotReturn() || target->getName() == "_Unwind_Resume" ||
+              target->getName() == "rust_eh_personality" ||
+              (target->getFunctionType()->getNumParams() == 0 && target->getReturnType()->isVoidTy() &&
+               target->getName().contains("__rust_no_alloc_shim_is_unstable"))) continue;
+          return false;
+        }
+        if (visited.size() >= 64) return false;
+        if (visited.insert(target).second) worklist.push_back(target);
+      }
+    }
+  }
+  return true;
+}
+
 static void emitAtomicInitWrites(IRBuilder<> &builder, Value *basePtr,
                                  const SmallVectorImpl<AtomicFieldOffset> &fields,
                                  const Function &function, unsigned line, unsigned column,
@@ -157,6 +239,105 @@ static void recordObservedGlobalAtomic(const Module &module, Value *ptr, unsigne
   const uint64_t totalSize = dl.getTypeAllocSize(gv->getValueType());
   if (byteOffset + widthBytes > totalSize) return;
   observedGlobals.push_back({gv, byteOffset, widthBytes});
+}
+
+static const DIType *lookupInitResultPointee(const CallBase *call,
+                                             const DenseMap<const Value *, const DIType *> &localTypes) {
+  if (const Function *callee = call->getCalledFunction()) {
+    if (const DISubprogram *sub = callee->getSubprogram(); sub && sub->getType()) {
+      const DITypeArray types = sub->getType()->getTypeArray();
+      if (types.size() > 0) {
+        if (const DIType *pointee = resolvePointeeDIType(types[0])) return pointee;
+      }
+    }
+  }
+  for (const User *user : call->users()) {
+    if (const auto *st = dyn_cast<StoreInst>(user); st && st->getValueOperand() == call) {
+      if (auto found = localTypes.find(st->getPointerOperand()); found != localTypes.end()) {
+        if (const DIType *pointee = resolvePointeeDIType(found->second)) return pointee;
+      }
+    }
+  }
+  return nullptr;
+}
+
+static void instrumentCallResultAtomicInit(const Module &module, Function &function, CallBase *call,
+                                           const DILocation *location,
+                                           const DenseMap<const Value *, const DIType *> &localTypes,
+                                           const ObserverHooks &hooks, ObserverEmitter &emitter) {
+  if (module.getDataLayout().getPointerTypeSizeInBits(call->getType()) > 64) return;
+  const DIType *pointee = lookupInitResultPointee(call, localTypes);
+  if (!pointee) return;
+  SmallVector<AtomicFieldOffset, 8> fields;
+  collectAtomicFields(pointee, fields);
+  if (fields.empty()) return;
+
+  Instruction *insertion = nullptr;
+  if (auto *invoke = dyn_cast<InvokeInst>(call)) {
+    BasicBlock *normalDest = invoke->getNormalDest();
+    if (normalDest->getSinglePredecessor()) insertion = normalDest->getTerminator();
+  } else {
+    insertion = call->getNextNode();
+    while (insertion) {
+      if (auto *c = dyn_cast<CallInst>(insertion); c && c->getCalledFunction() &&
+          c->getCalledFunction()->getName().starts_with("__wl_")) {
+        insertion = insertion->getNextNode();
+        continue;
+      }
+      break;
+    }
+  }
+  if (!insertion) return;
+
+  IRBuilder<> check(insertion);
+  Value *nonNull = check.CreateIsNotNull(check.CreateFreeze(call));
+  Instruction *thenTerm = SplitBlockAndInsertIfThen(nonNull, insertion, false);
+  IRBuilder<> body(thenTerm);
+  emitAtomicInitWrites(body, call, fields, function, location->getLine(), location->getColumn(),
+    hooks, emitter, false);
+}
+
+static void instrumentMemIntrinsicAtomicInit(const Module &module, const Function &function,
+                                             const MemIntrinsic *mem, const DILocation *location,
+                                             Instruction *insertion,
+                                             const DenseMap<const Value *, const DIType *> &localTypes,
+                                             const ObserverConfig &config, const ObserverHooks &hooks,
+                                             ObserverEmitter &emitter) {
+  if (config.atomicOnly || config.focusedLines) return;
+  const auto *constLen = dyn_cast<ConstantInt>(mem->getLength());
+  if (!constLen || constLen->isZero()) return;
+  const uint64_t copyLen = constLen->getZExtValue();
+  const DataLayout &dl = module.getDataLayout();
+
+  auto resolveDITypeAtPtr = [&](const Value *ptr) -> const DIType * {
+    if (!ptr) return nullptr;
+    APInt offset(dl.getIndexTypeSizeInBits(ptr->getType()), 0);
+    const Value *base = ptr->stripAndAccumulateConstantOffsets(dl, offset, true);
+    if (!offset.isZero()) return nullptr;
+    if (auto found = localTypes.find(base); found != localTypes.end()) return found->second;
+    if (const auto *load = dyn_cast<LoadInst>(base)) {
+      if (auto found = localTypes.find(load->getPointerOperand()); found != localTypes.end()) {
+        return resolvePointeeDIType(found->second);
+      }
+    }
+    return nullptr;
+  };
+
+  const DIType *ty = resolveDITypeAtPtr(mem->getRawDest());
+  if (!ty) {
+    if (const auto *transfer = dyn_cast<MemTransferInst>(mem)) ty = resolveDITypeAtPtr(transfer->getRawSource());
+  }
+  if (!ty) return;
+  SmallVector<AtomicFieldOffset, 8> fields;
+  collectAtomicFields(ty, fields);
+  SmallVector<AtomicFieldOffset, 8> bounded;
+  for (const AtomicFieldOffset &f : fields) {
+    if (f.offset + f.width <= copyLen) bounded.push_back(f);
+  }
+  if (bounded.empty()) return;
+  IRBuilder<> after(insertion);
+  emitAtomicInitWrites(after, mem->getRawDest(), bounded, function, location->getLine(),
+    location->getColumn(), hooks, emitter, false);
 }
 
 static void instrumentGlobalAtomicInitializers(Module &module, const ObserverConfig &config,
@@ -532,6 +713,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
                                const DILocation *location, bool wrappedVolatile, Value *wrappedAddress,
                                Value *wrappedValue, unsigned wrappedKind, const ObserverConfig &config,
                                const ObserverHooks &hooks, ObserverEmitter &emitter,
+                               const DenseMap<const Value *, const DIType *> &localTypes,
                                SmallVectorImpl<GlobalAtomicLocation> &observedGlobals) {
   auto *u32 = hooks.u32;
   auto *u64 = hooks.u64;
@@ -729,6 +911,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
       false, mem->isVolatile(), 1, "", "", "", false, "", "", 0, dest);
     Value *destAddr = after.CreatePtrToInt(after.CreateFreeze(dest), u64);
     after.CreateCall(hooks.memRange, {ConstantInt::get(u32, 5), ConstantInt::get(u32, writeId), destAddr, lenU64});
+    instrumentMemIntrinsicAtomicInit(module, function, mem, location, insertion, localTypes, config, hooks, emitter);
     return;
   } else if (wrappedVolatile) {
     address = wrappedAddress; value = wrappedValue; kind = wrappedKind;

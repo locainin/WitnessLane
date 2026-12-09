@@ -3,7 +3,7 @@
 
 import type { NativeRecordingBundle } from "../recording/native";
 import type { ValidatedTrace } from "../trace";
-import { assessProcessBoundaryCoverage } from "./process-boundary";
+import { evidenceAuthority } from "../authority";
 import { incompleteTsanCoverage, splitTsanReports } from "../evidence/tsan-report";
 
 function unretainedDiagnostics(streams: readonly string[], retainedReports: number): boolean {
@@ -59,7 +59,7 @@ export function assessDetector(recording: NativeRecordingBundle, trace?: Validat
   const channel = detectorChannelStatus(recording);
   const observation: DetectorObservation = Object.freeze({ channel, termination: recording.timeline.supervisor.termination,
     truncated: channel !== "disabled" && (recording.output.truncated.stderr || recording.rawChannels?.tsan?.truncated === true) });
-  const process = assessProcessBoundaryCoverage(recording, trace);
+  const process = trace ? evidenceAuthority(trace, recording).assessment : { status: "incomplete" as const, reasons: ["missing-recording" as const] };
   // Runtime failure remains a failure even when the execution's process coverage is unproved
   const status = channel !== "disabled" && channel !== "runtime-failure" && process.status === "incomplete" ? "incomplete" : channel;
   return { status, observation, process };

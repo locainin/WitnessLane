@@ -12,7 +12,7 @@ import { nativeMutexHandoffs } from "../../mutex/native/handoffs";
 import { decodeNativeChannel } from "../../journal/records";
 import { qualifiedStaticStorage, recordedStaticStorageCandidate } from "./storage";
 import { closedRaceCoverageGap, raceCoverageCandidateGap } from "./coverage";
-import { onlyScopeStackDrops } from "../../coverage/process-boundary";
+import { onlyScopeStackDrops } from "../../authority";
 import type { NativeRecordingBundle, RawCaptureChannels } from "../../recording/native";
 import type { TraceEvent, ValidatedTrace } from "../../trace";
 

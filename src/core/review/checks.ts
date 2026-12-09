@@ -8,13 +8,12 @@ import { decodeNativeChannel, type NativeJournal } from "../journal/records";
 import { compilerSkippedSiteId, isPthreadOperation, isRustAllocatorOperation, isRustIndirectCall, isRustMutexOperation, type SkippedCompilerSite } from "../capture/compiler-inventory";
 import { heapChecks } from "../heap/recorded/checks";
 import { moduleCoverage, type ModuleCoverageGap } from "../coverage/module";
-import { assessLocalWitnessAuthority, assessProcessBoundaryCoverage, describeProcessBoundaryCoverage,
-  onlyScopeStackDrops, supervisedLaunchClosed } from "../coverage/process-boundary";
+import { describeProcessBoundaryCoverage, evidenceAuthority } from "../authority";
 import { cPreflightQualified } from "../coverage/c-preflight";
 import { assessRetainedNativeWaitSample, type NativeRecordingBundle } from "../recording/native";
 import { analyzeRecordedDataRaces } from "../race/recorded/analyze";
 import { recordedMutexJournalAnalysis } from "../mutex/recorded/journal";
-import { checkOutcome, finding, heapCheckIds, systemChecks, unavailable } from "./check-registry";
+import { checkOutcome, finding, heapCheckIds, systemChecks, unavailable, type CheckId } from "./check-registry";
 import type { ValidatedTrace } from "../trace";
 
 const waitFailureReasons: Record<WaitSamplingFailure, string> = {
@@ -95,13 +94,14 @@ function skippedCoverage(trace: ValidatedTrace, skipped: readonly SourceSkip[], 
 
 export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined,
   evidenceIncomplete: boolean, moduleGap?: ModuleCoverageGap | null) {
-  const processAssessment = assessProcessBoundaryCoverage(evidence, trace);
+  const authority = evidenceAuthority(trace, evidence);
+  const processAssessment = authority.assessment;
   if (processAssessment.reasons.includes("observed-boundary")) {
     const withheld = unavailable("incomplete", "A process boundary was observed; native analysis evidence is retained as diagnostics.");
     return { checks: systemChecks({ "heap-use-after-free": withheld, "double-free": withheld, "invalid-free": withheld,
       "data-race": withheld, "invalid-mutex-operation": withheld, "mutex-deadlock": withheld }), diagnostics: [], journal: null };
   }
-  if (processAssessment.reasons.includes("mismatched-recording")) evidence = undefined;
+  evidence = authority.bound;
   const resolvedModuleGap = moduleGap === undefined ? moduleCoverage(trace, evidence) : moduleGap;
   const sites = new Set(trace.bundle.siteMap.map(({ id }) => id));
   const sampled = evidence ? assessRetainedNativeWaitSample(evidence) : undefined;
@@ -180,6 +180,13 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
     : unavailable(waitFailure === "unsupported-host" ? "unsupported" :
       evidenceIncomplete || historicalWait || (waitFailure && !["no-qualified-wait", "no-futex-sleeper", "no-candidate-cycle"].includes(waitFailure)) || decoded?.status === "invalid" || decoded?.status === "incomplete" || missingMutex
         ? "incomplete" : "not-run", waitReason);
+  const preflightGap = evidence && !cPreflightQualified(trace, evidence)
+    ? "C semantic preflight evidence is missing or incomplete; C observations may be unobserved." : null;
+  const processGap = !authority.processComplete ? [
+    "Build or launch observation is missing, incomplete, or inconsistent; process boundary coverage could not be established. Native analysis evidence is retained as diagnostics.",
+    describeProcessBoundaryCoverage(processAssessment),
+    preflightGap,
+  ].filter(Boolean).join(" ") : preflightGap;
   const heap = evidence?.compilerObserver ? heapChecks(trace, evidence.rawChannels, evidence) : {};
   const allocatorSkipped = skippedCoverage(trace, (evidence?.compilerInventory?.skipped ?? []).flatMap((site, index) =>
     isRustAllocatorOperation(site.operation) ? [{ ...site, siteId: compilerSkippedSiteId(site, index) }] : []), sites);
@@ -188,16 +195,9 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
     sourceSiteIds: allocatorSkipped.sourceSiteIds });
   const indirect = skippedCoverage(trace, (evidence?.compilerInventory?.skipped ?? []).flatMap((site, index) =>
     isRustIndirectCall(site.operation) ? [{ ...site, siteId: compilerSkippedSiteId(site, index) }] : []), sites);
-  const preflightGap = evidence && !cPreflightQualified(trace, evidence)
-    ? "C semantic preflight evidence is missing or incomplete; C observations may be unobserved." : null;
-  const processGap = processAssessment.status === "incomplete" ? [
-    "Build or launch observation is missing, incomplete, or inconsistent; process boundary coverage could not be established. Native analysis evidence is retained as diagnostics.",
-    describeProcessBoundaryCoverage(processAssessment),
-    preflightGap,
-  ].filter(Boolean).join(" ") : preflightGap;
   const gaps = [...(indirect.reason ? [{ reason: indirect.reason, sourceSiteIds: indirect.sourceSiteIds }] : []), ...(resolvedModuleGap ? [resolvedModuleGap] : [])];
   for (const gap of gaps) for (const id of heapCheckIds) heap[id] = withCoverageGap(heap[id], gap);
-  const candidates = {
+  const candidates: Partial<Record<CheckId, Outcome>> = {
     ...heap,
     "data-race": gaps.reduce((value, gap) => withCoverageGap(value, gap),
       race.excludedAccessSites ? { ...raceResult, excludedAccessSites: race.excludedAccessSites } : raceResult),
@@ -206,23 +206,22 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
     "mutex-deadlock": gaps.reduce((value, gap) => withCoverageGap(value, gap),
       waitSkipped.sourceSiteIds.length ? { ...waitCheck, sourceSiteIds: waitSkipped.sourceSiteIds } : waitCheck),
   };
-  const localAuthority = assessLocalWitnessAuthority(evidence, trace);
-  const raceLaunchClosed = supervisedLaunchClosed(evidence, trace);
-  const canAdmitFinding = (id: string, outcome: Outcome): boolean => {
-    if (!outcome.findings.length || !localAuthority.qualified) return false;
-    if (id === "data-race") {
-      const intactPrefix = !!evidence?.rawChannels?.events.truncated && !evidence.rawChannels.native.truncated &&
-        (trace.bundle.coverage.memory?.droppedEvents ?? 0) === 0;
-      return raceLaunchClosed && !resolvedModuleGap &&
-        (!trace.hasRepresentedEvidenceLoss || onlyScopeStackDrops(trace, evidence) || intactPrefix);
-    }
-    return true;
-  };
-  // Admit locally proved positive findings on supervised runs while keeping zero-finding checks conservative
+  // Admit positive findings solely through the canonical authority table
   const diagnostics: ReturnType<typeof finding>[] = [];
-  const trustedProcess = (id: string, outcome: Outcome): Outcome => {
-    if (!processGap) return outcome;
-    if (outcome.status === "finding" && canAdmitFinding(id, outcome)) {
+  const coverageGaps = { moduleGap: !!resolvedModuleGap };
+  const trustedProcess = (id: CheckId, outcome: Outcome): Outcome => {
+    const admission = authority.admits(id, coverageGaps);
+    if (!processGap) {
+      if (outcome.status === "finding" && admission !== "authoritative") {
+        if (evidence && admission === "process-unproved") {
+          for (const item of outcome.findings) diagnostics.push({ ...item, qualification: "process-unproved" as const });
+        }
+        return { ...unavailable("incomplete", outcome.reason ?? "Coverage gap prevents authoritative admission."),
+          ...(outcome.sourceSiteIds ? { sourceSiteIds: outcome.sourceSiteIds } : {}) };
+      }
+      return outcome;
+    }
+    if (outcome.status === "finding" && admission === "authoritative") {
       const detail = describeProcessBoundaryCoverage(processAssessment);
       const note = [
         outcome.reason,
@@ -231,14 +230,17 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
       ].filter(Boolean).join(" ");
       return { ...outcome, reason: note };
     }
-    if (evidence && outcome.findings.length) {
+    if (evidence && outcome.findings.length && admission === "process-unproved") {
       for (const item of outcome.findings) diagnostics.push({ ...item, qualification: "process-unproved" as const });
     }
     const diagnostic = !outcome.findings.length && outcome.evaluatedOccurrences === 0 ? outcome.reason : null;
     return { ...unavailable("incomplete", `${processGap}${diagnostic ? ` Unqualified diagnostic: ${diagnostic}` : ""}`),
       ...(outcome.sourceSiteIds ? { sourceSiteIds: outcome.sourceSiteIds } : {}) };
   };
-  const results = Object.fromEntries(Object.entries(candidates).map(([id, outcome]) => [id, trustedProcess(id, outcome)]));
+  const results: Partial<Record<CheckId, Outcome>> = {};
+  for (const [id, outcome] of Object.entries(candidates) as Array<[CheckId, Outcome | undefined]>) {
+    if (outcome) results[id] = trustedProcess(id, outcome);
+  }
   if (processGap) for (const id of heapCheckIds) results[id] ??= unavailable("incomplete", processGap);
   const checks = systemChecks(results);
   return { checks, diagnostics, journal: decoded };

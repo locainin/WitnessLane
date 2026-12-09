@@ -2,6 +2,7 @@
 // Preserves the authority and witness of every retained finding
 // Supplies a whole-recording result that is independent of the replay cursor
 
+import { evidenceAuthority } from "../authority";
 import { assessAnalyses } from "./coverage";
 import type { RetainedFailedCheck } from "../evidence/failed-checks";
 import type { Recording } from "../recording";
@@ -19,21 +20,18 @@ export { findingCounts, recordedFindings, reviewSummary,
 
 export function reviewTimeline(trace: ValidatedTrace, supplemental?: NativeRecordingBundle,
   retained: readonly RetainedFailedCheck[] = []): TimelineReview {
-  const { runId, instrumentation, process } = trace.bundle;
-  const origin = supplemental?.timeline;
-  const matches = !origin || (origin.runId === runId && origin.process.nativeId === process.nativeId &&
-    origin.instrumentation.siteMapHash === instrumentation.siteMapHash);
+  const { runId, instrumentation } = trace.bundle;
+  const authority = evidenceAuthority(trace, supplemental);
   const coverage = assessAnalyses(trace, supplemental, retained);
-  const bound = matches && !coverage.processBoundary.reasons.includes("mismatched-recording");
-  const evidence = bound ? supplemental : undefined;
-  const retainedChecks = bound && evidence ? retained : [];
-  const processGap = coverage.processBoundary.status === "incomplete";
-  const evidenceIncomplete = !matches || trace.hasRepresentedEvidenceLoss || trace.bundle.supervisor.completeness !== "complete" ||
+  const evidence = authority.bound;
+  const retainedChecks = authority.identityBound ? retained : [];
+  const processGap = !authority.processComplete;
+  const evidenceIncomplete = trace.hasRepresentedEvidenceLoss || trace.bundle.supervisor.completeness !== "complete" ||
     processGap;
   const moduleGap = moduleCoverage(trace, evidence);
   const { checks, diagnostics } = recordedSystemChecks(trace, supplemental, evidenceIncomplete, moduleGap);
   const native = [...checks.flatMap((check) => check.findings), ...diagnostics];
-  const findings: RecordedFinding[] = [...collectRecordedFindings(trace, evidence, retainedChecks, coverage.processBoundary)];
+  const findings: RecordedFinding[] = [...collectRecordedFindings(trace, evidence, retainedChecks, authority)];
   for (const item of native) {
     if (item.reportId === undefined) { findings.push(item); continue; }
     const index = evidence?.reports.findIndex(({ id }) => id === item.reportId) ?? -1;
@@ -41,6 +39,7 @@ export function reviewTimeline(trace: ValidatedTrace, supplemental?: NativeRecor
       family: "active-wait-cycle", reportId: item.reportId, index,
       ...(item.cycleIndex !== undefined ? { cycleIndex: item.cycleIndex } : {}),
       ...(item.qualification ? { qualification: item.qualification } : {}) });
+    else throw new Error(`Unbound report finding: ${item.reportId}`);
   }
   const result: TimelineReview = { kind: "timeline", runId, timelineId: instrumentation.siteMapHash, checks, findings,
     coverage, analyses: reviewAssessments(coverage), evidenceIncomplete,

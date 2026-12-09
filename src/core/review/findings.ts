@@ -8,7 +8,7 @@ import type { ValidatedTrace } from "../trace";
 import { freezeSnapshot } from "../trace/snapshot";
 import type { ReviewAnalysis } from "./assessments";
 import type { BuiltinCheckResult, NativeFinding } from "./check-registry";
-import { assessProcessBoundaryCoverage, type ProcessBoundaryAssessment } from "../coverage/process-boundary";
+import { evidenceAuthority, type EvidenceAuthority } from "../authority";
 
 interface ReportFinding {
   readonly kind: "detector";
@@ -45,32 +45,43 @@ export interface TimelineReview extends ReviewBase {
 
 export type RecordingReview = TimelineReview;
 
-export function collectRecordedFindings(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined,
-  retained: readonly RetainedFailedCheck[], processBoundary: ProcessBoundaryAssessment): readonly RecordedFinding[] {
-  if (processBoundary.reasons.includes("mismatched-recording") || !evidence) {
-    evidence = undefined;
-    retained = [];
-  }
-  const qualification = processBoundary.status === "incomplete" ? { qualification: "process-unproved" as const } : {};
+export function collectRecordedFindings(trace: ValidatedTrace, _evidence: NativeRecordingBundle | undefined,
+  retained: readonly RetainedFailedCheck[], authority: EvidenceAuthority): readonly RecordedFinding[] {
+  const bound = authority.identityBound;
+  const retainedChecks = bound ? retained : [];
+  const reportAdmission = authority.admits("detector-report");
+  const checkAdmission = authority.admits("recorded-check");
+  const retainedAdmission = authority.admits("retained-check");
   const findings: RecordedFinding[] = [];
-  for (const [index, report] of (evidence?.reports ?? []).entries()) {
-    if (report.runId !== trace.bundle.runId) continue;
-    const shared = { kind: "detector" as const, origin: "detector-report" as const, reportId: report.id, index };
-    if (report.kind === "data-race") findings.push({ ...shared, engine: "external-detector", family: "data-race", ...qualification });
-  }
-  for (const event of trace.orderedEvents) {
-    if (event.kind === "check" && event.passed === false) {
-      findings.push({ kind: "check", eventId: event.id, origin: "recorded-check", engine: "witnesslane", ...qualification });
+  if (bound && reportAdmission !== "withheld") {
+    const qualification = reportAdmission === "process-unproved" ? { qualification: "process-unproved" as const } : {};
+    for (const [index, report] of bound.reports.entries()) {
+      if (report.runId !== trace.bundle.runId) continue;
+      const shared = { kind: "detector" as const, origin: "detector-report" as const, reportId: report.id, index };
+      if (report.kind === "data-race") findings.push({ ...shared, engine: "external-detector", family: "data-race", ...qualification });
     }
   }
-  for (const [index] of retained.entries()) findings.push({ kind: "retained-check", origin: "recorded-check", engine: "witnesslane", index, ...qualification });
+  if (checkAdmission !== "withheld") {
+    const qualification = checkAdmission === "process-unproved" ? { qualification: "process-unproved" as const } : {};
+    for (const event of trace.orderedEvents) {
+      if (event.kind === "check" && event.passed === false) {
+        findings.push({ kind: "check", eventId: event.id, origin: "recorded-check", engine: "witnesslane", ...qualification });
+      }
+    }
+  }
+  if (retainedAdmission !== "withheld") {
+    const qualification = retainedAdmission === "process-unproved" ? { qualification: "process-unproved" as const } : {};
+    for (const [index] of retainedChecks.entries()) {
+      findings.push({ kind: "retained-check", origin: "recorded-check", engine: "witnesslane", index, ...qualification });
+    }
+  }
   freezeSnapshot(findings);
   return findings;
 }
 
 export function recordedFindings(trace: ValidatedTrace, evidence?: NativeRecordingBundle,
   retained: readonly RetainedFailedCheck[] = []): readonly RecordedFinding[] {
-  return collectRecordedFindings(trace, evidence, retained, assessProcessBoundaryCoverage(evidence, trace));
+  return collectRecordedFindings(trace, evidence, retained, evidenceAuthority(trace, evidence));
 }
 
 export function findingCounts(result: RecordingReview) {

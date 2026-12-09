@@ -7,7 +7,7 @@ import { journalReplayOrders } from "../../../evidence/native-access-context";
 import { pthreadMutexCustodyFailures } from "../../native/custody";
 import { parseNativeWaitReportCycles, type NativeWaitCycle, type NativeWaitEdge } from "../../../wait/native/analysis";
 import { decodeNativeChannel, decodeNativeJournal, type NativeObservation } from "../../../journal/records";
-import { processBoundaryCoverageGap } from "../../../coverage/process-boundary";
+import { evidenceAuthority } from "../../../authority";
 import { cPreflightQualified } from "../../../coverage/c-preflight";
 import { mappedBoundary, providerReceipt } from "./evidence";
 import { assessRetainedNativeWaitSample } from "../../../recording/native";
@@ -157,7 +157,7 @@ export function recordedDeadlockCandidates(trace: ValidatedTrace,
 
 export function recordedDeadlockQualification(trace: ValidatedTrace,
   evidence?: NativeRecordingBundle): RecordedDeadlockQualification | null {
-  if (processBoundaryCoverageGap(evidence, trace)) return null;
+  if (!evidenceAuthority(trace, evidence).processComplete) return null;
   const candidates = recordedDeadlockCandidates(trace, evidence);
   return candidates && { version: 1, ...candidates };
 }

@@ -6,7 +6,7 @@ import type { RetainedFailedCheck } from "../evidence/failed-checks";
 import type { ValidatedTrace } from "../trace";
 import type { NativeRecordingBundle, ValidatedNativeTrace } from "../recording/native";
 import { assessDetector, type DetectorObservation } from "../coverage/detector";
-import { assessProcessBoundaryCoverage, type ProcessBoundaryAssessment } from "../coverage/process-boundary";
+import { evidenceAuthority, type ProcessBoundaryAssessment } from "../authority";
 
 export type CheckAssessment = Readonly<{
   emittedSites: number;
@@ -59,8 +59,9 @@ function applicationChecks(trace: ValidatedTrace, evidence: NativeRecordingBundl
 
 export function assessAnalyses(trace: ValidatedTrace, evidence?: NativeRecordingBundle,
   retained: readonly RetainedFailedCheck[] = []): AnalysisAssessment {
-  const processBoundary = assessProcessBoundaryCoverage(evidence, trace);
-  const untrusted = processBoundary.status === "incomplete";
+  const authority = evidenceAuthority(trace, evidence);
+  const processBoundary = authority.assessment;
+  const untrusted = !authority.processComplete;
   // Supplemental counts require the exact envelope used to validate this trace
   if (!evidence || processBoundary.reasons.includes("mismatched-recording")) {
     evidence = undefined;

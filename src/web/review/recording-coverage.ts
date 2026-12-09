@@ -13,7 +13,7 @@ import { assessAnalyses, type AnalysisAssessment, type CheckAssessment } from ".
 import { detectorOutcomeLabel } from "./detector-outcome";
 import { pthreadCoverage } from "../../core/coverage/pthread";
 import { decodeNativeChannel } from "../../core/journal/records";
-import { processBoundaryCoverageGap } from "../../core/coverage/process-boundary";
+import { evidenceAuthority } from "../../core/authority";
 
 function checksLabel(checks: CheckAssessment): string {
   if (checks.observations || checks.retainedFailures) {
@@ -138,7 +138,7 @@ function checkSites(trace: ValidatedTrace, retained: readonly RetainedFailedChec
 export function recordingCoverage(validated: ValidatedTrace, evidence?: NativeRecordingBundle,
   retained: readonly RetainedFailedCheck[] = [], link?: CheckSourceLink, separateCompanion = false): HTMLElement {
   const trace = validated.bundle;
-  const untrusted = processBoundaryCoverageGap(evidence, validated);
+  const untrusted = !evidenceAuthority(validated, evidence).processComplete;
   // Retained channels belong only to the snapshot that validated them
   const attached = evidence && "envelope" in validated && validated.envelope === evidence && trace === evidence.timeline ? evidence : undefined;
   const boundChecks = attached ? retained : [];

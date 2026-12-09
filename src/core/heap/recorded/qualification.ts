@@ -8,7 +8,7 @@ import { projectHeapEvidence, type HeapProjection } from "./projection";
 import type { NativeRecordingBundle, RecordedSourceMap, ValidatedNativeTrace } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
 import { cPreflightQualified } from "../../coverage/c-preflight";
-import { processBoundaryCoverageGap } from "../../coverage/process-boundary";
+import { evidenceAuthority } from "../../authority";
 
 type Language = "c" | "rust";
 interface SourceIdentity { readonly id: string; readonly sha256: string }
@@ -250,7 +250,7 @@ export function recordedHeapOperationCandidates(trace: ValidatedTrace,
 
 export function recordedHeapQualification(trace: ValidatedTrace,
   evidence?: NativeRecordingBundle): RecordedHeapQualification | null {
-  if (processBoundaryCoverageGap(evidence, trace)) return null;
+  if (!evidenceAuthority(trace, evidence).processComplete) return null;
   const candidates = recordedHeapOperationCandidates(trace, evidence);
   return candidates && { version: 1, ...candidates };
 }

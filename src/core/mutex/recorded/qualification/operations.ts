@@ -6,7 +6,7 @@ import { moduleCoverage } from "../../../coverage/module";
 import { journalReplayOrders } from "../../../evidence/native-access-context";
 import { decodeNativeChannel, inspectNativeObservations, type NativeObservation } from "../../../journal/records";
 import { matchesPthreadRecord } from "../../../coverage/pthread";
-import { processBoundaryCoverageGap } from "../../../coverage/process-boundary";
+import { evidenceAuthority } from "../../../authority";
 import { cPreflightQualified } from "../../../coverage/c-preflight";
 import { recordedMutexJournalAnalysis } from "../journal";
 import { mappedBoundary, providerReceipt } from "./evidence";
@@ -191,7 +191,7 @@ export function recordedMutexOperationCandidates(trace: ValidatedTrace,
 
 export function recordedMutexQualification(trace: ValidatedTrace,
   evidence?: NativeRecordingBundle): RecordedMutexQualification | null {
-  if (processBoundaryCoverageGap(evidence, trace)) return null;
+  if (!evidenceAuthority(trace, evidence).processComplete) return null;
   const candidates = recordedMutexOperationCandidates(trace, evidence);
   return candidates && { version: 1, ...candidates };
 }

@@ -21,7 +21,7 @@ import { FindingScene } from "./scene";
 import { nativeHistoryView } from "./history/view";
 import { pendingLockScene } from "./history/pending-scene";
 import { recordingCoverage } from "../../review/recording-coverage";
-import { processBoundaryCoverageGap } from "../../../core/coverage/process-boundary";
+import { evidenceAuthority } from "../../../core/authority";
 
 function hasOutput(output: RecordedOutput | undefined): output is RecordedOutput {
   return !!output && !!(output.stdout || output.stderr || output.truncated.stdout || output.truncated.stderr);
@@ -55,7 +55,7 @@ export class DetectorReports {
   readonly coverage = element("div");
   private readonly disclosure = element("details");
   private readonly retainedChecks = element("details");
-  private retainedChecksList: { picture: Picture; heading: HTMLElement }[] = [];
+  private retainedChecksList = new Map<number, { picture: Picture; heading: HTMLElement }>();
   private readonly content = element("div");
   private reports: readonly DetectorReport[] = [];
   private trace: ValidatedTrace | null = null;
@@ -94,7 +94,7 @@ export class DetectorReports {
   set(trace: ValidatedTrace, evidence?: NativeRecordingBundle, checks: readonly RetainedFailedCheck[] = [], companion?: CompanionRecording) {
     const { bundle } = trace;
     const { reports: capturedReports = [], output, rawChannels: channels, sourceMaps } = evidence ?? {};
-    const untrusted = processBoundaryCoverageGap(evidence, trace);
+    const untrusted = !evidenceAuthority(trace, evidence).processComplete;
     this.processUnproved = untrusted;
     const bound = "envelope" in trace && (trace as ValidatedNativeTrace).envelope === evidence && evidence?.timeline === bundle;
     const reports = bound ? capturedReports : [];
@@ -213,7 +213,7 @@ export class DetectorReports {
   }
 
   private showRetainedChecks(checks: readonly RetainedFailedCheck[], bundle: ValidatedTrace["bundle"]): void {
-    this.retainedChecksList = [];
+    this.retainedChecksList.clear();
     this.retainedChecks.replaceChildren();
     this.retainedChecks.open = false;
     if (!checks.length) return;
@@ -221,18 +221,18 @@ export class DetectorReports {
     const title = element("summary", `Failed checks outside replay preview${qualification} · ${checks.length}`);
     this.retainedChecks.append(title, element("p", `These recorded checks have source and results. Their events are outside the replay preview${qualification}.`));
     this.retainedChecks.open = this.reports.length === 0;
-    for (const check of checks) {
+    for (const [index, check] of checks.entries()) {
       const site = bundle.siteMap.find(({ id }) => id === check.site);
-      if (!site) continue;
+      const label = site?.label ?? check.site;
       const item = element("div");
-      const result = site.checkKind === "predicate" ? "Observed false · Expected true" : `Observed ${check.value} · Expected ${check.extra}`;
-      const heading = element("h3", site.label);
+      const result = site?.checkKind === "predicate" ? "Observed false · Expected true" : `Observed ${check.value} · Expected ${check.extra}`;
+      const heading = element("h3", label);
       item.append(heading, element("p", result), element("p", `Thread ${check.tid} · Sequence ${check.seq}`));
-      const source = this.sourceNavigation.siteLink(check.site, "Open check source", item);
+      const source = site ? this.sourceNavigation.siteLink(check.site, "Open check source", item) : null;
       if (source) item.append(source);
       const picture: Picture = {
         title: `Recorded failed check${qualification}`,
-        object: site.label,
+        object: label,
         value: result,
         lanes: [{ thread: `Thread ${check.tid}`, source: `Recorded sequence ${check.seq}`,
           operations: ["Application check"], direction: "context", active: true,
@@ -240,14 +240,14 @@ export class DetectorReports {
         note: `Retained check outside the replay preview${qualification}`,
         finding: true, emphasis: true,
       };
-      this.retainedChecksList.push({ picture, heading });
+      this.retainedChecksList.set(index, { picture, heading });
       this.retainedChecks.append(item);
     }
     this.host.append(this.retainedChecks);
   }
 
   showRetainedCheck(index: number, reopen: () => void): void {
-    const entry = this.retainedChecksList[index];
+    const entry = this.retainedChecksList.get(index);
     if (!entry) return;
     this.prepareNavigation();
     this.retainedChecks.open = true;
@@ -339,7 +339,7 @@ export class DetectorReports {
     this.findingScene.dispose();
     this.sourceNavigation.set(undefined);
     this.reports = [];
-    this.retainedChecksList = [];
+    this.retainedChecksList.clear();
     this.trace = null;
     this.evidence = undefined;
     this.sourceMaps = undefined;

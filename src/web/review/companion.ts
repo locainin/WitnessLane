@@ -3,7 +3,7 @@
 // Keeps skipped and incomplete captures explicit
 
 import type { CompanionRecording } from "../../core/recording/companion";
-import { processBoundaryCoverageGap } from "../../core/coverage/process-boundary";
+import { evidenceAuthority } from "../../core/authority";
 import { detectorAccessLabels, detectorFrameLabel } from "../finding/detector/format";
 import { element } from "../display";
 import { detectorOutcomeLabel } from "./detector-outcome";
@@ -26,7 +26,7 @@ function companionLabel(companion: CompanionRecording, untrusted: boolean): stri
 export function companionView(companion: CompanionRecording): HTMLElement {
   const section = element("section");
   section.setAttribute("aria-label", "Separate ThreadSanitizer run");
-  const untrusted = "trace" in companion && processBoundaryCoverageGap(companion.trace.envelope, companion.trace);
+  const untrusted = "trace" in companion && !evidenceAuthority(companion.trace, companion.trace.envelope).processComplete;
   const label = companionLabel(companion, untrusted);
   if (!("runId" in companion)) {
     section.append(element("p", label));

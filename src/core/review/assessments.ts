@@ -3,7 +3,7 @@
 // Does not turn an empty report channel into a program-wide correctness verdict
 
 import type { AnalysisAssessment } from "./coverage";
-import { describeProcessBoundaryCoverage } from "../coverage/process-boundary";
+import { describeProcessBoundaryCoverage } from "../authority";
 
 export type ReviewAnalysis = Readonly<{
   id: string;

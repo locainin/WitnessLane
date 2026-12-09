@@ -28,7 +28,7 @@ import { CompilerInventorySchema, type CompilerInventory } from "../capture/comp
 import { decodeNativeChannel } from "../journal/records";
 import { validIndirectCallRaw } from "../evidence/indirect-calls";
 import { validRaceOrdering, validRaceOrderingCandidate, RaceOrderingSchema, type RaceOrdering } from "../race/recorded/ordering";
-import { processBoundaryCoverageGap } from "../coverage/process-boundary";
+import { evidenceAuthority } from "../authority";
 
 import { checkReports } from "./reports";
 import { checkCompilerInventory, checkMutexJournal } from "./compiler-validation";
@@ -371,7 +371,7 @@ export async function validateNativeTraceValue(input: unknown, provenance: Recor
   // Replay the saved picture before placing it on either evidence path
   if (envelope.raceOrdering) {
     const context = { ...timeline, envelope, semanticConsistency, provenance };
-    if (processBoundaryCoverageGap(envelope, context)) {
+    if (!evidenceAuthority(context, envelope).processComplete) {
       if (!validRaceOrderingCandidate(context, envelope, envelope.raceOrdering)) throw new TraceError("Invalid race ordering evidence");
       const { raceOrdering, ...remaining } = envelope;
       unqualifiedRaceOrdering = raceOrdering;

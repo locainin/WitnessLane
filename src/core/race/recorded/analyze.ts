@@ -8,7 +8,7 @@ import { orderingGraph } from "../../ordering/graph";
 import { nativeBarrierCandidates } from "../../ordering/barriers";
 import { recordedNativeRace } from "./native-model";
 import { analyzeRuntimeDataRaces } from "./runtime-race";
-import { onlyScopeStackDrops } from "../../coverage/process-boundary";
+import { onlyScopeStackDrops } from "../../authority";
 import { qualifiedStaticStorage } from "./storage";
 import { orderedAddressPairs } from "./address-pairs";
 import type { NativeRaceFinding } from "../native/model";

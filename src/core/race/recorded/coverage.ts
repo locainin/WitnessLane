@@ -2,14 +2,14 @@
 // Keeps unmodeled synchronization out of lifetime and race qualification
 
 import { isPthreadBarrierOperation, isPthreadOperation, type CompilerInventory } from "../../capture/compiler-inventory";
-import { processBoundaryCoverageGap, supervisedLaunchClosed } from "../../coverage/process-boundary";
+import { evidenceAuthority } from "../../authority";
 import type { NativeRecordingBundle } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
 
 export function closedRaceCoverageGap(trace: ValidatedTrace, inventory: CompilerInventory,
   profile: "closed-c" | "mixed-custody" = "closed-c", evidence?: NativeRecordingBundle): string | null {
   if ((!evidence && inventory.skipped.some((site) => site.operation === "process-boundary")) ||
-      (processBoundaryCoverageGap(evidence, trace) && !supervisedLaunchClosed(evidence, trace))) {
+      evidenceAuthority(trace, evidence).tier !== "closed") {
     return "A possible process boundary leaves memory and synchronization outside the recorded process unqualified.";
   }
   return raceCoverageCandidateGap(trace, inventory, profile);

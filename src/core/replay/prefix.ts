@@ -2,7 +2,7 @@
 // Kept separate from replay filters so trace indexing never forms an import cycle
 
 import type { TraceBundle, TraceEvent, ValidatedTrace } from "../trace";
-import { assessLocalWitnessAuthority, processBoundaryCoverageGap } from "../coverage/process-boundary";
+import { evidenceAuthority } from "../authority";
 import { replayQualificationCacheInputs, type ReplayQualificationInputs } from "./qualification-cache";
 
 export interface ReplayThread { id: string; context: string[]; contextUncertain: boolean; started: boolean; ended: boolean }
@@ -80,8 +80,7 @@ export function replayEvidenceQualified(trace: ValidatedTrace): boolean {
   const cached = qualifiedEvidence.get(trace);
   const inputs = replayQualificationCacheInputs(trace, cached);
   if (cached && inputs === cached) return cached.qualified;
-  const qualified = !processBoundaryCoverageGap(inputs.evidence, trace) ||
-    assessLocalWitnessAuthority(inputs.evidence, trace).qualified;
+  const qualified = evidenceAuthority(trace, inputs.evidence).admits("recorded-check") === "authoritative";
   // Only immutable validated snapshots can safely reuse the qualification decision
   if (inputs.cacheable) {
     qualifiedEvidence.set(trace, { ...inputs, qualified });

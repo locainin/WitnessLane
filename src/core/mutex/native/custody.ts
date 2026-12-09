@@ -7,7 +7,7 @@ import type { NativeRecordingBundle } from "../../recording/native";
 import { parseNativeWaitReportCycles, type NativeWaitCycle } from "../../wait/native/analysis";
 import { decodeNativeChannel, decodeNativeJournal, type NativeObservation } from "../../journal/records";
 import { matchesPthreadRecord } from "../../coverage/pthread";
-import { assessProcessBoundaryCoverage } from "../../coverage/process-boundary";
+import { evidenceAuthority } from "../../authority";
 import type { ValidatedTrace } from "../../trace";
 import { parseUnambiguousJson } from "../../recording/input";
 
@@ -127,7 +127,6 @@ export function waitReportCycleCandidates(trace: ValidatedTrace, evidence: Nativ
 
 // Presentation can show bound local cycles without granting process authority
 export function reviewWaitReportCycles(trace: ValidatedTrace, evidence: NativeRecordingBundle, raw: string): NativeWaitCycle[] {
-  const assessment = assessProcessBoundaryCoverage(evidence, trace);
-  if (assessment.reasons.includes("mismatched-recording") || assessment.reasons.includes("observed-boundary")) return [];
+  if (!evidenceAuthority(trace, evidence).bound) return [];
   return waitReportCycleCandidates(trace, evidence, raw);
 }

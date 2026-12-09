@@ -1,6 +1,7 @@
 // Owns finding navigation and the review results for one recording
 // Keeps the selected finding stable when delayed review changes the order
 
+import { assertNever } from "../../core/assert-never";
 import type { RetainedFailedCheck } from "../../core/evidence/failed-checks";
 import { qualifiedStaticStorage } from "../../core/race/recorded/storage";
 import type { CompanionRecording } from "../../core/recording/companion";
@@ -31,17 +32,24 @@ export class FindingReview {
   evidence: NativeRecordingBundle | undefined;
   checks: readonly RetainedFailedCheck[] | undefined;
   raceStorage: ReturnType<typeof qualifiedStaticStorage> | undefined;
+  private companion: CompanionRecording | undefined;
   private pending = false;
 
   constructor(private readonly actions: FindingReviewActions) {
     this.automatic = new AutomaticReview(actions.openSite);
   }
 
-  prepare(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined, checks: readonly RetainedFailedCheck[] | undefined): void {
+  get primaryTargetCount(): number {
+    return this.targets.filter((target) => target.kind !== "companion-report").length;
+  }
+
+  prepare(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined, checks: readonly RetainedFailedCheck[] | undefined,
+    companion?: CompanionRecording): void {
     this.evidence = evidence;
     this.checks = checks;
+    this.companion = companion;
     this.raceStorage = undefined;
-    this.targets = recordedTargets(trace, recordedFindings(trace, evidence, checks));
+    this.targets = recordedTargets(trace, recordedFindings(trace, evidence, checks), companion);
     const firstReport = this.targets.findIndex((finding) => finding.kind === "report" && finding.index === 0);
     this.active = firstReport < 0 ? null : firstReport;
   }
@@ -49,6 +57,7 @@ export class FindingReview {
   start(companion: CompanionRecording | undefined, provenance: "imported" | "captured"): void {
     const trace = this.actions.trace();
     if (!trace) return;
+    this.companion = companion;
     // Native diagnostics can change which finding comes first
     this.pending = true;
     this.automatic.open({ trace, evidence: this.evidence, checks: this.checks }, (result) => {
@@ -66,7 +75,7 @@ export class FindingReview {
   private applyFindings(trace: ValidatedTrace, findings: TimelineReview["findings"]): void {
     const selectedIndex = this.active;
     const previous = selectedIndex === null ? undefined : this.targets[selectedIndex];
-    this.targets = recordedTargets(trace, findings);
+    this.targets = recordedTargets(trace, findings, this.companion);
     // A report without a cycle selects its first cycle after review
     const reportIndex = previous?.kind === "report" ? previous.index : previous === undefined ? selectedIndex : null;
     const active = previous ? this.targets.findIndex((item) => sameFinding(item, previous)) : reportIndex !== null
@@ -74,26 +83,70 @@ export class FindingReview {
     this.active = active < 0 ? null : active;
   }
 
+  private reportTitle(index: number, qualification: "process-unproved" | undefined): string {
+    const report = this.evidence?.reports[index];
+    if (!report) return qualification ? "Detector report · process-unproved" : "Detector report";
+    switch (report.kind) {
+      case "data-race":
+        return qualification ? "External data race report · process-unproved" : "Reported data race";
+      case "active-wait-cycle":
+        return qualification ? "Wait cycle diagnostic · process-unproved" : "Observed wait cycle";
+      default:
+        return assertNever(report, "DetectorReport");
+    }
+  }
+
+  private describeTarget(trace: ValidatedTrace, item: FindingTarget): { readonly key: string; readonly title: () => string; readonly companion: boolean } | null {
+    switch (item.kind) {
+      case "companion-report":
+        // Separate-run reports are rendered inside AutomaticReview's dedicated companion disclosure
+        return null;
+      case "native":
+        return {
+          key: JSON.stringify([item.kind, item.finding.checkId, item.finding.id]),
+          title: () => item.finding.checkId === "data-race"
+            ? raceFindingListTitle(trace, this.evidence, item.finding, this.raceStorage ??= qualifiedStaticStorage(trace, this.evidence))
+            : `${item.finding.title}${item.qualification ? " · process-unproved" : ""}`,
+          companion: false,
+        };
+      case "report":
+        return {
+          key: JSON.stringify([item.kind, item.index, item.cycleIndex ?? 0]),
+          title: () => this.reportTitle(item.index, item.qualification),
+          companion: this.evidence?.reports[item.index]?.kind === "data-race",
+        };
+      case "retained":
+        return {
+          key: JSON.stringify([item.kind, item.index]),
+          title: () => item.qualification ? "Recorded failed check · process-unproved" : "Retained failed check",
+          companion: false,
+        };
+      case "event":
+        return {
+          key: JSON.stringify([item.kind, item.position]),
+          title: () => item.qualification ? `Recorded failed check · process-unproved · Event ${item.position}` : `Failed check · Event ${item.position}`,
+          companion: false,
+        };
+      default:
+        return assertNever(item, "FindingTarget");
+    }
+  }
+
   private updateList(trace: ValidatedTrace): void {
-    this.automatic.setFindings(this.targets.map((item) => {
-      const title = () => item.kind === "native" && item.finding.checkId === "data-race"
-        ? raceFindingListTitle(trace, this.evidence, item.finding, this.raceStorage ??= qualifiedStaticStorage(trace, this.evidence))
-        : item.kind === "native" ? `${item.finding.title}${item.qualification ? " · process-unproved" : ""}`
-        : item.kind === "report" ? (this.evidence?.reports[item.index]?.kind === "data-race"
-          ? item.qualification ? "External data race report · process-unproved" : "Reported data race"
-          : item.qualification ? "Wait cycle diagnostic · process-unproved" : "Observed wait cycle")
-        : item.kind === "retained" ? item.qualification ? "Recorded failed check · process-unproved" : "Retained failed check"
-        : item.qualification ? `Recorded failed check · process-unproved · Event ${item.position}` : `Failed check · Event ${item.position}`;
-      const companion = item.kind === "report" && this.evidence?.reports[item.index]?.kind === "data-race";
-      const identity = item.kind === "report" ? [item.kind, item.index, item.cycleIndex ?? 0]
-        : item.kind === "retained" ? [item.kind, item.index]
-        : item.kind === "event" ? [item.kind, item.position] : [item.kind, item.finding.checkId, item.finding.id];
-      return { key: JSON.stringify(identity), title, companion, open: () => {
-        if (this.actions.trace() !== trace) return;
-        const index = this.targets.indexOf(item);
-        if (index >= 0) this.actions.open(index, item);
-      } };
-    }));
+    const links = [];
+    for (const item of this.targets) {
+      const described = this.describeTarget(trace, item);
+      if (!described) continue;
+      links.push({
+        ...described,
+        open: () => {
+          if (this.actions.trace() !== trace) return;
+          const index = this.targets.indexOf(item);
+          if (index >= 0) this.actions.open(index, item);
+        },
+      });
+    }
+    this.automatic.setFindings(links);
   }
 
   private nextIndex(): number {

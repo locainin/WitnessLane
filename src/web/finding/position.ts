@@ -1,7 +1,10 @@
 // Orders replay findings and identifies their event or journal context
 // Requires the shared observation stream and exact journal identity
 
+import { assertNever } from "../../core/assert-never";
+import { evidenceAuthority } from "../../core/authority";
 import { journalReplayOrders } from "../../core/evidence/native-access-context";
+import type { CompanionRecording } from "../../core/recording/companion";
 import type { NativeRecordingBundle } from "../../core/recording/native";
 import { decodeNativeChannel } from "../../core/journal/records";
 import type { NativeFinding } from "../../core/review/check-registry";
@@ -13,44 +16,89 @@ export type FindingTarget = (
   | { kind: "report"; index: number; cycleIndex?: number }
   | { kind: "event"; position: number }
   | { kind: "native"; position?: number; finding: NativeFinding }
-  | { kind: "retained"; index: number }) & { qualification?: "process-unproved" };
+  | { kind: "retained"; index: number }
+  | { kind: "companion-report"; reportIndex: number }) & { qualification?: "process-unproved" };
 
-export function recordedTargets(trace: ValidatedTrace, findings: readonly RecordedFinding[]): FindingTarget[] {
+export function recordedTargets(trace: ValidatedTrace, findings: readonly RecordedFinding[],
+  companion?: CompanionRecording): FindingTarget[] {
   const index = traceIndex(trace);
   // A detector report already represents any native finding linked to it
   const reports = new Set(findings.flatMap((finding) => finding.kind === "detector" ? [finding.reportId] : []));
   const targets: FindingTarget[] = [];
   for (const finding of findings) {
     const qualification = "qualification" in finding && finding.qualification ? { qualification: finding.qualification } : {};
-    if (finding.kind === "detector") targets.push({ kind: "report", index: finding.index,
-      ...(finding.cycleIndex !== undefined ? { cycleIndex: finding.cycleIndex } : {}), ...qualification });
-    else if (finding.kind === "retained-check") targets.push({ kind: "retained", index: finding.index, ...qualification });
-    else if (finding.kind === "check") {
-      const position = index.eventPositions.get(finding.eventId);
-      if (position !== undefined) targets.push({ kind: "event", position, ...qualification });
-    } else if (finding.kind === "native" && !(finding.reportId && reports.has(finding.reportId))) {
-      const anchor = nativeFindingAnchor(trace, finding);
-      const position = anchor ? index.eventPositions.get(anchor.id) : undefined;
-      targets.push({ kind: "native", finding, ...qualification, ...(position !== undefined ? { position } : {}) });
+    switch (finding.kind) {
+      case "detector":
+        targets.push({ kind: "report", index: finding.index,
+          ...(finding.cycleIndex !== undefined ? { cycleIndex: finding.cycleIndex } : {}), ...qualification });
+        break;
+      case "retained-check":
+        targets.push({ kind: "retained", index: finding.index, ...qualification });
+        break;
+      case "check": {
+        const position = index.eventPositions.get(finding.eventId);
+        if (position !== undefined) targets.push({ kind: "event", position, ...qualification });
+        break;
+      }
+      case "native": {
+        if (finding.reportId && reports.has(finding.reportId)) break;
+        const anchor = nativeFindingAnchor(trace, finding);
+        const position = anchor ? index.eventPositions.get(anchor.id) : undefined;
+        targets.push({ kind: "native", finding, ...qualification, ...(position !== undefined ? { position } : {}) });
+        break;
+      }
+      default:
+        assertNever(finding, "RecordedFinding");
     }
   }
-  // Keep report and unpositioned ties in their original review order
+  if (companion && "trace" in companion) {
+    const compUntrusted = !evidenceAuthority(companion.trace, companion.trace.envelope).processComplete;
+    const compQualification = compUntrusted ? { qualification: "process-unproved" as const } : {};
+    let reportIndex = 0;
+    for (const report of companion.trace.reports) {
+      if (report.kind === "data-race") {
+        targets.push({ kind: "companion-report", reportIndex, ...compQualification });
+        reportIndex++;
+      }
+    }
+  }
+  // Keep report and unpositioned ties in their original review order; companion reports sort after primary findings
   return targets.sort((a, b) => findingOrder(a) - findingOrder(b));
 }
 
 export function sameFinding(left: FindingTarget, right: FindingTarget): boolean {
-  // A missing report cycle selects the first cycle
-  if (left.kind === "report" && right.kind === "report") return left.index === right.index &&
-    (left.cycleIndex ?? 0) === (right.cycleIndex ?? 0);
-  if (left.kind === "retained" && right.kind === "retained") return left.index === right.index;
-  if (left.kind === "event" && right.kind === "event") return left.position === right.position;
-  return left.kind === "native" && right.kind === "native" && left.finding.id === right.finding.id &&
-    left.finding.checkId === right.finding.checkId;
+  switch (left.kind) {
+    case "report":
+      // A missing report cycle selects the first cycle
+      return right.kind === "report" && left.index === right.index && (left.cycleIndex ?? 0) === (right.cycleIndex ?? 0);
+    case "retained":
+      return right.kind === "retained" && left.index === right.index;
+    case "event":
+      return right.kind === "event" && left.position === right.position;
+    case "native":
+      return right.kind === "native" && left.finding.id === right.finding.id && left.finding.checkId === right.finding.checkId;
+    case "companion-report":
+      return right.kind === "companion-report" && left.reportIndex === right.reportIndex;
+    default:
+      return assertNever(left, "FindingTarget");
+  }
 }
 
 export function findingOrder(target: FindingTarget): number {
-  if (target.kind === "report") return 0;
-  return "position" in target ? target.position ?? Number.MAX_SAFE_INTEGER : Number.MAX_SAFE_INTEGER;
+  switch (target.kind) {
+    case "report":
+      return 0;
+    case "event":
+      return target.position;
+    case "native":
+      return target.position ?? Number.MAX_SAFE_INTEGER - 1;
+    case "retained":
+      return Number.MAX_SAFE_INTEGER - 1;
+    case "companion-report":
+      return Number.MAX_SAFE_INTEGER;
+    default:
+      return assertNever(target, "FindingTarget");
+  }
 }
 
 export function nativeFindingAnchor(trace: ValidatedTrace, finding: NativeFinding): TraceEvent | undefined {

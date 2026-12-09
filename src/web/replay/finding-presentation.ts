@@ -1,6 +1,7 @@
 // Presents snapshot and journal evidence within the replay workspace
 // Keeps pane actions tied to the trace and pane that created them
 
+import { assertNever } from "../../core/assert-never";
 import type { GraphSelection } from "../../core/graph";
 import type { RetainedFailedCheck } from "../../core/evidence/failed-checks";
 import type { NativeRecordingBundle } from "../../core/recording/native";
@@ -198,22 +199,32 @@ export class FindingPresentation {
   frame(trace: ValidatedTrace, target: FindingTarget, graph: FindingGraph,
     checks: readonly RetainedFailedCheck[] | undefined, evidence: NativeRecordingBundle | undefined): void {
     const sites = this.snapshotSites();
-    if (target.kind === "native") {
-      for (const id of target.finding.siteIds ?? []) sites.push({ kind: "source", id });
-    }
-    if (target.kind === "retained") {
-      const site = checks?.[target.index]?.site;
-      if (site) sites.push({ kind: "source", id: site });
-    }
-    if (target.kind === "report" && !sites.length) {
-      const report = evidence?.reports[target.index];
-      if (report?.kind === "data-race") for (const { frames } of report.accesses) {
-        // A mapped frame supplies a source location, not an inferred replay event
-        const frame = frames.find(({ sourceId, range }) => sourceId !== null && range !== null);
-        if (!frame?.sourceId || !frame.range) continue;
-        const site = siteAtOffset(trace, frame.sourceId, frame.range.start, frame.sourceId === "original");
-        if (site) sites.push({ kind: "source", id: site.id });
+    switch (target.kind) {
+      case "native":
+        for (const id of target.finding.siteIds ?? []) sites.push({ kind: "source", id });
+        break;
+      case "retained": {
+        const site = checks?.[target.index]?.site;
+        if (site) sites.push({ kind: "source", id: site });
+        break;
       }
+      case "report":
+        if (!sites.length) {
+          const report = evidence?.reports[target.index];
+          if (report?.kind === "data-race") for (const { frames } of report.accesses) {
+            // A mapped frame supplies a source location, not an inferred replay event
+            const frame = frames.find(({ sourceId, range }) => sourceId !== null && range !== null);
+            if (!frame?.sourceId || !frame.range) continue;
+            const site = siteAtOffset(trace, frame.sourceId, frame.range.start, frame.sourceId === "original");
+            if (site) sites.push({ kind: "source", id: site.id });
+          }
+        }
+        break;
+      case "event":
+      case "companion-report":
+        break;
+      default:
+        assertNever(target, "FindingTarget");
     }
     if (sites.length) graph.select(sites[0]!, sites.slice(1));
     // A report without a verified association must not frame an unrelated cursor event

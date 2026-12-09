@@ -8,6 +8,7 @@ import { analyzeHeapEvidence, type HeapAnalysis } from "../analyze";
 import { checkOutcome, heapCheckIds, unavailable } from "../../review/check-registry";
 import type { ValidatedTrace } from "../../trace";
 import { traceIndex } from "../../trace/indexing";
+import { isWrappedHeapSite } from "../../trace/site-id";
 import { orderingGraph } from "../../ordering/graph";
 import { journalReplayOrders, nativeAccessEvidence } from "../../evidence/native-access-context";
 import { decodeNativeChannel } from "../../journal/records";
@@ -39,7 +40,9 @@ export function projectHeapEvidence(trace: ValidatedTrace, channels?: RawCapture
   let firstUnbound: string | null = null;
   const reallocLimits = new Set<string>();
   const raw = channels ?? evidence?.rawChannels ?? ("envelope" in trace ? (trace as ValidatedNativeTrace).envelope.rawChannels : undefined);
-  const graph = orderingGraph(trace, raw, evidence, { includePrivateJoins: true, includeBarriers: true, includeAtomics: true });
+  const graph = orderingGraph(trace, raw, evidence, {
+    includePrivateJoins: true, includeBarriers: true, includeAtomics: true,
+  });
   const bound = channels || evidence || "envelope" in trace ? matchedNativeHeapEvents(trace, raw?.events) : null;
   let orders = graph.anchors.size ? nativeAccessEvidence(trace, raw, evidence)?.observationOrders : undefined;
   const signaledIntact = !!raw && trace.bundle.supervisor.termination === "signaled" &&
@@ -93,7 +96,7 @@ export function projectHeapEvidence(trace: ValidatedTrace, channels?: RawCapture
     if (!event.heap && !anchors.has(event.id)) continue;
     if (event.heap && bound && !bound.has(event.id)) { firstUnbound ??= event.id; continue; }
     const mapped = event.siteId ? index.sitesById.get(event.siteId) : undefined;
-    const siteId = mapped?.original || event.siteId?.startsWith("wl-wrap-heap-") ? event.siteId : null;
+    const siteId = mapped?.original || isWrappedHeapSite(event.siteId) ? event.siteId : null;
     if (orders && order === undefined) { malformed = true; continue; }
     const head = { id: event.id, threadId: event.threadId, sequence: order?.toString() ?? event.sequence, segment, siteId };
     if (event.kind === "heapallocate") {

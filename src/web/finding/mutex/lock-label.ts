@@ -3,6 +3,7 @@
 
 import type { ValidatedTrace } from "../../../core/trace";
 import { traceIndex } from "../../../core/trace/indexing";
+import { isWrappedSite } from "../../../core/trace/site-id";
 import { svgElement } from "../../display";
 import { siteExcerpt } from "../../source/excerpt";
 import { threadToken } from "../../visual-encoding";
@@ -24,7 +25,7 @@ export function extractLockName(trace: ValidatedTrace, siteIds: readonly string[
   const sites = traceIndex(trace).sitesById;
   for (const id of siteIds) {
     const site = sites.get(id);
-    if (!site || site.id.startsWith("wl-wrap-")) continue;
+    if (!site || isWrappedSite(site.id)) continue;
     const excerpt = siteExcerpt(trace.bundle, site);
     const rust = RUST_LOCK_PATTERN.exec(excerpt);
     if (rust?.[1]) return rust[1];
@@ -43,7 +44,7 @@ export { formatHexAddress } from "../../display";
 export function siteLineLabel(trace: ValidatedTrace, siteId: string): { short: string; full: string; excerpt: string; available: boolean } {
   const site = traceIndex(trace).sitesById.get(siteId);
   if (!site) return { short: "line ?", full: "Source unavailable", excerpt: "", available: false };
-  if (site.id.startsWith("wl-wrap-")) {
+  if (isWrappedSite(site.id)) {
     return { short: "runtime", full: `Runtime interposition (${site.label})`, excerpt: "", available: false };
   }
   const source = site.original ?? site;

@@ -1,9 +1,10 @@
 // Reads the recorded source span without copying an entire function into a label
 import type { TraceBundle } from "../../core/trace";
+import { isWrappedSite } from "../../core/trace/site-id";
 import { splitsUnicodeCharacter } from "../../core/text";
 
 export function siteExcerpt(bundle: TraceBundle, site: TraceBundle["siteMap"][number]): string {
-  if (site.id.startsWith("wl-wrap-")) return `Runtime interposition (${site.label})`;
+  if (isWrappedSite(site.id)) return `Runtime interposition (${site.label})`;
   const { sourceId, range } = site.original ?? site;
   const text = bundle.sources.find((source) => source.id === sourceId)?.text;
   if (!text) return "";

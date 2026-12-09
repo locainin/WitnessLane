@@ -22,6 +22,7 @@ fn track_build_inputs() {
         "vendor/tree-sitter",
         "vendor/build-inputs",
         "native/recorder",
+        "native/launcher",
         "native/loader-audit/observer.c",
         "native/rust-runtime",
         "native/generic",

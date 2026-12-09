@@ -334,10 +334,12 @@ static void live_alloc_insert_sized(uint64_t address, uint64_t size, uint64_t th
         }
         if (entry->state == 2U && entry->address == 0U && tombstone == LIVE_ALLOC_CAPACITY) tombstone = index;
     }
+    int evicted_live_tombstone = 0;
     if (tombstone >= LIVE_ALLOC_CAPACITY && empty >= LIVE_ALLOC_CAPACITY) {
         for (size_t offset = 0; offset < LIVE_ALLOC_CAPACITY; ++offset) {
             size_t index = (start + offset) & (LIVE_ALLOC_CAPACITY - 1U);
             if (live_allocs[index].state == 2U) {
+                if (live_allocs[index].address != 0U) evicted_live_tombstone = 1;
                 bloom_remove_locked(&live_allocs[index]);
                 tombstone = index;
                 break;
@@ -351,7 +353,7 @@ static void live_alloc_insert_sized(uint64_t address, uint64_t size, uint64_t th
         live_allocs[target] = (struct live_alloc_entry){ address, size, thread, sequence, domain, 1U, 0U, 0U };
     }
     live_alloc_release();
-    if (overflowed) witness_record_dropped();
+    if (overflowed || evicted_live_tombstone) witness_record_dropped();
 }
 
 static int live_alloc_take_inner(uint64_t address, int allow_freed, uint64_t *thread_out, uint64_t *sequence_out,
@@ -490,7 +492,7 @@ static int quarantine_try_hold(void *ptr, size_t size) {
 #else
     if (!ptr || size == 0 || size > HEAP_QUARANTINE_MAX_CHUNK) return 0;
     uint64_t addr = (uint64_t)(uintptr_t)ptr;
-    void *evicted_ptrs[8];
+    void *evicted_ptrs[64];
     size_t evicted_count = 0;
     live_alloc_acquire();
     // Mark the shadow entry quarantined so double-frees never duplicate or corrupt the ring
@@ -510,7 +512,7 @@ static int quarantine_try_hold(void *ptr, size_t size) {
     }
     while ((quarantine_count >= HEAP_QUARANTINE_LIMIT ||
             quarantine_bytes + size > HEAP_QUARANTINE_MAX_BYTES) &&
-           quarantine_count > 0 && evicted_count < 8) {
+           quarantine_count > 0 && evicted_count < 64) {
         struct quarantine_slot old = quarantine_ring[quarantine_head];
         quarantine_head = (quarantine_head + 1U) % HEAP_QUARANTINE_LIMIT;
         --quarantine_count;
@@ -1247,6 +1249,7 @@ void __wl_record_memrange(uint32_t kind, uint32_t id, uint64_t address, uint64_t
     int saved_errno = errno;
     if (!address || !length || !witness_probe_enter()) { errno = saved_errno; return; }
     uint32_t clamped = length > 4096U ? 4096U : (uint32_t)length;
+    if (length > 4096U) witness_record_dropped();
     char site[64];
     char lang = id >= 2000000 ? 'r' : 'c';
     const char *operation = kind == 4 ? "read" : "write";

@@ -2,7 +2,7 @@
 // Applies selected focus and collects the compiler inventory
 // Links the target with the selected observation profile
 
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { CompilerInventory } from "../../../src/core/capture/compiler-inventory";
 import { BuildFailure, buildCommand, type BuildContext } from "../build/command";
@@ -178,53 +178,7 @@ async function link(context: BuildContext, units: SourceUnits, tools: CompilerTo
       ...(tools.profile === "observe-tsan" ? ["-fsanitize=thread"] : []), "-o", output]);
   } else {
     const launcher = join(context.scratch, "observer-launcher.rs");
-    const launcherAlloc = metadata ? "" : [
-      "struct __WitnessLaneGlobalAlloc;",
-      "unsafe extern \"C\" {",
-      "    fn __wl_rust_untracked_alloc_sized(address: u64, size: u64);",
-      "    fn __wl_rust_untracked_dealloc(address: u64);",
-      "    fn __wl_rust_alloc_guard_enter();",
-      "    fn __wl_rust_alloc_guard_leave();",
-      "    fn __wl_rust_quarantine_dealloc(address: u64, size: u64) -> i32;",
-      "}",
-      "unsafe impl std::alloc::GlobalAlloc for __WitnessLaneGlobalAlloc {",
-      "    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {",
-      "        unsafe { __wl_rust_alloc_guard_enter(); }",
-      "        let ptr = unsafe { std::alloc::System.alloc(layout) };",
-      "        unsafe { __wl_rust_alloc_guard_leave(); }",
-      "        if !ptr.is_null() { unsafe { __wl_rust_untracked_alloc_sized(ptr as usize as u64, layout.size() as u64); } }",
-      "        ptr",
-      "    }",
-      "    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {",
-      "        unsafe { __wl_rust_alloc_guard_enter(); }",
-      "        let ptr = unsafe { std::alloc::System.alloc_zeroed(layout) };",
-      "        unsafe { __wl_rust_alloc_guard_leave(); }",
-      "        if !ptr.is_null() { unsafe { __wl_rust_untracked_alloc_sized(ptr as usize as u64, layout.size() as u64); } }",
-      "        ptr",
-      "    }",
-      "    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {",
-      "        if !ptr.is_null() { unsafe { __wl_rust_untracked_dealloc(ptr as usize as u64); } }",
-      "        unsafe { __wl_rust_alloc_guard_enter(); }",
-      "        let next = unsafe { std::alloc::System.realloc(ptr, layout, new_size) };",
-      "        unsafe { __wl_rust_alloc_guard_leave(); }",
-      "        if !next.is_null() { unsafe { __wl_rust_untracked_alloc_sized(next as usize as u64, new_size as u64); } }",
-      "        next",
-      "    }",
-      "    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {",
-      "        if !ptr.is_null() {",
-      "            if unsafe { __wl_rust_quarantine_dealloc(ptr as usize as u64, layout.size() as u64) } != 0 {",
-      "                return;",
-      "            }",
-      "        }",
-      "        unsafe { __wl_rust_alloc_guard_enter(); }",
-      "        unsafe { std::alloc::System.dealloc(ptr, layout) };",
-      "        unsafe { __wl_rust_alloc_guard_leave(); }",
-      "    }",
-      "}",
-      "#[global_allocator]",
-      "static __WITNESSLANE_GLOBAL_ALLOC: __WitnessLaneGlobalAlloc = __WitnessLaneGlobalAlloc;",
-      "",
-    ].join("\n");
+    const launcherAlloc = metadata ? "" : await readFile(resolve(import.meta.dir, "../../../native/launcher/global_alloc.rs"), "utf8");
     await writeFile(launcher, `#![no_main]\nextern crate witness_runtime;\n${metadata ? "extern crate witness_compiler;\n" : ""}${launcherAlloc}`,
       { flag: "wx", mode: 0o644 });
     // Pre-link keeps recorder setup ahead of authored preinitializers and places

@@ -282,12 +282,27 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
     const DILocation *location = instruction->getDebugLoc().get();
     instrumentRustAllocatorScope(function, call, location, config, hooks, heapState.rustAllocator,
       emitter, allocatorLocations, rustAllocSlot, rustAllocActive, rustAllocUnwinds);
-    if (location && !config.sourceMatches(location->getFile()) && config.isRust) {
-      // Rust inlines core/std memory operations (ptr, slice, cell, atomic, volatile) through library files
-      if (isa<LoadInst>(instruction) || isa<StoreInst>(instruction) || isa<MemIntrinsic>(instruction) ||
-          isa<AtomicRMWInst>(instruction) || isa<AtomicCmpXchgInst>(instruction) || isa<FenceInst>(instruction) ||
-          wrappedVolatile) {
-        while (location && !config.sourceMatches(location->getFile())) location = location->getInlinedAt();
+    if (location && !config.sourceMatches(location->getFile())) {
+      const bool rustInlinedMemory = config.isRust && (
+        isa<LoadInst>(instruction) || isa<StoreInst>(instruction) || isa<MemIntrinsic>(instruction) ||
+        isa<AtomicRMWInst>(instruction) || isa<AtomicCmpXchgInst>(instruction) || isa<FenceInst>(instruction) ||
+        wrappedVolatile);
+      const bool rustInlinedIndirect = config.isRust && call && (isa<CallInst>(call) || isa<InvokeInst>(call)) &&
+        !call->getCalledFunction() && !isa<InlineAsm>(call->getCalledOperand()) &&
+        !isa<Function>(call->getCalledOperand()->stripPointerCasts());
+      Function *directTarget = call ? call->getCalledFunction() : nullptr;
+      const bool inlinedDynamicLoad = directTarget && directTarget->isDeclaration() &&
+        (directTarget->getName() == "dlopen" || directTarget->getName() == "dlmopen");
+      if (rustInlinedMemory || rustInlinedIndirect || inlinedDynamicLoad) {
+        const DILocation *walked = location;
+        while (walked && !config.sourceMatches(walked->getFile())) walked = walked->getInlinedAt();
+        if (walked && config.sourceMatches(walked->getFile())) {
+          location = walked;
+        } else if (rustInlinedIndirect) {
+          // Never silently drop an inlined Rust indirect call inside an authored function
+          emitter.skip(function, location->getLine(), location->getColumn(), "rust-indirect-call", "unknown-call-target");
+          continue;
+        }
       }
     }
     if (!location || !config.sourceMatches(location->getFile())) continue;

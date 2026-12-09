@@ -329,15 +329,28 @@ pub fn detector_observation_lines(
     Some(lines)
 }
 
+fn invalid_summary_output(detail: &str, verbose: bool) -> ReviewOutput {
+    if verbose {
+        eprintln!("wl: invalid review summary: {detail}");
+    }
+    ReviewOutput {
+        lines: vec!["Automatic review unavailable: invalid review summary.".to_owned()],
+        has_finding: None,
+    }
+}
+
 pub fn review_output_for_terminal(value: &Value, detector: &str, verbose: bool) -> ReviewOutput {
-    let Some(summary) = Summary::deserialize(value)
-        .ok()
-        .filter(|summary| summary.valid() && summary.detector_consistent(detector))
-    else {
-        return ReviewOutput {
-            lines: vec!["Automatic review unavailable: invalid review summary.".to_owned()],
-            has_finding: None,
-        };
+    let summary = match Summary::deserialize(value) {
+        Ok(summary) if summary.valid() && summary.detector_consistent(detector) => summary,
+        Ok(summary) => {
+            let reason = if summary.valid() {
+                "detector counts inconsistent with profile."
+            } else {
+                "summary invariants failed."
+            };
+            return invalid_summary_output(reason, verbose);
+        }
+        Err(error) => return invalid_summary_output(&error.to_string(), verbose),
     };
     let process_unproved = summary.process_status == ProcessStatus::Incomplete;
     let authoritative_independent: u64 =

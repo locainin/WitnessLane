@@ -10,6 +10,7 @@ import { qualifiedStaticStorage } from "../../../core/race/recorded/storage";
 import type { NativeFinding } from "../../../core/review/check-registry";
 import type { TraceEvent, ValidatedTrace } from "../../../core/trace";
 import { traceIndex } from "../../../core/trace/indexing";
+import { isWrappedHeapSite, isWrappedSite } from "../../../core/trace/site-id";
 import { boundedText, element, formatHexAddress, threadNativeIdMap } from "../../display";
 import { eventName } from "../../event-display";
 import { recordedCallContext } from "../../recorded/call-context";
@@ -152,7 +153,7 @@ function buildVisuals(
     const executing = context?.executing?.name ?? compSite?.functionName ?? "Recorded operation";
     const parent = context?.parent?.name ?? (context?.parentUnknown ? "Parent unavailable" : null);
     const callChain = parent ? `${boundedText(parent, 128)} → ${boundedText(executing, 128)}` : boundedText(executing, 128);
-    const isWrap = Boolean(site?.id.startsWith("wl-wrap-"));
+    const isWrap = isWrappedSite(site?.id);
     const sourceSpan = site ? (site.original ?? site) : null;
     const lineFull = isWrap
       ? `Runtime interposition (${site!.label})`
@@ -217,7 +218,7 @@ export function raceFindingView(trace: ValidatedTrace, evidence: NativeRecording
   const symbol = overlap && qualifiedSymbol(events, evidence, effectiveStorage);
   const isHeap = events.some((event) => {
     const comp = compilerSite(evidence, event);
-    return event.siteId?.startsWith("wl-wrap-heap-") || comp?.kind === "heapaccess";
+    return isWrappedHeapSite(event.siteId) || comp?.kind === "heapaccess";
   });
   let minAddr: bigint | null = null;
   let maxEnd: bigint | null = null;

@@ -6,6 +6,7 @@ import type { NativeFinding } from "../../core/review/check-registry";
 import type { HeapFindingReason } from "../../core/heap/evidence";
 import type { TraceEvent, ValidatedTrace } from "../../core/trace";
 import { traceIndex } from "../../core/trace/indexing";
+import { isWrappedSite } from "../../core/trace/site-id";
 import { eventName } from "../event-display";
 import { nativeFindingAnchor } from "./position";
 import type { Picture } from "../interaction/picture";
@@ -15,7 +16,7 @@ import { formatHexAddress } from "../display";
 
 function siteLocation(site: ValidatedTrace["bundle"]["siteMap"][number] | undefined): string {
   if (!site) return "Source unavailable";
-  if (site.id.startsWith("wl-wrap-")) return "Runtime interposition";
+  if (isWrappedSite(site.id)) return "Runtime interposition";
   return `${site.original ? "Original" : "Recorded"} line ${(site.original ?? site).range.startLine}`;
 }
 
@@ -82,7 +83,7 @@ export function nativeFindingPicture(trace: ValidatedTrace, finding: NativeFindi
           : event.id === detail.attemptEventId ? finding.checkId === "double-free" ? "Second release attempt · " : "Invalid attempt · "
           : finding.checkId === "double-free" && event.kind === "heapfreecomplete" && event.heap && "attemptId" in event.heap &&
             event.heap.attemptId === detail.releaseEventId && event.heap.released !== false ? "First release completed · " : "";
-        const isWrap = !!site?.id.startsWith("wl-wrap-");
+        const isWrap = isWrappedSite(site?.id);
         let opRole: "allocate" | "release" | "complete" | "violation" | undefined;
         let roleBadge: string | undefined;
         if (detail?.kind === "allocation") {

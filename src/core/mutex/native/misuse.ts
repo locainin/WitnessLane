@@ -4,6 +4,7 @@
 
 import { inspectNativeObservations, isLockAttempt, rejectsForeignUnlock,
   type NativeJournal, type NativeLockMode, type NativeObservation } from "../../journal/records";
+import { MISUSE_MAX_BFS_VISITS } from "../../limits";
 import { freezeSnapshot } from "../../trace/snapshot";
 
 type MutexRecord = Extract<NativeObservation, { lockId: string }>;
@@ -87,18 +88,21 @@ function buildThreadOrderEdges(records: readonly NativeObservation[], invalidThr
   return edges;
 }
 
+type OrderRelation = "ordered" | "unordered" | "unknown";
+
 function happensBefore(earlierTid: string, earlierSeq: bigint, laterTid: string, laterSeq: bigint,
-  edges: readonly ThreadOrderEdge[]): boolean {
-  if (earlierTid === laterTid) return earlierSeq < laterSeq;
-  if (!edges.length) return false;
-  // BFS over bounded thread create/join handoff edges
+  edges: readonly ThreadOrderEdge[]): OrderRelation {
+  if (earlierTid === laterTid) return earlierSeq < laterSeq ? "ordered" : "unordered";
+  if (!edges.length) return "unordered";
+  // BFS over bounded thread create/join handoff edges; never silently conflate budget exhaustion with unordered
   const best = new Map<string, bigint>([[earlierTid, earlierSeq]]);
   const queue: Array<{ tid: string; seq: bigint }> = [{ tid: earlierTid, seq: earlierSeq }];
-  for (let i = 0; i < queue.length && i < 4096; i++) {
+  for (let i = 0; i < queue.length; i++) {
+    if (i >= MISUSE_MAX_BFS_VISITS) return "unknown";
     const current = queue[i]!;
     for (const edge of edges) {
       if (edge.fromTid !== current.tid || current.seq >= edge.fromSeq) continue;
-      if (edge.toTid === laterTid && edge.toSeq < laterSeq) return true;
+      if (edge.toTid === laterTid && edge.toSeq < laterSeq) return "ordered";
       const seen = best.get(edge.toTid);
       if (seen === undefined || edge.toSeq < seen) {
         best.set(edge.toTid, edge.toSeq);
@@ -106,15 +110,17 @@ function happensBefore(earlierTid: string, earlierSeq: bigint, laterTid: string,
       }
     }
   }
-  return false;
+  return "unordered";
 }
 
-function priorDestruction(item: MutexRecord, state: LockState, threadEdges: readonly ThreadOrderEdge[]): MutexRecord | null {
+function priorDestruction(item: MutexRecord, state: LockState, threadEdges: readonly ThreadOrderEdge[],
+  budgetExceeded: { value: boolean }): MutexRecord | null {
   const itemSeq = BigInt(item.seq);
   for (const destroyed of state.destructions) {
-    if (destroyed !== item && happensBefore(destroyed.tid, BigInt(destroyed.seq), item.tid, itemSeq, threadEdges)) {
-      return destroyed;
-    }
+    if (destroyed === item) continue;
+    const rel = happensBefore(destroyed.tid, BigInt(destroyed.seq), item.tid, itemSeq, threadEdges);
+    if (rel === "ordered") return destroyed;
+    if (rel === "unknown") budgetExceeded.value = true;
   }
   return null;
 }
@@ -243,6 +249,7 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
   const requests = new Map<string, MutexRecord>();
   const held = new Set<string>();
   const threadEdges = buildThreadOrderEdges(records, invalidThreads);
+  const budgetExceeded = { value: false };
   const findings: MutexMisuseFinding[] = [];
   let evaluatedOperations = completedOperations;
   for (const item of records) {
@@ -251,7 +258,7 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
     const thread = `${item.pid}:${item.tid}`;
     const ownership = `${thread}:${item.lockId}`;
     if (!state || state.ambiguous || invalidThreads.has(thread) || invalidThreads.has(`${state.created.pid}:${state.created.tid}`)) continue;
-    const destroyed = priorDestruction(item, state, threadEdges);
+    const destroyed = priorDestruction(item, state, threadEdges, budgetExceeded);
     const postDestroy = destroyed !== null;
     // Both sites must name compiler-qualified static storage before reusing a lifetime
     const closedLifetime = destroyed !== null && options.closedLifetimes?.has(destroyed.site) &&
@@ -311,5 +318,7 @@ export function analyzeMutexJournal(decoded: NativeJournal, options: {
     }
   }
   return finish({ status: "incomplete", findings, evaluatedOperations,
-    reason: [decoded.reason, "Mutex lifecycle, unsupported operations, and unobserved synchronization are not fully covered."].filter(Boolean).join(" ") });
+    reason: [decoded.reason,
+      budgetExceeded.value ? "The thread-ordering search budget was reached while checking post-destruction mutex ordering." : null,
+      "Mutex lifecycle, unsupported operations, and unobserved synchronization are not fully covered."].filter(Boolean).join(" ") });
 }

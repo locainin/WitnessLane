@@ -7,7 +7,7 @@ import { orderedAddressPairs } from "../../../src/core/race/recorded/address-pai
 import { analyzeRecordedDataRaces } from "../../../src/core/race/recorded/analyze";
 import { raceCoverageCandidateGap } from "../../../src/core/race/recorded/coverage";
 import { buildRaceOrdering, raceOrderingCandidate } from "../../../src/core/race/recorded/ordering";
-import { raceQualificationCandidate, recordedRaceQualification } from "../../../src/core/race/recorded/qualification";
+import { raceQualificationCandidate, recordedRaceQualification } from "../../fixtures/qualification/race";
 import { analyzeRuntimeDataRaces } from "../../../src/core/race/recorded/runtime-race";
 import { qualifiedStaticStorage, staticStorageCandidates } from "../../../src/core/race/recorded/storage";
 import { readRecording } from "../../../src/core/recording/index";

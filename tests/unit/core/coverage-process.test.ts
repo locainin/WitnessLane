@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test";
 import type { CompilerInventory } from "../../../src/core/capture/compiler-inventory";
 import { detectorStatus } from "../../../src/core/coverage/detector";
 import { assessLocalWitnessAuthority, assessProcessBoundaryCoverage, processBoundaryCoverageGap, supervisedLaunchClosed } from "../../../src/core/coverage/process-boundary";
-import { recordedHeapQualification } from "../../../src/core/heap/recorded/qualification";
+import { recordedHeapQualification } from "../../fixtures/qualification/heap";
 import { closedRaceCoverageGap } from "../../../src/core/race/recorded/coverage";
 import { readRecording } from "../../../src/core/recording/index";
 import { replay } from "../../../src/core/replay/index";

@@ -1,19 +1,19 @@
 // Binds frozen wait edges to source operations and their observed mutex lifetime
 // Keeps positive cycles separate while collecting independently sampled control edges
 
-import { compilerSiteId, isPthreadOperation, isRustMutexOperation, type CompilerSite } from "../../../capture/compiler-inventory";
-import { moduleCoverage } from "../../../coverage/module";
-import { journalReplayOrders } from "../../../evidence/native-access-context";
-import { pthreadMutexCustodyFailures } from "../../native/custody";
-import { parseNativeWaitReportCycles, type NativeWaitCycle, type NativeWaitEdge } from "../../../wait/native/analysis";
-import { decodeNativeChannel, decodeNativeJournal, type NativeObservation } from "../../../journal/records";
-import { evidenceAuthority } from "../../../authority";
-import { cPreflightQualified } from "../../../coverage/c-preflight";
+import { compilerSiteId, isPthreadOperation, isRustMutexOperation, type CompilerSite } from "../../../../src/core/capture/compiler-inventory";
+import { moduleCoverage } from "../../../../src/core/coverage/module";
+import { journalReplayOrders } from "../../../../src/core/evidence/native-access-context";
+import { pthreadMutexCustodyFailures } from "../../../../src/core/mutex/native/custody";
+import { parseNativeWaitReportCycles, type NativeWaitCycle, type NativeWaitEdge } from "../../../../src/core/wait/native/analysis";
+import { decodeNativeChannel, decodeNativeJournal, type NativeObservation } from "../../../../src/core/journal/records";
+import { evidenceAuthority } from "../../../../src/core/authority";
+import { cPreflightQualified } from "../../../../src/core/coverage/c-preflight";
 import { mappedBoundary, providerReceipt } from "./evidence";
-import { assessRetainedNativeWaitSample } from "../../../recording/native";
-import type { NativeRecordingBundle, ValidatedNativeTrace } from "../../../recording/native";
-import type { ValidatedTrace } from "../../../trace";
-import { parseUnambiguousJson } from "../../../recording/input";
+import { assessRetainedNativeWaitSample } from "../../../../src/core/recording/native";
+import type { NativeRecordingBundle, ValidatedNativeTrace } from "../../../../src/core/recording/native";
+import type { ValidatedTrace } from "../../../../src/core/trace";
+import { parseUnambiguousJson } from "../../../../src/core/recording/input";
 
 type MutexSite = Extract<CompilerSite, { kind: "pthread" | "rust-mutex" }>;
 type Creation = Extract<NativeObservation, { kind: "lock-created" }>;

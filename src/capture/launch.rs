@@ -16,7 +16,7 @@ pub(super) fn plan(
     directory: &Path,
 ) -> io::Result<Option<Plan>> {
     let identity = match prelaunch::interpreter_identity(program) {
-        Ok(Some(identity)) if prelaunch::trusted_interpreter(&identity) => identity,
+        Ok(Some(identity)) if prelaunch::trusted_launch_interpreter(&identity) => identity,
         _ => return Ok(None),
     };
     let environment: Vec<(OsString, OsString)> = command

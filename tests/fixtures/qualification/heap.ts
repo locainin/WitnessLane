@@ -1,14 +1,14 @@
 // Identifies the heap operations actually evaluated in a retained native recording
 // Cross-run keys use source and compiler semantics instead of addresses or event IDs
 
-import { compilerSiteId, type CompilerSite } from "../../capture/compiler-inventory";
-import type { HeapAnalysis, HeapEvaluation } from "../analyze";
-import type { HeapAllocation, HeapEvidence, HeapEvent, HeapRuleId } from "../evidence";
-import { projectHeapEvidence, type HeapProjection } from "./projection";
-import type { NativeRecordingBundle, RecordedSourceMap, ValidatedNativeTrace } from "../../recording/native";
-import type { ValidatedTrace } from "../../trace";
-import { cPreflightQualified } from "../../coverage/c-preflight";
-import { evidenceAuthority } from "../../authority";
+import { compilerSiteId, type CompilerSite } from "../../../src/core/capture/compiler-inventory";
+import type { HeapAnalysis, HeapEvaluation } from "../../../src/core/heap/analyze";
+import type { HeapAllocation, HeapEvidence, HeapEvent, HeapRuleId } from "../../../src/core/heap/evidence";
+import { projectHeapEvidence, type HeapProjection } from "../../../src/core/heap/recorded/projection";
+import type { NativeRecordingBundle, RecordedSourceMap, ValidatedNativeTrace } from "../../../src/core/recording/native";
+import type { ValidatedTrace } from "../../../src/core/trace";
+import { cPreflightQualified } from "../../../src/core/coverage/c-preflight";
+import { evidenceAuthority } from "../../../src/core/authority";
 
 type Language = "c" | "rust";
 interface SourceIdentity { readonly id: string; readonly sha256: string }

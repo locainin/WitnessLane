@@ -8,8 +8,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nativeObservationSchema } from "../../../src/core/journal/records";
-import { providerReceipt } from "../../../src/core/mutex/recorded/qualification/evidence";
-import { recordedMutexOperationCandidates, recordedMutexQualification } from "../../../src/core/mutex/recorded/qualification/operations";
+import { providerReceipt } from "../../fixtures/qualification/mutex/evidence";
+import { recordedMutexOperationCandidates, recordedMutexQualification } from "../../fixtures/qualification/mutex/operations";
 import { captureQualification } from "../../fixtures/tools/qualification/capture";
 
 describe("Libc provider matrix", () => {

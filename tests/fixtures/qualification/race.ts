@@ -1,14 +1,14 @@
 // Describes the exact compiler/storage pairs assessed by native race analysis
 // Lets release qualification match a faulty run to the same ordered control
 
-import { compilerSiteId, type CompilerSite } from "../../capture/compiler-inventory";
-import { cPreflightQualified } from "../../coverage/c-preflight";
-import type { NativeAccess, NativeRaceInput } from "../native/model";
-import type { NativeThreadHandoff } from "../../thread/native/handoffs";
-import { raceQualificationEvidence, type RaceQualificationCandidates } from "./qualification-evidence";
-import { recordedNativeRaceModel } from "./native-model";
-import type { NativeRecordingBundle, ValidatedNativeTrace } from "../../recording/native";
-import type { TraceBundle, ValidatedTrace } from "../../trace";
+import { compilerSiteId, type CompilerSite } from "../../../src/core/capture/compiler-inventory";
+import { cPreflightQualified } from "../../../src/core/coverage/c-preflight";
+import type { NativeAccess, NativeRaceInput } from "../../../src/core/race/native/model";
+import type { NativeThreadHandoff } from "../../../src/core/thread/native/handoffs";
+import { raceQualificationEvidence, type RaceQualificationCandidates } from "./race-evidence";
+import { recordedNativeRaceModel } from "../../../src/core/race/recorded/native-model";
+import type { NativeRecordingBundle, ValidatedNativeTrace } from "../../../src/core/recording/native";
+import type { TraceBundle, ValidatedTrace } from "../../../src/core/trace";
 
 type TraceSite = TraceBundle["siteMap"][number];
 type RaceQualificationCandidate = RaceQualificationCandidates & { readonly binding: {

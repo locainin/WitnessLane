@@ -19,16 +19,11 @@ import { threadToken } from "../../visual-encoding";
 import { createRaceConflictDiagram, type RaceAccessVisual } from "./conflict-diagram";
 import { raceOrderView } from "./order";
 
-interface RaceAccess { readonly event: TraceEvent; readonly label: string }
-interface RaceModel {
-  readonly title: string;
-  readonly accesses: readonly RaceAccess[];
-  readonly overlap: { readonly start: bigint; readonly end: bigint } | null;
-}
+type ByteOverlap = { readonly start: bigint; readonly end: bigint };
 
 type Storage = ReadonlyMap<string, string>;
 
-function sharedRange(events: readonly TraceEvent[], expected: number): RaceModel["overlap"] {
+function sharedRange(events: readonly TraceEvent[], expected: number): ByteOverlap | null {
   if (expected !== 2 || events.length !== 2 || events[0]!.threadId === events[1]!.threadId) return null;
   const first = addressRangeForObservation(events[0]!);
   const second = addressRangeForObservation(events[1]!);
@@ -51,19 +46,8 @@ function qualifiedSymbol(events: readonly TraceEvent[], evidence: NativeRecordin
   return site && "storage" in site && site.storage ? site.storage.symbol : null;
 }
 
-function accessLabel(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined, event: TraceEvent): string {
-  const index = traceIndex(trace);
-  const site = index.sitesById.get(event.siteId ?? "");
-  const context = recordedCallContext({ trace }, event);
-  const executing = context?.executing?.name ?? compilerSite(evidence, event)?.functionName ?? "Recorded operation";
-  const parent = context?.parent?.name ?? (context?.parentUnknown ? "Parent unavailable" : null);
-  const operation = parent ? `${boundedText(parent, 512)} → ${boundedText(executing, 512)}` : boundedText(executing, 512);
-  const location = site ? `${site.original ? "original" : "recorded"} line ${(site.original ?? site).range.startLine}` : "source unavailable";
-  return `${eventName(event)} · ${operation} · ${location}`;
-}
-
 function raceSummary(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined,
-  finding: NativeFinding, storage?: Storage): { title: string; events: TraceEvent[]; overlap: RaceModel["overlap"] } {
+  finding: NativeFinding, storage?: Storage): { title: string; events: TraceEvent[]; overlap: ByteOverlap | null } {
   const index = traceIndex(trace);
   const events = finding.eventIds.flatMap((id) => {
     const event = index.eventsById.get(id);
@@ -75,12 +59,6 @@ function raceSummary(trace: ValidatedTrace, evidence: NativeRecordingBundle | un
   const bytes = overlap && overlap.end - overlap.start;
   const extent = bytes ? `${bytes} overlapping ${bytes === 1n ? "byte" : "bytes"}` : "overlap unavailable";
   return { title: `Data race${subject} · ${extent}`, overlap, events };
-}
-
-export function raceFindingModel(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined,
-  finding: NativeFinding, storage?: Storage): RaceModel {
-  const { title, overlap, events } = raceSummary(trace, evidence, finding, storage);
-  return { title, overlap, accesses: events.map((event) => ({ event, label: accessLabel(trace, evidence, event) })) };
 }
 
 function creatorThreadName(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined, nativeId: string): string | null {
@@ -193,7 +171,7 @@ function buildVisuals(
   });
 }
 
-function buildHeaderBadge(visuals: readonly RaceAccessVisual[], overlap: RaceModel["overlap"], processUnproved: boolean): string {
+function buildHeaderBadge(visuals: readonly RaceAccessVisual[], overlap: ByteOverlap | null, processUnproved: boolean): string {
   if (processUnproved) return "Diagnostic · process-unproved";
   const modes = visuals.slice(0, 2).map((item) => (item.isWrite ? "WRITE" : "READ")).join(" ↔ ");
   const addr = overlap ? formatHexAddress(overlap.start) : visuals[0]?.startAddress !== null && visuals[0]?.startAddress !== undefined

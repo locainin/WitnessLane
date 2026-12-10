@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { matchedNativeHeapEvents } from "../../../src/core/heap/recorded/binding";
 import { heapChecks } from "../../../src/core/heap/recorded/checks";
-import { recordedHeapOperationCandidates, recordedHeapQualification } from "../../../src/core/heap/recorded/qualification";
+import { recordedHeapOperationCandidates, recordedHeapQualification } from "../../fixtures/qualification/heap";
 import { readRecording } from "../../../src/core/recording/index";
 import { replay, visibleEvents } from "../../../src/core/replay/index";
 import { reviewRecording, reviewTimeline } from "../../../src/core/review/recording";

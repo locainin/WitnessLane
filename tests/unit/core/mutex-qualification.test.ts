@@ -1,12 +1,12 @@
 // What: Tests recorded deadlock, mutex operation, provider receipt, and source boundary qualification.
-// Why: Protects src/core/mutex/recorded/qualification/* invariants without external services.
+// Why: Protects mutex qualification fixture invariants without external services.
 // Expected: Qualified cycles and operations match controls; damaged, unproved, or ambiguous evidence fails closed.
 
 import { describe, expect, test } from "bun:test";
 import { recordedMutexJournalAnalysis } from "../../../src/core/mutex/recorded/journal";
-import { recordedDeadlockCandidates, recordedDeadlockQualification } from "../../../src/core/mutex/recorded/qualification/deadlock";
-import { mappedBoundary, providerReceipt } from "../../../src/core/mutex/recorded/qualification/evidence";
-import { recordedMutexOperationCandidates, recordedMutexQualification } from "../../../src/core/mutex/recorded/qualification/operations";
+import { recordedDeadlockCandidates, recordedDeadlockQualification } from "../../fixtures/qualification/mutex/deadlock";
+import { mappedBoundary, providerReceipt } from "../../fixtures/qualification/mutex/evidence";
+import { recordedMutexOperationCandidates, recordedMutexQualification } from "../../fixtures/qualification/mutex/operations";
 import { readRecording } from "../../../src/core/recording/index";
 import { type RecordedSourceMap, assessRetainedNativeWaitSample } from "../../../src/core/recording/native";
 import { recordedSystemChecks } from "../../../src/core/review/checks";

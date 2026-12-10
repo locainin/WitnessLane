@@ -11,7 +11,7 @@ import { analyzeNativeRaces } from "../../../src/core/race/native/analyze";
 import { analyzeRecordedDataRaces } from "../../../src/core/race/recorded/analyze";
 import { recordedNativeRaceModelCandidate } from "../../../src/core/race/recorded/native-model";
 import { buildRaceOrdering, raceOrderingCandidate } from "../../../src/core/race/recorded/ordering";
-import { raceQualificationCandidate, recordedRaceQualification } from "../../../src/core/race/recorded/qualification";
+import { raceQualificationCandidate, recordedRaceQualification } from "../../fixtures/qualification/race";
 import { readRecording } from "../../../src/core/recording/index";
 import type { NativeRecordingBundle } from "../../../src/core/recording/native";
 import type { TraceEvent } from "../../../src/core/trace";

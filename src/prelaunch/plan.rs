@@ -12,7 +12,7 @@ use super::cache::Cache;
 use super::elf;
 use super::identity::{Input, empty_preload};
 use super::profile::{
-    IMAGE_LIMIT, InterpreterIdentity, auditor_bytes, bad, clean_path, trusted_interpreter,
+    IMAGE_LIMIT, InterpreterIdentity, auditor_bytes, bad, clean_path, trusted_launch_interpreter,
 };
 
 const CACHE_LIMIT: u64 = 32 * 1024 * 1024;
@@ -178,7 +178,7 @@ fn reviewed(
     interpreter: &InterpreterIdentity,
     activation: Activation,
 ) -> io::Result<Plan> {
-    if !trusted_interpreter(interpreter) {
+    if !trusted_launch_interpreter(interpreter) {
         return Err(bad());
     }
     let plan = build(

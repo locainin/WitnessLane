@@ -1,6 +1,8 @@
 // Embedded prelaunch profile, loader auditor payload, and interpreter verification
 
+use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -92,6 +94,59 @@ pub fn trusted_interpreter(identity: &InterpreterIdentity) -> bool {
         && identity.path == Path::new(&profile.interpreter.path)
         && identity.sha256 == profile.interpreter.object_sha256
         && identity.build_id == profile.interpreter.build_id
+}
+
+fn root_owned_unwritable_ancestors(path: &Path) -> bool {
+    for ancestor in path.ancestors() {
+        let Ok(meta) = fs::symlink_metadata(ancestor) else {
+            return false;
+        };
+        if meta.uid() != 0 {
+            return false;
+        }
+        // Symlinks have 0o777 permissions on Linux; check write bits on directories and regular files
+        if !meta.file_type().is_symlink() && meta.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+// Accept either the pinned profile interpreter or the root-owned system x86-64 ABI dynamic linker
+// so local supervised LD_AUDIT launch observation works across host glibc upgrades without trusting
+// user-writable or non-standard interpreter paths.
+#[must_use]
+pub fn trusted_launch_interpreter(identity: &InterpreterIdentity) -> bool {
+    if trusted_interpreter(identity) {
+        return true;
+    }
+    let profile = frozen_profile();
+    if identity.device == 0
+        || identity.inode == 0
+        || identity.size == 0
+        || identity.build_id.is_empty()
+        || identity.path != Path::new(&profile.interpreter.path)
+    {
+        return false;
+    }
+    if !root_owned_unwritable_ancestors(&identity.path) {
+        return false;
+    }
+    let Ok(canonical) = fs::canonicalize(&identity.path) else {
+        return false;
+    };
+    if !clean_path(&canonical) || !root_owned_unwritable_ancestors(&canonical) {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(&canonical) else {
+        return false;
+    };
+    meta.is_file()
+        && meta.uid() == 0
+        && meta.mode() & 0o6022 == 0
+        && meta.dev() == identity.device
+        && meta.ino() == identity.inode
+        && meta.len() == identity.size
 }
 
 /// Reads and hashes the ELF `PT_INTERP` dynamic loader named by `executable`.

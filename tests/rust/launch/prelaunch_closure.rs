@@ -399,4 +399,32 @@ fn recognizes_only_frozen_interpreter() {
     identity.sha256.replace_range(0..1, "0");
     identity.path = "/usr/lib/ld-linux-x86-64.so.2".into();
     assert!(!prelaunch::trusted_interpreter(&identity));
+    assert!(!prelaunch::trusted_launch_interpreter(&identity));
+}
+
+#[test]
+fn launch_interpreter_requires_frozen_or_root_owned_abi_loader() {
+    let fake = prelaunch::InterpreterIdentity {
+        path: "/tmp/ld-linux-x86-64.so.2".into(),
+        device: 1,
+        inode: 2,
+        size: 3,
+        sha256: "0".repeat(64),
+        build_id: "aa".repeat(20),
+    };
+    assert!(!prelaunch::trusted_launch_interpreter(&fake));
+
+    let mismatched_stat = prelaunch::InterpreterIdentity {
+        path: "/lib64/ld-linux-x86-64.so.2".into(),
+        device: u64::MAX,
+        inode: u64::MAX,
+        size: 1,
+        sha256: "0".repeat(64),
+        build_id: "aa".repeat(20),
+    };
+    assert!(!prelaunch::trusted_launch_interpreter(&mismatched_stat));
+
+    if let Ok(Some(host)) = prelaunch::interpreter_identity(Path::new(env!("CARGO_BIN_EXE_wl"))) {
+        assert!(prelaunch::trusted_launch_interpreter(&host));
+    }
 }

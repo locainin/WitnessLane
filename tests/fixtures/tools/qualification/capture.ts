@@ -13,7 +13,7 @@ import { qualifiedStaticStorage, recordedStaticStorageCandidate } from "../../..
 import type { TraceEvent, ValidatedTrace } from "../../../../src/core/trace";
 import { fileURLToPath } from "node:url";
 import type { RaceOrdering } from "../../../../src/core/race/recorded/ordering";
-import type { recordedRaceQualification } from "../../../../src/core/race/recorded/qualification";
+import type { recordedRaceQualification } from "../../qualification/race";
 
 let sharedScratch: string | undefined;
 

@@ -1,17 +1,17 @@
 // Binds retained mutex findings and completed controls to qualified source operations
 // Rejects histories whose provider, storage lifetime, or observation order is uncertain
 
-import { compilerSiteId, isPthreadOperation, isPthreadBarrierOperation, isRustMutexOperation, type CompilerSite } from "../../../capture/compiler-inventory";
-import { moduleCoverage } from "../../../coverage/module";
-import { journalReplayOrders } from "../../../evidence/native-access-context";
-import { decodeNativeChannel, inspectNativeObservations, type NativeObservation } from "../../../journal/records";
-import { matchesPthreadRecord } from "../../../coverage/pthread";
-import { evidenceAuthority } from "../../../authority";
-import { cPreflightQualified } from "../../../coverage/c-preflight";
-import { recordedMutexJournalAnalysis } from "../journal";
+import { compilerSiteId, isPthreadOperation, isPthreadBarrierOperation, isRustMutexOperation, type CompilerSite } from "../../../../src/core/capture/compiler-inventory";
+import { moduleCoverage } from "../../../../src/core/coverage/module";
+import { journalReplayOrders } from "../../../../src/core/evidence/native-access-context";
+import { decodeNativeChannel, inspectNativeObservations, type NativeObservation } from "../../../../src/core/journal/records";
+import { matchesPthreadRecord } from "../../../../src/core/coverage/pthread";
+import { evidenceAuthority } from "../../../../src/core/authority";
+import { cPreflightQualified } from "../../../../src/core/coverage/c-preflight";
+import { recordedMutexJournalAnalysis } from "../../../../src/core/mutex/recorded/journal";
 import { mappedBoundary, providerReceipt } from "./evidence";
-import type { NativeRecordingBundle, RecordedSourceMap, ValidatedNativeTrace } from "../../../recording/native";
-import type { ValidatedTrace } from "../../../trace";
+import type { NativeRecordingBundle, RecordedSourceMap, ValidatedNativeTrace } from "../../../../src/core/recording/native";
+import type { ValidatedTrace } from "../../../../src/core/trace";
 
 type Language = "c" | "rust";
 type MutexSite = Extract<CompilerSite, { kind: "pthread" }>;

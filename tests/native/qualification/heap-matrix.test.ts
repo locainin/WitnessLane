@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { analyzeHeapEvidence } from "../../../src/core/heap/analyze";
 import { type HeapEvent, type HeapEvidence, HeapEvidenceSchema, type HeapFindingReason } from "../../../src/core/heap/evidence";
 import { heapChecks } from "../../../src/core/heap/recorded/checks";
-import { recordedHeapOperationCandidates } from "../../../src/core/heap/recorded/qualification";
+import { recordedHeapOperationCandidates } from "../../fixtures/qualification/heap";
 import type { CheckId } from "../../../src/core/review/check-registry";
 import { planSource } from "../../../tools/standalone/plan";
 import { isWrappedHeapSite } from "../../../src/core/trace/site-id";

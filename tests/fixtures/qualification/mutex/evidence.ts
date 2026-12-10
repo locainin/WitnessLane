@@ -1,8 +1,8 @@
 // Shares copied source boundaries and provider receipts between mutex checks
 
-import type { RecordedSourceMap } from "../../../recording/native";
-import type { ValidatedTrace } from "../../../trace";
-import { decodeRawRows } from "../../../recording/raw-rows";
+import type { RecordedSourceMap } from "../../../../src/core/recording/native";
+import type { ValidatedTrace } from "../../../../src/core/trace";
+import { decodeRawRows } from "../../../../src/core/recording/raw-rows";
 
 export function mappedBoundary(offset: number, original: number, map: RecordedSourceMap): boolean {
   let left = 0;

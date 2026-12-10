@@ -1,50 +1,19 @@
 // Routes review findings to their replay and evidence presentations
 // Keeps journal context tied to the current recording and review results
 
-import type { NativeWaitCycle } from "../../core/wait/native/analysis";
-import type { NativeFinding } from "../../core/review/check-registry";
 import type { ValidatedTrace } from "../../core/trace";
 import { journalFindingContexts, sameFinding, type FindingTarget, type JournalFindingContext } from "../finding/position";
-import type { DetectorReports } from "../finding/detector/report";
-import type { InteractionCanvas } from "../interaction/canvas";
-import type { Picture } from "../interaction/picture";
 import { presentFinding, type FindingDispatchContext } from "./finding-dispatch";
-import type { FindingPresentation } from "./finding-presentation";
-import type { FindingReview } from "./finding-review";
-import type { FindingWorkspace } from "./finding-workspace";
 import type { ReplayGraph } from "./graph";
-import type { ReplayInspector } from "./inspector";
-import type { LoopControls } from "./loop-controls";
 
-interface FindingNavigationViews {
-  readonly container: HTMLElement;
-  readonly flow: InteractionCanvas;
-  readonly review: FindingReview;
-  readonly presentation: FindingPresentation;
-  readonly workspace: FindingWorkspace;
-  readonly reports: DetectorReports;
-  readonly inspector: ReplayInspector;
-  readonly loop: LoopControls;
-  readonly graph: ReplayGraph;
-}
+type FindingNavigationViews = Pick<FindingDispatchContext,
+  "container" | "flow" | "review" | "presentation" | "workspace" | "reports" | "inspector" | "loop"
+> & { readonly graph: ReplayGraph };
 
-interface FindingNavigationActions {
-  readonly trace: () => ValidatedTrace | null;
-  readonly cursor: () => number;
-  readonly begin: () => void;
-  readonly pause: () => void;
-  readonly seek: (position: number) => void;
-  readonly seekFinding: (position: number) => void;
-  readonly presentRace: (trace: ValidatedTrace, finding: NativeFinding, reopen: () => void) => void;
-  readonly presentWaitCycle: (trace: ValidatedTrace, finding: NativeFinding, cycle: NativeWaitCycle,
-    reopen: () => void, onSelectEdge?: (index: number) => void) => void;
-  readonly presentMutexMisuse: (trace: ValidatedTrace, finding: NativeFinding,
-    detail: Extract<NonNullable<NativeFinding["detail"]>, { readonly kind: "mutex" }>, reopen: () => void) => void;
-  readonly nativePicture: (trace: ValidatedTrace, finding: NativeFinding) => Picture | null;
-  readonly selectSite: (id: string) => void;
-  readonly revealSource: () => void;
-  readonly revealCompanionReport: (reportIndex: number) => void;
-}
+type FindingNavigationActions = Pick<FindingDispatchContext,
+  "trace" | "cursor" | "begin" | "pause" | "seek" | "seekFinding" | "presentRace" | "presentWaitCycle" |
+  "presentMutexMisuse" | "nativePicture" | "selectSite" | "revealSource" | "revealCompanionReport"
+>;
 
 export class FindingNavigation {
   private journalContexts: ReadonlyMap<string, JournalFindingContext> | null = null;

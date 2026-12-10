@@ -14,7 +14,7 @@ import { heapChecks } from "../../../src/core/heap/recorded/checks";
 import { parseNativeObservations } from "../../../src/core/journal/records";
 import { nativeMutexHandoffs } from "../../../src/core/mutex/native/handoffs";
 import { nativeMutexLinks } from "../../../src/core/mutex/native/order";
-import { providerReceipt } from "../../../src/core/mutex/recorded/qualification/evidence";
+import { providerReceipt } from "../../fixtures/qualification/mutex/evidence";
 import { candidateOrderingGraph } from "../../../src/core/ordering/candidates";
 import { orderingPath } from "../../../src/core/ordering/graph";
 import { run as supervise } from "../../../tools/capture/supervisor";

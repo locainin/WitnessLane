@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { decodeNativeJournal, parseNativeObservations } from "../../../src/core/journal/records";
 import { waitReportCycleCandidates } from "../../../src/core/mutex/native/custody";
-import { recordedDeadlockCandidates, recordedDeadlockQualification } from "../../../src/core/mutex/recorded/qualification/deadlock";
+import { recordedDeadlockCandidates, recordedDeadlockQualification } from "../../fixtures/qualification/mutex/deadlock";
 import { readRecording } from "../../../src/core/recording/index";
 import { assessRetainedNativeWaitSample } from "../../../src/core/recording/native";
 import { reviewRecording } from "../../../src/core/review/recording";

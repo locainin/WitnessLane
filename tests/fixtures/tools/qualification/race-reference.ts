@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { analyzeRecordedDataRaces } from "../../../../src/core/race/recorded/analyze";
 import { buildRaceOrdering } from "../../../../src/core/race/recorded/ordering";
-import { recordedRaceQualification } from "../../../../src/core/race/recorded/qualification";
+import { recordedRaceQualification } from "../../qualification/race";
 import { readRecording } from "../../../../src/core/recording/index";
 import type { NativeRecordingBundle } from "../../../../src/core/recording/native";
 import { reviewRecording, reviewSummary } from "../../../../src/core/review/recording";

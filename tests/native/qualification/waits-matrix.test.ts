@@ -10,7 +10,7 @@ import { type NativeWaitCycle } from "../../../src/core/wait/native/analysis";
 import { decodeNativeJournal, nativeObservationSchema, type NativeObservation } from "../../../src/core/journal/records";
 import { assessRetainedNativeWaitSample } from "../../../src/core/recording/native";
 import { captureQualification } from "../../fixtures/tools/qualification/capture";
-import { recordedDeadlockCandidates } from "../../../src/core/mutex/recorded/qualification/deadlock";
+import { recordedDeadlockCandidates } from "../../fixtures/qualification/mutex/deadlock";
 
 const directory = "tests/fixtures/native/waits";
 

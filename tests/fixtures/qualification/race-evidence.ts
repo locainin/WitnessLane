@@ -1,11 +1,11 @@
 // Retains each assessed occurrence and the thread-only model used to order it
 // The retained model is a claim that an independent verifier must reconstruct
 
-import { analyzeNativeRaces } from "../native/analyze";
-import type { NativeAccess, NativeRaceInput } from "../native/model";
-import { clockPrecedes, nativeRaceOrder } from "../native/order";
-import { forEachRacePair, racePairOverlap } from "../native/pairs";
-import type { NativeThreadHandoff } from "../../thread/native/handoffs";
+import { analyzeNativeRaces } from "../../../src/core/race/native/analyze";
+import type { NativeAccess, NativeRaceInput } from "../../../src/core/race/native/model";
+import { clockPrecedes, nativeRaceOrder } from "../../../src/core/race/native/order";
+import { forEachRacePair, racePairOverlap } from "../../../src/core/race/native/pairs";
+import type { NativeThreadHandoff } from "../../../src/core/thread/native/handoffs";
 
 const maximumQualificationPairs = 4096;
 const maximumQualificationEvents = 32768;

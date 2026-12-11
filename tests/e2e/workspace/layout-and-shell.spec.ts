@@ -198,7 +198,7 @@ test.describe("Theme switching", () => {
       await (await themeControl(page)).selectOption(choice);
       const emptyColors = await page.evaluate(() => ({
         text: getComputedStyle(document.querySelector(".empty-workspace")!).color,
-        background: getComputedStyle(document.querySelector(".workbench")!).backgroundColor,
+        background: getComputedStyle(document.querySelector(".empty-workspace")!).backgroundColor,
       }));
       await uploadSource(page, "int main(void) { return 0; }\n");
       await page.locator("#source-drawer > summary").click();

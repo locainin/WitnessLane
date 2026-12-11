@@ -8,7 +8,9 @@
   .workbench-head { flex-wrap: wrap; gap: .15rem .6rem; }
   #run-context:not([hidden]) { flex: 1 1 100%; flex-wrap: wrap; }
   .workbench, .view, #results { min-height: 0; }
-  #results { height: auto; }
+  #results:not([hidden]) { height: auto; }
+  .empty-workspace:not([hidden]) { height: auto; min-height: max(23rem, calc(100dvh - 15rem)); }
+  .trace-art { margin-top: 0; }
   .map-upper { display: flex; flex: none; flex-direction: column; }
   .graph-host { flex: 0 0 auto; height: auto; }
   .graph-host .graph-pane { height: auto; min-height: 24rem; }

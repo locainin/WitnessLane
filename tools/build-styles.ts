@@ -7,6 +7,7 @@ import { writeFileSync } from "node:fs";
 const directory = new URL("../src/web/styles/", import.meta.url);
 const components = [
   "base.css",
+  "welcome.css",
   "graph.css",
   "source-inspector.css",
   "replay.css",

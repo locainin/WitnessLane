@@ -1,0 +1,112 @@
+/* The drop target fills the unused canvas without implying a recorded trace */
+.empty-workspace:not([hidden]) {
+  display: flex; position: relative; isolation: isolate; flex-direction: column; align-items: center;
+  justify-content: safe center; height: 100%; overflow: auto; padding: 2rem 1rem;
+  color: var(--muted); background: var(--canvas); text-align: center;
+}
+.empty-workspace::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(var(--grid-dot) 1px, transparent 1px) center / 20px 20px;
+  mask-image: radial-gradient(ellipse 48% 52% at 50% 37%, black, transparent);
+}
+.empty-workspace.dragging { background: var(--selection-bg); outline: 2px dashed var(--accent); outline-offset: -8px; }
+.empty-workspace h2 { color: var(--ink); font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -.04em; line-height: 1.2; }
+.empty-workspace p { font-size: .93rem; max-width: 28rem; margin: .7rem 0 0; line-height: 1.55; text-wrap: balance; }
+.empty-workspace .primary { margin-top: 1.5rem; padding: .7rem 1.45rem; font-size: var(--text-evidence); border-radius: .55rem; }
+.empty-workspace .drop-hint { margin-top: 1.05rem; font-size: var(--text-control); }
+.drop-hint code { color: var(--ink); font: 600 var(--text-caption) var(--mono); }
+.empty-workspace [role="alert"] { color: var(--error); }
+.empty-workspace [role="alert"]:empty { display: none; }
+.trace-art { position: relative; flex: none; width: min(95%, 30rem); margin: -3rem 0 1.45rem; }
+.trace-art svg { display: block; position: relative; width: 100%; overflow: visible; }
+.trace-art g { stroke: currentColor; fill: var(--canvas); stroke-width: 1.8; }
+.trace-art path { fill: none; }
+.trace-art text { fill: currentColor; text-anchor: middle; dominant-baseline: middle; stroke: none; font: bold 17px var(--mono); }
+.traces { color: var(--graph-border); opacity: .45; }
+.trace-c { color: var(--language-c); }
+.trace-rust { color: var(--language-rust); }
+.trace-center rect { fill: var(--brand); stroke: none; }
+.trace-center text { fill: white; font: 800 34px system-ui, sans-serif; }
+
+/* One four-second slot per call, with a three-second pause for reading */
+.intro, .feeds, .signals { display: none; }
+@media (min-width: 72rem) and (min-height: 43rem) and (prefers-reduced-motion: no-preference) {
+  .trace-art { pointer-events: none; user-select: none; }
+  .intro, .feeds, .signals { display: block; }
+  :is(.intro, .feeds, .signals) > :nth-child(2) { --start: 4s; }
+  :is(.intro, .feeds, .signals) > :nth-child(3) { --start: 8s; }
+  .intro pre {
+    --file: var(--language-c); --from: 2rem; opacity: 0; animation: snippet 12s var(--start, 0s) infinite;
+    position: absolute; right: 103.333%; top: 0; translate: 0 -50%; width: 40ch; margin: 0; padding: .8rem 1rem 1rem;
+    font-size: clamp(.76rem, 1vw, .875rem); line-height: 1.65; text-align: left; color: var(--muted);
+    background: linear-gradient(115deg, color-mix(in srgb, var(--file) 8%, var(--surface)), var(--surface));
+    border: 1px solid color-mix(in srgb, var(--file) 32%, var(--border)); border-radius: .65rem;
+    box-shadow: 0 .7rem 2rem -.8rem var(--shadow), 0 0 3rem color-mix(in srgb, var(--file) 7%, transparent);
+  }
+  .intro pre:nth-child(2) { --file: var(--language-rust); --from: -2rem; right: auto; left: 103.333%; top: 100%; }
+  .intro pre:last-child { top: 210%; }
+  .intro pre::before {
+    content: attr(data-file); display: block; padding: 0 0 .5rem 1rem; margin-bottom: .6rem; border-bottom: 1px solid var(--border);
+    background: radial-gradient(circle at .25rem .83em, var(--file) 3px, transparent 4px);
+  }
+  .intro pre::after { content: attr(data-lang); position: absolute; top: .8rem; right: 1rem; color: var(--file); }
+  .intro b, .intro pre::before { color: var(--ink); font-weight: 700; }
+  .intro em { color: var(--file); font-style: normal; }
+  .intro mark {
+    display: inline-block; width: calc(100% + 2rem); margin-inline: -1rem; padding-inline: 1rem; color: var(--ink);
+    background: color-mix(in srgb, var(--file) 12%, transparent); box-shadow: inset 3px 0 var(--file);
+  }
+  .intro mark::after {
+    content: attr(data-value); float: right; padding-inline: .45rem; border-radius: .28rem; font-weight: 700;
+    color: var(--canvas); background: var(--file); animation: result 12s var(--start, 0s) infinite both;
+  }
+  .intro pre:last-child mark::after { animation-delay: 9s; }
+  .trace-art .feeds { fill: none; color: var(--language-c); }
+  .feeds > * { stroke: currentColor; opacity: 0; animation: wire 12s var(--start, 0s) infinite; }
+  .signals i {
+    position: absolute; top: 0; left: 0; width: .55rem; height: .55rem; margin: -.275rem; border-radius: 50%;
+    color: var(--language-c); background: var(--ink); box-shadow: 0 0 0 2px currentColor, 0 0 14px 4px currentColor;
+    opacity: 0; animation: travel 12s linear var(--start, 0s) infinite;
+  }
+  .signals i:nth-child(2) { left: 100%; top: 100%; rotate: 180deg; color: var(--language-rust); }
+  .signals i:last-child { animation-name: output; }
+  .trace-art::before {
+    content: ""; position: absolute; inset: 50% auto auto 50%; translate: -50% -50%; width: 5rem; height: 5rem;
+    border: 1px solid var(--language-c); border-radius: 50%; box-shadow: 0 0 2rem var(--brand), inset 0 0 1rem var(--brand);
+    opacity: 0; animation: ripple 12s ease-out infinite;
+  }
+}
+@keyframes wire { 4%, 29% { opacity: .75; } 33%, 100% { opacity: 0; } }
+@keyframes snippet {
+  0% { transform: translateX(var(--from)) scale(.92); }
+  4.1667%, 29.1667% { opacity: 1; transform: none; }
+  33.3333%, 100% { opacity: 0; transform: translateY(-.65rem); }
+}
+@keyframes result {
+  0%, 8% { opacity: 0; transform: translateX(-1rem) scale(.75); }
+  12%, 100% { opacity: 1; transform: none; }
+}
+/* Follow the bends in the 30rem diagram using only compositor transforms */
+@keyframes travel {
+  0%, 9% { opacity: 0; transform: translate(-1rem, 0); }
+  10% { opacity: 1; transform: translate(.8rem, 0); }
+  13% { transform: translate(3.2rem, 2.625rem); }
+  18% { transform: translate(9.6rem, 2.625rem); }
+  21% { opacity: 1; transform: translate(13.2rem, 6.2rem); }
+  22%, 100% { opacity: 0; transform: translate(15rem, 6.2rem); }
+}
+@keyframes output {
+  0%, 4% { opacity: 0; transform: translate(15rem, 2.6rem); }
+  5% { opacity: 1; transform: translate(13.2rem, 2.6rem); }
+  7% { transform: translate(9.6rem, 6.2rem); }
+  9% { transform: translate(5.2rem, 6.2rem); }
+  10% { transform: translate(3.875rem, 7.5rem); }
+  15% { transform: translate(3.875rem, 15.5rem); }
+  17% { opacity: 1; transform: translate(1rem, 18.375rem); }
+  18%, 100% { opacity: 0; transform: translate(-1rem, 18.375rem); }
+}
+@keyframes ripple {
+  20%, 53.333%, 70% { opacity: 0; transform: scale(.7); }
+  21%, 54.333%, 71% { opacity: .65; }
+  30%, 63.333%, 80%, 100% { opacity: 0; transform: scale(2.3); }
+}

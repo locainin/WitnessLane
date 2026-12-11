@@ -91,9 +91,57 @@
           <span class="workspace-caption">EVIDENCE WORKSPACE</span>
         </div>
         <section id="map-view" class="view" role="tabpanel" aria-labelledby="map-tab">
-          <div id="results">
-            <p class="empty-workspace">Open a source file to explore its relationships</p>
-          </div>
+          <section class="empty-workspace" aria-labelledby="welcome-title" hidden>
+            <div class="trace-art" aria-hidden="true">
+              <div class="intro">
+                <pre data-file="run.c" data-lang="C"><b>typedef</b> int32_t (*<em>Step</em>)(int32_t);
+int32_t <em>run</em>(Step step) {
+<mark data-value="41">    <b>return</b> step(<em>41</em>);</mark>
+}</pre>
+                <pre data-file="step.rs" data-lang="Rust"><b>extern "C" fn</b> <em>step</em>(x: i32) -> i32 {
+<mark data-value="42">    x.saturating_add(<b>1</b>)</mark>
+}</pre>
+                <pre data-file="output.c" data-lang="C"><b>void</b> <em>show</em>(Step step) {
+    int result = run(step);
+<mark data-value="42">    printf(<em>"%d\n"</em>, result);</mark>
+}</pre>
+              </div>
+              <div class="signals"><i></i><i></i><i></i></div>
+              <svg viewBox="0 0 480 140">
+                <g class="feeds">
+                  <path id="entry-wire" d="M-16 0H6q9 0 15 7l24 28q6 7 16 7h8"/>
+                  <use href="#entry-wire" class="trace-rust" transform="rotate(180 240 70)"/>
+                  <path class="trace-c" d="M-16 294H9q9 0 16-7l30-30q7-7 7-17V127q0-8 6-14l8-8q6-6 14-6h10"/>
+                </g>
+                <g class="traces">
+                  <path d="M5 42h92q13 0 23 10l26 26q10 10 24 10h43q12 0 22-10l36-36q10-10 24-10h130"/>
+                  <path d="M20 105h64q15 0 26-11l49-49q11-11 24-11h22q14 0 25 11l47 47q11 11 25 11h165"/>
+                  <path d="M56 70h23q14 0 24-10l31-31h51m116 40h24q12 0 22-10l10-10h81"/>
+                </g>
+                <g class="trace-c">
+                  <path d="M35 42h109q12 0 22 10l37 37q10 10 22 10h39q12 0 22-10l37-37q10-10 22-10h99"/>
+                  <circle cx="69" cy="42" r="4"/><circle cx="224" cy="99" r="4"/><circle cx="397" cy="42" r="4"/>
+                  <rect x="95" y="20" width="48" height="44" rx="11"/><text x="119" y="43">C</text>
+                </g>
+                <g class="trace-rust">
+                  <path d="M27 99h117q12 0 22-10l37-37q10-10 22-10h39q12 0 22 10l37 37q10 10 22 10h110"/>
+                  <circle cx="100" cy="99" r="4"/><circle cx="264" cy="42" r="4"/><circle cx="423" cy="99" r="4"/>
+                  <rect x="334" y="77" width="68" height="44" rx="11"/><text x="368" y="100">Rust</text>
+                </g>
+                <g class="trace-center">
+                  <rect x="206" y="37" width="68" height="68" rx="14"/>
+                  <text x="240" y="73">W</text>
+                </g>
+              </svg>
+            </div>
+            <h2 id="welcome-title">Explore a program</h2>
+            <p>Map calls between C and Rust or replay a recorded execution.</p>
+            <button type="button" class="primary"><span>Choose file</span></button>
+            <input type="file" accept=".c,.rs,.json" hidden>
+            <p class="drop-hint">Or drop a <code>.c</code>, <code>.rs</code> or <code>.json</code> file here</p>
+            <p role="alert"></p>
+          </section>
+          <div id="results" hidden></div>
         </section>
         <section id="replay-view" class="view" role="tabpanel" aria-labelledby="replay-tab" hidden></section>
       </section>

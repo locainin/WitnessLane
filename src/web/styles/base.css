@@ -28,6 +28,8 @@
   --warning: #ffd094;
   --unknown: #c2cbd5;
   --thread-token-text: #101820;
+  --brand: #285e91;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   --text-caption: .75rem;
   --text-control: .8125rem;
   --text-evidence: .875rem;
@@ -72,6 +74,13 @@
 html { overflow-x: clip; }
 body { height: 100dvh; margin: 0; display: flex; flex-direction: column; overflow: hidden; overflow-x: clip; }
 button, select { font: inherit; }
+.icon {
+  width: 1rem; height: 1rem; flex: none; vertical-align: -.21rem;
+  stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; fill: none; pointer-events: none;
+}
+button > .icon { margin-inline-end: .42rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 button, summary { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
@@ -133,6 +142,7 @@ pre { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", mo
 #run-context:not([hidden]) { display: flex; }
 #run-context-label { min-width: 0; overflow-wrap: anywhere; }
 .workbench { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); border: 1px solid var(--border); border-radius: .35rem; overflow: hidden; }
+.workbench-head:has(#map-tab[hidden] + #replay-tab[hidden]) { display: none; }
 .workbench-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 1rem; min-height: 2.5rem; padding: 0 1rem; border-bottom: 1px solid var(--border); }
 .tabs { display: flex; align-self: stretch; gap: 1.4rem; }
 .tabs button { min-height: 0; padding: .65rem 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--muted); }
@@ -141,5 +151,4 @@ pre { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", mo
 .workspace-caption, .evidence-label { color: var(--muted); font-size: var(--text-caption); font-weight: 650; letter-spacing: .04em; }
 .view { flex: 1; min-height: 0; }
 .view[hidden] { display: none; }
-#results { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.empty-workspace { align-self: center; margin: auto; padding: 2rem; color: var(--muted); font-size: .82rem; text-align: center; }
+#results:not([hidden]) { display: flex; flex-direction: column; height: 100%; min-height: 0; }

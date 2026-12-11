@@ -6,6 +6,7 @@ import type { Inspection } from "../core/source/protocol";
 import { canonicalize, SourceError } from "../core/source/input";
 import { MAX_RECORDING_DOCUMENT_BYTES, readRecording, recordingEvidence, type Recording } from "../core/recording";
 import { hasSession, inspectSource } from "./api";
+import { bindFileEntry } from "./workspace/file-entry";
 import { AutoInspect } from "./workspace/auto-inspect";
 import { createCaptureWorkflow } from "./capture/workflow";
 import { boundedText, errorMessage } from "./display";
@@ -18,6 +19,7 @@ import { createWorkspaceState, selectedRun, workspaceReducer,
   type WorkspaceAction, type WorkspaceRun, type WorkspaceState } from "./workspace/state";
 import { clearInspection, disposeInspection, renderInspection, setTab } from "./workspace/workbench";
 
+const welcome = document.querySelector<HTMLElement>(".empty-workspace")!;
 const drawer = document.querySelector<HTMLDetailsElement>("#source-drawer")!;
 const source = document.querySelector<HTMLElement>("#source")!;
 const file = document.querySelector<HTMLInputElement>("#file")!;
@@ -47,7 +49,8 @@ const settingsMenu = new SettingsMenu(document.querySelector<HTMLDetailsElement>
 const captureForm = new CaptureForm(captureLabel, () => settingsMenu.open(), () => renderControls());
 const compactReplay = matchMedia("(max-width: 640px)");
 const historyButtons = new Map<string, HTMLButtonElement>();
-const embedded = window.location.protocol === "file:" ? document.querySelector<HTMLElement>("#embedded-recording") : null;
+const offline = window.location.protocol === "file:";
+const embedded = offline ? document.querySelector<HTMLElement>("#embedded-recording") : null;
 let state = createWorkspaceState();
 let inspectionSerial = 0;
 
@@ -164,7 +167,11 @@ function renderActiveView(): void {
   const run = selectedRun(state);
   const map = state.presentation.view === "map";
   setTab(mapTab, map); setTab(replayTab, !map);
-  drawer.hidden = !map || embedded !== null;
+  drawer.hidden = !map || offline || !state.document.text;
+  // A pending or failed inspection can still have an open source document
+  welcome.hidden = !map || !!embedded || !!run || !!state.importing || state.document.phase !== "empty";
+  results.hidden = !state.document.inspection;
+  replayTab.hidden = offline && !run;
   mapView.hidden = !map; replayPane.hidden = map;
   if (!map && !replayView) ensureReplayView(state.selectedKey);
   layoutWorkspaceActions();
@@ -176,6 +183,7 @@ function renderActiveView(): void {
       historical].filter(Boolean).join(" · ");
   }
   detection.hidden = !map;
+  detection.classList.toggle("visually-hidden", !state.document.text);
   detection.textContent = mapDetection.textContent;
   exportRecording.disabled = !run;
 }
@@ -187,16 +195,17 @@ function canRecord(): boolean {
 
 function statusMessage(): string {
   // Keep errors and active file operations visible in replay
-  return !hasSession && !embedded ? "Session unavailable. Open the startup URL again."
+  return !hasSession && !offline ? "Session unavailable. Open the startup URL again."
     : state.importing ? "Opening recording…"
       : state.importError ? `Recording could not be opened: ${state.importError}`
         : state.document.readError ?? (state.presentation.view === "replay" && !state.document.read &&
             state.document.phase !== "error" && state.document.phase !== "partial" ? ""
-          : embedded ? "Local recording viewer" : state.document.message);
+          : offline ? "" : state.document.message);
 }
 
 function renderControls(): void {
   status.textContent = statusMessage();
+  status.classList.toggle("visually-hidden", hasSession && state.document.phase === "empty" && !state.document.readError && !state.importing && !state.importError);
   results.setAttribute("aria-busy", String(state.document.phase === "queued" || state.document.phase === "inspecting"));
   inspect.disabled = !hasSession || !state.document.text || state.document.read !== null;
   const active = state.capture.kind !== "idle";
@@ -283,9 +292,12 @@ function failSourceRead(id: string, message: string): void {
   resumeInterruptedInspection(read);
 }
 
-file.addEventListener("change", async () => {
+file.addEventListener("change", () => {
   const selected = file.files?.[0]; file.value = "";
-  if (!selected) return;
+  if (selected) void openSourceFile(selected);
+});
+
+async function openSourceFile(selected: File): Promise<void> {
   const id = crypto.randomUUID();
   replayView?.pause();
   dispatch({ type: "document/read-started", id });
@@ -304,7 +316,7 @@ file.addEventListener("change", async () => {
   scheduler.cancelPending();
   dispatch({ type: "document/read-completed", id, text, name: selected.name });
   scheduleInspection();
-});
+}
 
 async function importRecording(name: string, read: () => Promise<string> | string,
   provenance: "imported" | "supervised" = "imported"): Promise<void> {
@@ -340,12 +352,17 @@ async function importRecording(name: string, read: () => Promise<string> | strin
 
 recordingFile.addEventListener("change", () => {
   const selected = recordingFile.files?.[0]; recordingFile.value = "";
-  if (!selected) return;
+  if (selected) openRecordingFile(selected);
+});
+
+function openRecordingFile(selected: File): void {
   void importRecording(selected.name, async () => {
     if (selected.size > MAX_RECORDING_DOCUMENT_BYTES) throw new Error("Recording exceeds the storage limit.");
     return decodeRecording(await selected.arrayBuffer());
   });
-});
+}
+
+if (!embedded) bindFileEntry(welcome, offline ? null : openSourceFile, openRecordingFile);
 
 function embeddedBytes(node: HTMLElement): Uint8Array {
   const encoded = node.textContent ?? "";
@@ -369,12 +386,14 @@ renderHistory();
 renderWorkspace({ ...state, worker: { ...state.worker } });
 if (hasSession) void workerEffects.check(true).catch(() => {});
 else document.getElementById("target-config")!.remove();
-if (embedded) {
+if (offline) {
   for (const id of ["open", "capture", "worker-status"]) {
     const control = document.getElementById(id);
     if (control) control.hidden = true;
   }
-  drawer.hidden = mapTab.hidden = inspect.hidden = true;
+  mapTab.hidden = inspect.hidden = true;
+}
+if (embedded) {
   dispatch({ type: "view/selected", view: "replay" });
   const expectedHash = embedded.dataset["provenanceSha256"];
   const wantsSupervised = embedded.dataset["provenance"] === "supervised";

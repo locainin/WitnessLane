@@ -43,6 +43,18 @@ test("Reduced motion skips snippets", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Choose file" })).toBeEnabled();
 });
 
+test("Terminal commands on Welcome", async ({ page }) => {
+  const more = page.locator(".more-actions > summary");
+  const commands = page.getByRole("region", { name: "Terminal commands" });
+  await more.click();
+  await expect(commands.locator("code")).toHaveText(["wl main.c", "wl main.rs", "wl view"]);
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+  await page.getByRole("tab", { name: "Replay" }).click();
+  await more.click();
+  await expect(commands).toBeHidden();
+});
+
 test("Source drop and retry", async ({ page }) => {
   await drop(page, "main.c", "lib.rs");
   await expect(page.getByRole("alert")).toContainText("one file");

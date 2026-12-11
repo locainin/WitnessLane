@@ -144,7 +144,8 @@ cd WitnessLane
 | `wl --no-open <file>` | Print the terminal verdict and trace path without opening a browser tab. |
 | `wl --verbose <file>` | Show full per-check coverage and provenance details. |
 | `wl doctor` / `wl setup` | Verify your local compiler profile (`doctor`) or prepare the TSan companion (`setup`). |
-| `wl` / `wl view <trace.json>` | Reopen the latest local run, or open any saved recording offline. |
+| `wl` | Open the welcome screen and choose a recording. |
+| `wl view [trace.json]` | Open a saved recording offline. Omit the path to resume the latest local run. |
 | `bun start` | Launch the local browser workbench server directly. |
 
 ---

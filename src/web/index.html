@@ -62,14 +62,6 @@
               <option value="light">Light</option>
               <option value="system">System</option>
             </select>
-            <section class="terminal-commands" aria-labelledby="commands-title">
-              <h2 id="commands-title">Terminal commands</h2>
-              <dl>
-                <dt><code>wl main.c</code></dt><dd>Record a C program</dd>
-                <dt><code>wl main.rs</code></dt><dd>Record a Rust program</dd>
-                <dt><code>wl view</code></dt><dd>Reopen the latest recording</dd>
-              </dl>
-            </section>
           </div>
         </details>
       </div>
@@ -148,6 +140,15 @@ int32_t <em>run</em>(Step step) {
             <input type="file" accept=".c,.rs,.json" hidden>
             <p class="drop-hint">Or drop a <code>.c</code>, <code>.rs</code> or <code>.json</code> file here</p>
             <p role="alert"></p>
+            <details class="terminal-commands">
+              <summary>Terminal commands</summary>
+              <ul>
+                <li><code>wl <span class="trace-c">main.c</span></code>Record a C program</li>
+                <li><code>wl <span class="trace-rust">main.rs</span></code>Record a Rust program</li>
+                <li><code>wl <span>view</span></code>Reopen the latest recording</li>
+              </ul>
+              <span aria-live="polite"></span>
+            </details>
           </section>
           <div id="results" hidden></div>
         </section>

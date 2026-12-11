@@ -28,13 +28,34 @@
 .trace-center rect { fill: var(--brand); stroke: none; }
 .trace-center text { fill: white; font: 800 34px system-ui, sans-serif; }
 
-/* The reference follows Welcome even though it lives in the More menu */
-body:has(.empty-workspace[hidden]) .terminal-commands { display: none; }
-.terminal-commands { padding: .7rem .25rem .25rem; border-top: 1px solid var(--border); font-size: var(--text-caption); }
-.terminal-commands h2 { font-size: var(--text-control); }
-.terminal-commands dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem .8rem; margin: .65rem 0 0; }
-.terminal-commands code { font: 600 var(--text-caption) var(--mono); color: var(--link); user-select: all; }
-.terminal-commands dd { margin: 0; color: var(--muted); }
+.terminal-commands { width: min(100%, 24rem); margin-top: .65rem; font-size: var(--text-control); }
+.terminal-commands summary {
+  display: flex; align-items: center; gap: .45rem; width: fit-content; padding: .55rem; margin: auto;
+  color: var(--link); font-weight: 600; border-radius: .4rem;
+}
+.terminal-commands summary:hover { background: var(--surface); color: var(--ink); }
+.terminal-commands ul { margin: .45rem 0; padding: 0 .5rem; background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; }
+.terminal-commands li {
+  display: grid; grid-template-columns: 6rem 1fr auto; align-items: center; gap: .5rem; padding: .3rem 0 .3rem .45rem;
+  text-align: left; font-size: var(--text-caption);
+}
+.terminal-commands li + li { border-top: 1px solid var(--border); }
+.terminal-commands code { color: var(--ink); font: 600 var(--text-control) var(--mono); user-select: all; }
+.terminal-commands li:last-child span { color: var(--link); }
+.terminal-commands button { display: grid; place-items: center; width: 2.1rem; padding: 0; }
+.terminal-commands button:not(:hover, :focus-visible) { background: transparent; border-color: transparent; color: var(--muted); }
+.terminal-commands button .icon { margin: 0; }
+.terminal-commands [aria-live] { display: block; min-height: 1.2rem; font-size: var(--text-caption); color: var(--link); }
+/* Keep the artwork and disclosure in place when there is room below */
+@media (height > 680px) and (width > 1024px) {
+  .empty-workspace { container-type: size; }
+  .terminal-commands { flex: none; height: clamp(2.25rem, 42rem - 100cqh, 8rem); }
+}
+@container (height < 39rem) {
+  .empty-workspace .trace-art { margin-bottom: .5rem; }
+  .empty-workspace .primary, .empty-workspace .drop-hint { margin-top: .65rem; }
+  .trace-art .intro pre:first-child { top: clamp(0rem, 38rem - 100cqh, 4rem); }
+}
 
 /* One four-second slot per call, with a three-second pause for reading */
 .intro, .feeds, .signals { display: none; }

@@ -43,16 +43,29 @@ test("Reduced motion skips snippets", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Choose file" })).toBeEnabled();
 });
 
-test("Terminal commands on Welcome", async ({ page }) => {
-  const more = page.locator(".more-actions > summary");
-  const commands = page.getByRole("region", { name: "Terminal commands" });
-  await more.click();
-  await expect(commands.locator("code")).toHaveText(["wl main.c", "wl main.rs", "wl view"]);
-  await page.keyboard.press("Escape");
-  await expect(more).toBeFocused();
+test("Welcome command shortcuts", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const toggle = page.locator(".empty-workspace summary", { hasText: "Terminal commands" });
+  const commands = page.locator(".terminal-commands code");
+  await expect(toggle).toBeVisible();
+  await expect(commands.first()).toBeHidden();
+  await toggle.press("Enter");
+  for (const command of ["wl main.c", "wl main.rs", "wl view"]) {
+    await page.getByRole("button", { name: `Copy ${command}` }).click();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(command);
+  }
+  await toggle.click();
+  await expect(commands.first()).toBeHidden();
   await page.getByRole("tab", { name: "Replay" }).click();
-  await more.click();
-  await expect(commands).toBeHidden();
+  await expect(toggle).toBeHidden();
+});
+
+test("Clipboard denied selects the command", async ({ page }) => {
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await page.getByText("Terminal commands", { exact: true }).click();
+  await page.getByRole("button", { name: "Copy wl view" }).click();
+  await expect(page.getByText("Command selected. Use the copy shortcut.")).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe("wl view");
 });
 
 test("Source drop and retry", async ({ page }) => {

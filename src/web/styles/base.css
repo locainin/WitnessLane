@@ -108,8 +108,8 @@ h1 { font-size: .98rem; line-height: 1.2; letter-spacing: -.02em; }
 .more-actions { position: relative; }
 .more-actions summary { display: flex; align-items: center; gap: .35rem; min-height: 2.1rem; padding: .4rem .72rem; border: 1px solid var(--border); border-radius: .3rem; background: var(--surface); color: var(--ink); font-size: var(--text-control); font-weight: 650; list-style: none; }
 .more-actions summary::-webkit-details-marker { display: none; }
-.more-actions > summary::after { content: "▾"; color: var(--muted); font-size: .72rem; line-height: 1; transition: transform .14s ease; }
-.more-actions[open] > summary::after { transform: rotate(180deg); }
+:is(.more-actions, .terminal-commands) > summary::after { content: "▾"; color: var(--muted); font-size: .72rem; line-height: 1; transition: transform .14s ease; }
+:is(.more-actions, .terminal-commands)[open] > summary::after { transform: rotate(180deg); }
 button { min-height: 2.1rem; padding: .4rem .72rem; border: 1px solid var(--border); border-radius: .3rem; background: var(--surface); color: var(--ink); font-size: var(--text-control); font-weight: 650; }
 :where(button:hover:not(:disabled)) { background: var(--surface-raised); }
 button:disabled { color: var(--disabled); }

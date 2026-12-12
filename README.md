@@ -71,15 +71,6 @@ In this run, [`cross_ffi_c_alloc_rust_read.rs`](examples/use-after-free/cross_ff
 
 </details>
 
-<details>
-<summary><b>Open a saved recording from Welcome</b></summary>
-
-Run `wl` without arguments to choose a recording or drop a JSON file into the viewer. Expand **Terminal commands** to copy an example command.
-
-![WitnessLane welcome screen with Choose recording and the expanded terminal commands below it](assets/gui-welcome.png)
-
-</details>
-
 ---
 
 ## How It Works

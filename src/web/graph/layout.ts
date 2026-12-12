@@ -60,7 +60,7 @@ export function observedRoute(call: ObservedCall, locations: ReadonlyMap<string,
 
 const CARD_WIDTH = 280;
 const HEADER_HEIGHT = 65;
-const ROW_HEIGHT = 30;
+export const ROW_HEIGHT = 30;
 const COLUMN_GAP = 85;
 const MARGIN = 24;
 const CARD_GAP = 24;

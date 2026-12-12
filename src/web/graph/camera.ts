@@ -4,6 +4,7 @@
 
 import type { GraphEdge, GraphProjection, GraphSelection,
   GraphSelectionInput, ObservedCall } from "../../core/graph";
+import { icon } from "../icons";
 import { element } from "../display";
 import { GRAPH_FIT_PADDING, observedRoute, routeRecordedEdges, type GraphLayout } from "./layout";
 
@@ -16,6 +17,7 @@ const READABLE_SCALE = 12 / 13;
 
 export class GraphCamera {
   readonly tools = element("div");
+  readonly zoomLabel = element("span");
   private readonly canvas = element("div");
   private readonly observer: ResizeObserver;
   private readonly selectionButton: HTMLButtonElement;
@@ -42,9 +44,12 @@ export class GraphCamera {
     this.restorePending = !!saved && !this.automatic;
     if (this.restorePending && saved) this.scale = saved.scale;
     this.tools.className = "camera-tools";
+    this.zoomLabel.className = "graph-scale";
+    this.zoomLabel.setAttribute("role", "group");
+    this.zoomLabel.setAttribute("aria-label", "Current zoom");
     this.addButton("−", "Zoom out", () => this.zoom(1 / 1.2));
     this.addButton("+", "Zoom in", () => this.zoom(1.2));
-    this.addButton("Fit graph", "Fit graph", () => this.fit("graph"));
+    this.addButton("", "Fit graph", () => this.fit("graph")).append(icon("fit"));
     this.selectionButton = this.addButton("Fit selection", "Fit selection", () => this.fit("selection"));
     this.selectionButton.disabled = true;
     this.addButton("100%", "100%", () => this.setScale(1));
@@ -73,12 +78,17 @@ export class GraphCamera {
 
   private addButton(label: string, name: string, action: () => void): HTMLButtonElement {
     const button = element("button", label); button.type = "button";
+    button.title = name === "100%" ? "Reset zoom to 100%" : name;
     button.setAttribute("aria-label", name); button.addEventListener("click", action);
     this.tools.append(button);
     return button;
   }
 
   private resize(): void {
+    // Automatic framing and manual zoom share the same drawing scale
+    this.zoomLabel.textContent = `${Math.round(this.scale * 100)}%`;
+    // Switch the labels without moving the cards or recomputing their routes
+    this.drawing.setAttribute("data-detail", this.scale < .55 ? "overview" : this.scale < .85 ? "compact" : "full");
     const width = this.layout.width * this.scale, height = this.layout.height * this.scale;
     this.viewportWidth = this.viewport.clientWidth; this.viewportHeight = this.viewport.clientHeight;
     const padX = this.viewportWidth / 2, padY = this.viewportHeight / 2;

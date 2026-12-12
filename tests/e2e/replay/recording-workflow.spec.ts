@@ -140,6 +140,12 @@ test.describe("Replay recording workflow", () => {
     await page.getByRole("button", { name: "Play", exact: true }).click();
     await expect(page.locator(".replay-position")).toHaveText(`${trace.orderedEvents.length} / ${trace.orderedEvents.length} events`, { timeout: 15_000 });
     const port = page.getByRole("region", { name: "Relationship map" }).locator(`.graph-port[data-evidence-id="${check.siteId}"]`).first();
+    // The empty end of the row should select the same evidence as its label
+    await port.scrollIntoViewIfNeeded();
+    expect(await port.evaluate((row) => {
+      const box = row.getBoundingClientRect();
+      return row.contains(document.elementFromPoint(box.right - 18, box.top + box.height / 2));
+    })).toBe(true);
     await port.focus();
     await page.keyboard.press("Enter");
     await expect(page.locator(".replay-position")).toHaveText(`${trace.orderedEvents.indexOf(check) + 1} / ${trace.orderedEvents.length} events`);

@@ -9,6 +9,7 @@ import { GraphCamera, type GraphCameraState } from "./camera";
 import { GraphCallChooser } from "./call-chooser";
 import { createGraphDrawing } from "./drawing";
 import { GraphInteractions, type GraphPositions } from "./interactions";
+import { icon } from "../icons";
 import { fitGraphLayout, layoutGraph } from "./layout";
 import { GraphMotion, type GraphReplayState } from "./motion";
 
@@ -38,6 +39,7 @@ interface GraphView {
   hasEvidence: (id: string) => boolean;
   setObservedCalls: (calls: readonly ObservedCall[], omitted: number, deferSelection?: boolean) => void;
   setRecordedEdges: (edges: readonly GraphEdge[]) => void;
+  setExecutionPath: (calls: readonly ObservedCall[], thread: string | null, current: string | null) => void;
   setLegend: (mode: GraphKeyMode) => void;
   setReplayState: (state: GraphReplayState) => void;
   cancelMotion: () => void;
@@ -60,7 +62,7 @@ function omittedCounts(entries: readonly (readonly [number, string])[]): string 
 function toolbar(camera: GraphCamera): HTMLElement {
   const result = element("div"); result.className = "graph-tools";
   const title = element("div");
-  title.append(element("h2", "Relationship map"));
+  title.append(element("h2", "Relationship map"), camera.zoomLabel);
   result.append(title, camera.tools);
   const hint = element("span", "J/K · graph items"); hint.className = "graph-key-hint";
   title.append(hint);
@@ -70,9 +72,11 @@ function toolbar(camera: GraphCamera): HTMLElement {
 export function createGraphView(projection: GraphProjection, onSelect: (id: string) => void, recorded?: boolean,
   onPin?: (id: string) => void, identity?: object, layoutIdentity?: object): GraphView;
 export function createGraphView(projection: GraphProjection, onSelect: (selection: GraphSelection) => void, recorded: boolean,
-  onPin: ((id: string) => void) | undefined, identity: object, layoutIdentity: object | undefined, typed: true): GraphView;
+  onPin: ((id: string) => void) | undefined, identity: object, layoutIdentity: object | undefined, typed: true,
+  choosePinIds?: ReadonlySet<string>): GraphView;
 export function createGraphView(projection: GraphProjection, onSelect: ((id: string) => void) | ((selection: GraphSelection) => void),
-  recorded = false, onPin?: (id: string) => void, identity: object = {}, layoutIdentity: object = identity, typed = false): GraphView {
+  recorded = false, onPin?: (id: string) => void, identity: object = {}, layoutIdentity: object = identity, typed = false,
+  choosePinIds?: ReadonlySet<string>): GraphView {
   const state = positions.get(layoutIdentity) ?? { positions: new Map(), locked: new Set(), columns: null };
   positions.set(layoutIdentity, state);
   const layout = layoutGraph(projection, state.positions, state.columns ?? undefined);
@@ -85,7 +89,7 @@ export function createGraphView(projection: GraphProjection, onSelect: ((id: str
   const graph = createGraphDrawing(projection, layout, selectEvidence, onPin, (id) => interactions.toggleLock(id), (calls, trigger) => {
     if (calls.length === 1) selectEvidence({ kind: "event", id: calls[0]!.eventId });
     else chooser.open(calls, trigger);
-  }, recorded ? "replay-" : typed ? "lock-replay-" : "");
+  }, recorded ? "replay-" : typed ? "lock-replay-" : "", choosePinIds);
   const pane = element("section"); pane.className = "graph-pane"; pane.setAttribute("aria-label", "Relationship map");
   const viewport = element("div"); viewport.className = "graph-viewport"; viewport.tabIndex = 0;
   viewport.setAttribute("aria-label", "Map canvas. Drag the background to pan, use Control and wheel to zoom, or J and K to move between graph items.");
@@ -114,7 +118,13 @@ export function createGraphView(projection: GraphProjection, onSelect: ((id: str
     if (!current || !items.includes(current)) current = items[0] ?? null;
     for (const item of items) item.setAttribute("tabindex", item === current ? "0" : "-1");
   };
-  const focusItem = (event: FocusEvent) => syncControls(event.target);
+  const focusItem = (event: FocusEvent) => {
+    syncControls(event.target);
+    // Reveal the heading at manual zoom without moving a card under the pointer
+    if (event.target instanceof SVGElement && event.target.matches(".node-select:not(:active)")) {
+      event.target.querySelector(".node-heading")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  };
   const navigate = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !["j", "k"].includes(event.key)) return;
     const items = controls();
@@ -128,7 +138,10 @@ export function createGraphView(projection: GraphProjection, onSelect: ((id: str
   viewport.addEventListener("keydown", navigate);
   syncControls();
   interactions = new GraphInteractions(projection, layout, graph, camera, viewport, state, () => camera.setSelection(selected, related));
-  const reset = element("button", "Reset layout"); reset.type = "button";
+  const reset = element("button"); reset.type = "button";
+  reset.title = "Reset layout";
+  reset.setAttribute("aria-label", reset.title);
+  reset.append(icon("reset"));
   reset.addEventListener("click", () => interactions.reset()); camera.tools.append(reset);
   const footer = element("div"); footer.className = "graph-footer";
   if (recorded) footer.append(activity);
@@ -163,7 +176,7 @@ export function createGraphView(projection: GraphProjection, onSelect: ((id: str
   };
   return { pane, select: (id, relatedIds = []) => { selected = id; related = relatedIds; graph.select(id, relatedIds); camera.setSelection(id, relatedIds); },
     frameSelection: () => camera.frameSelection(), snapshotCamera: () => camera.snapshot(), restoreCamera: (state) => camera.restore(state),
-    hasEvidence: graph.hasEvidence, setObservedCalls, setRecordedEdges, setPinned: graph.setPinned,
+    hasEvidence: graph.hasEvidence, setObservedCalls, setRecordedEdges, setExecutionPath: graph.setExecutionPath, setPinned: graph.setPinned,
     setLegend: (mode) => { const next = graphKey(mode); legend.replaceWith(next); legend = next; },
     setReplayState: (state) => { chooser.setTrace(state.trace); motion.update(state); }, cancelMotion: motion.stop, dispose };
 }

@@ -202,6 +202,9 @@ test.describe("Detector report", () => {
     await expect(lanes).toHaveCount(2);
     await expect(lanes.nth(0)).toHaveClass(/detector-thread-/);
     await expect(lanes.nth(1)).toHaveClass(/detector-thread-/);
+    // T1 and main previously hashed to the same color
+    const colors = await lanes.evaluateAll((rows) => rows.map((row) => getComputedStyle(row).getPropertyValue("--thread-ink")));
+    expect(new Set(colors).size).toBe(2);
     await expect(lanes.nth(0)).toContainText("NON-ATOMIC WRITE");
     await expect(canvas).toContainText("Detector thread colors are separate from native threads");
 

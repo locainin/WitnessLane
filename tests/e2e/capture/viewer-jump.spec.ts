@@ -36,45 +36,63 @@ test("Empty CLI launch and import", async ({ page }, info) => {
   await page.locator(".empty-workspace input").setInputFiles("tests/fixtures/recordings/c-host.json");
   await expect(page.getByLabel("Replay position")).toBeEnabled();
   await expect(welcome).toBeHidden();
+  await expect(page.getByRole("tablist", { name: "Workspace views" })).toBeHidden();
+  await expect(page.getByRole("region", { name: "Selected run context" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Replay", exact: true })).toBeVisible();
 });
 
 test.describe("Jump to first finding — real viewer and upload gates", () => {
-  test("Real generated offline viewer.html (file://) jumps to first finding and re-jumps after Functions", async ({ page }) => {
-    const scratch = mkdtempSync(join(tmpdir(), "wl-e2e-viewer-"));
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+  for (const example of ["data-race/cross_language_write.c", "deadlock/rust_std_three_way_ffi.rs"]) {
+    test(`Offline finding · ${example}`, async ({ page }) => {
+      const scratch = mkdtempSync(join(tmpdir(), "wl-e2e-viewer-"));
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
 
-    try {
-      const trace = runWl(scratch, "--no-open", "--deadline", "3", join(repoRoot, "examples/data-race/cross_language_write.c"));
-      // Bare wl must still start fresh after a successful capture
-      await page.goto(pathToFileURL(runWl(scratch)).href);
-      await expect(page.getByRole("heading", { name: "Explore a program" })).toBeVisible();
-      const htmlPath = runWl(scratch, "view", trace);
-      expect(readFileSync(htmlPath, "utf8")).toContain('data-provenance="supervised"');
+      try {
+        const trace = runWl(scratch, "--no-open", "--deadline", "3", join(repoRoot, "examples", example));
+        // Bare wl must still start fresh after a successful capture
+        await page.goto(pathToFileURL(runWl(scratch)).href);
+        await expect(page.getByRole("heading", { name: "Explore a program" })).toBeVisible();
+        const htmlPath = runWl(scratch, "view", trace);
+        expect(readFileSync(htmlPath, "utf8")).toContain('data-provenance="supervised"');
 
-      await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "domcontentloaded" });
+        await page.goto(pathToFileURL(htmlPath).href, { waitUntil: "domcontentloaded" });
 
-      const jump = page.getByRole("button", { name: "Jump to first finding", exact: true });
-      await expect(jump).toBeEnabled({ timeout: 15_000 });
-      await expect(page.getByRole("heading", { name: "Explore a program" })).toBeHidden();
-      await jump.click();
-
-      const canvas = page.getByRole("region", { name: "Interaction canvas" });
-      await expect(canvas).toHaveAttribute("data-finding", "true");
-
-      // Switch to Functions mode, then re-click Jump to first finding — must reopen the finding scene cleanly
-      const functionsTab = page.getByRole("button", { name: "Functions", exact: true });
-      if (await functionsTab.isVisible()) {
-        await functionsTab.click();
+        const jump = page.getByRole("button", { name: "Jump to first finding", exact: true });
+        await expect(jump).toBeEnabled({ timeout: 15_000 });
+        await expect(page.getByRole("heading", { name: "Explore a program" })).toBeHidden();
+        await expect(page.getByRole("region", { name: "Run history" })).toBeHidden();
+        await expect(page.locator(".replay-inspector")).not.toContainText("Findings withheld");
         await jump.click();
-        await expect(canvas).toHaveAttribute("data-finding", "true");
-      }
 
-      expect(pageErrors).toEqual([]);
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  });
+        const canvas = page.getByRole("region", { name: "Interaction canvas" });
+        await expect(canvas).toHaveAttribute("data-finding", "true");
+
+        // Snapshot sites have no current invocation, even at a nonzero replay position
+        const currentCall = page.locator('.graph-node .node-select[aria-current="true"]');
+        // The root stays T1 even when only the workers appear in the cycle
+        if (example.startsWith("deadlock/")) {
+          await expect(currentCall).toHaveCount(0);
+          await expect(canvas.locator(".mutex-thread-card.thread-1 strong").first()).toContainText("T2 · Thread");
+        } else {
+          await expect(currentCall).toHaveCount(1);
+          await expect(canvas.locator(".race-thread-box.thread-0 .race-actor-top strong")).toHaveText("T1");
+        }
+
+        // Switch to Functions mode, then re-click Jump to first finding — must reopen the finding scene cleanly
+        const functionsTab = page.getByRole("button", { name: "Functions", exact: true });
+        if (await functionsTab.isVisible()) {
+          await functionsTab.click();
+          await jump.click();
+          await expect(canvas).toHaveAttribute("data-finding", "true");
+        }
+
+        expect(pageErrors).toEqual([]);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+  }
 
   test("Upload recordings across heap, race, mutex misuse, deadlock, and companion-only TSan all jump cleanly", async ({ page }) => {
     const pageErrors: string[] = [];

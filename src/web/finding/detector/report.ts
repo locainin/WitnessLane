@@ -125,7 +125,7 @@ export class DetectorReports {
     this.showRetainedChecks(bound ? checks : [], bundle);
     if (untrusted) this.host.append(element("p", evidence?.processBoundaryMarker?.observed
       ? "Process boundary observed; application evidence was withheld. Raw channels remain available for diagnosis."
-      : "Process boundary coverage is unproved; retained results are diagnostics. Raw channels remain available for diagnosis."));
+      : "Full process coverage is unproved. Automatic review shows the evidence available for each check."));
     if (reports.length) {
       this.disclosure.open = false;
       this.disclosure.replaceChildren(element("summary", `Detector reports · ${reports.length}`), this.content);
@@ -203,11 +203,8 @@ export class DetectorReports {
         element("p", `${known} ${unknown} because native analysis did not finish.`));
       return;
     }
-    if (this.processUnproved) {
-      this.deadlineStatus.replaceChildren(element("h2", "Capture ended at deadline · Findings withheld"),
-        element("p", `${count} process-unproved ${count === 1 ? "diagnostic" : "diagnostics"} retained.`));
-      return;
-    }
+    // A local finding may still be valid when full process coverage is unproved
+    if (this.processUnproved) return;
     this.deadlineStatus.replaceChildren(element("h2", `Capture ended at deadline · ${count} ${count === 1 ? "finding" : "findings"} retained`));
     if (count === 0) this.deadlineStatus.append(element("p", "No finding was retained before the deadline. Replay shows partial observations."));
   }

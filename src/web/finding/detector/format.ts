@@ -5,14 +5,6 @@
 import type { DetectorAccess, DetectorFrame } from "../../../core/recording/native";
 import { boundedText, element } from "../../display";
 
-// Detector thread IDs have their own namespace until a native mapping is recorded
-export function detectorThreadColor(threadId: string | null): string {
-  if (threadId === null) return "detector-thread-unknown";
-  let hash = 0;
-  for (const character of threadId) hash = (Math.imul(hash, 31) + character.codePointAt(0)!) >>> 0;
-  return `detector-thread-${hash % 6}`;
-}
-
 export function detectorAccessLabels(item: DetectorAccess): { mode: string; thread: string; summary: string } {
   const mode = `${item.atomic ? "Atomic " : ""}${item.mode === "read" ? "Read" : "Write"}`;
   const thread = item.threadId === null ? "unknown detector thread" : `detector thread ${boundedText(item.threadId, 80)}`;

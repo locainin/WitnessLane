@@ -150,11 +150,12 @@ function buildVisuals(
         ? "No locks held"
         : `Holds ${held.map((lock) => `Lock #${lock.lockId}`).join(", ")}`;
     const tid = threadNativeIds.get(event.threadId) ?? event.threadId;
+    const token = threadToken(trace, event.threadId);
     const visual: RaceAccessVisual = {
       index: idx,
-      shortThread: `T${idx + 1}`,
+      shortThread: token.label,
       tid: boundedText(tid, 25),
-      threadClass: threadToken(trace, event.threadId).className,
+      threadClass: token.className,
       language: site?.language ?? null,
       isWrite: event.kind === "valuewrite",
       value: event.value !== null ? String(event.value) : null,

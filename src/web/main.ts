@@ -6,6 +6,7 @@ import type { Inspection } from "../core/source/protocol";
 import { canonicalize, SourceError } from "../core/source/input";
 import { MAX_RECORDING_DOCUMENT_BYTES, readRecording, recordingEvidence, type Recording } from "../core/recording";
 import { hasSession, inspectSource } from "./api";
+import { icon } from "./icons";
 import { bindFileEntry } from "./workspace/file-entry";
 import { AutoInspect } from "./workspace/auto-inspect";
 import { createCaptureWorkflow } from "./capture/workflow";
@@ -20,6 +21,8 @@ import { createWorkspaceState, selectedRun, workspaceReducer,
 import { clearInspection, disposeInspection, renderInspection, setTab } from "./workspace/workbench";
 
 const welcome = document.querySelector<HTMLElement>(".empty-workspace")!;
+const sourceName = document.querySelector<HTMLElement>("#source-name")!;
+const caption = document.querySelector<HTMLElement>(".workspace-caption")!;
 const drawer = document.querySelector<HTMLDetailsElement>("#source-drawer")!;
 const source = document.querySelector<HTMLElement>("#source")!;
 const file = document.querySelector<HTMLInputElement>("#file")!;
@@ -34,6 +37,7 @@ const status = document.querySelector<HTMLElement>("#status")!;
 const results = document.querySelector<HTMLElement>("#results")!;
 const detection = document.querySelector<HTMLElement>("#detection")!;
 const mapDetection = document.createElement("span");
+const workspaceTabs = document.querySelector<HTMLElement>(".main-tabs")!;
 const mapTab = document.querySelector<HTMLButtonElement>("#map-tab")!;
 const replayTab = document.querySelector<HTMLButtonElement>("#replay-tab")!;
 const mapView = document.querySelector<HTMLElement>("#map-view")!;
@@ -49,6 +53,12 @@ const settingsMenu = new SettingsMenu(document.querySelector<HTMLDetailsElement>
 const captureForm = new CaptureForm(captureLabel, () => settingsMenu.open(), () => renderControls());
 const compactReplay = matchMedia("(max-width: 640px)");
 const historyButtons = new Map<string, HTMLButtonElement>();
+for (const [selector, name] of [
+  ["#open", "folder"], ["#capture", "record"], ["#open-recording", "import"], ["#export-recording", "export"],
+  [".more-actions > summary", "settings"], ["#map-tab", "code"], ["#replay-tab", "replay"],
+  ["#inspect", "reset"],
+] as const) document.querySelector(selector)!.prepend(icon(name));
+
 const offline = window.location.protocol === "file:";
 const embedded = offline ? document.querySelector<HTMLElement>("#embedded-recording") : null;
 let state = createWorkspaceState();
@@ -97,7 +107,8 @@ const workerView = new WorkerStatusView(workerStatus, {
 });
 
 function renderHistory(): void {
-  runHistory.hidden = state.runs.length === 0;
+  // A single offline run is already identified in the replay header
+  runHistory.hidden = !state.runs.length || (offline && state.runs.length === 1);
   historyNotice.textContent = state.historyNotice ?? "";
   // Reuse each button so selecting a run does not drop keyboard focus
   const keys = new Set(state.runs.map((run) => run.key));
@@ -168,10 +179,16 @@ function renderActiveView(): void {
   const map = state.presentation.view === "map";
   setTab(mapTab, map); setTab(replayTab, !map);
   drawer.hidden = !map || offline || !state.document.text;
+  sourceName.textContent = boundedText(state.document.name ?? "Source", 120);
   // A pending or failed inspection can still have an open source document
   welcome.hidden = !map || !!embedded || !!run || !!state.importing || state.document.phase !== "empty";
   results.hidden = !state.document.inspection;
-  replayTab.hidden = offline && !run;
+  caption.textContent = "";
+  if (!map && run) {
+    const trace = run.recording.timeline;
+    const threads = trace.bundle.threads.length;
+    caption.textContent = `${threads} ${threads === 1 ? "thread" : "threads"} · ${trace.orderedEvents.length} events`;
+  }
   mapView.hidden = !map; replayPane.hidden = map;
   if (!map && !replayView) ensureReplayView(state.selectedKey);
   layoutWorkspaceActions();
@@ -206,6 +223,7 @@ function statusMessage(): string {
 function renderControls(): void {
   status.textContent = statusMessage();
   status.classList.toggle("visually-hidden", hasSession && state.document.phase === "empty" && !state.document.readError && !state.importing && !state.importError);
+  status.classList.toggle("failure", !!state.importError || !!state.document.readError || state.document.phase === "error");
   results.setAttribute("aria-busy", String(state.document.phase === "queued" || state.document.phase === "inspecting"));
   inspect.disabled = !hasSession || !state.document.text || state.document.read !== null;
   const active = state.capture.kind !== "idle";
@@ -274,7 +292,7 @@ exportRecording.addEventListener("click", () => {
 
 mapTab.addEventListener("click", () => { replayView?.pause(); dispatch({ type: "view/selected", view: "map" }); });
 replayTab.addEventListener("click", () => dispatch({ type: "view/selected", view: "replay" }));
-mapTab.parentElement!.addEventListener("keydown", (event) => {
+workspaceTabs.addEventListener("keydown", (event) => {
   if (event.target !== mapTab && event.target !== replayTab) return;
   const target = event.key === "Home" ? mapTab : event.key === "End" ? replayTab
     : event.key === "ArrowLeft" || event.key === "ArrowRight" ? event.target === mapTab ? replayTab : mapTab : null;
@@ -391,7 +409,10 @@ if (offline) {
     const control = document.getElementById(id);
     if (control) control.hidden = true;
   }
-  mapTab.hidden = inspect.hidden = true;
+  // A file opens a single workspace with no source tab to switch back to
+  workspaceTabs.hidden = inspect.hidden = true;
+  mapView.setAttribute("role", "region");
+  replayPane.setAttribute("role", "region");
 }
 if (embedded) {
   dispatch({ type: "view/selected", view: "replay" });

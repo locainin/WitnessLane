@@ -10,19 +10,20 @@ import type { TraceIndex } from "../core/trace/indexing";
 import type { GraphLayout } from "./graph/layout";
 
 export const EVENT_WINDOW_SIZE = 16;
+export const MAX_VISIBLE_THREADS = 40;
 const threadTokens = new WeakMap<ValidatedTrace, Map<string, { label: string; className: string }>>();
 
 type WindowRange = { start: number; end: number; before: number; after: number; future: number };
 type Endpoint = { nodeId: string; x: number; y: number };
 
-export function threadToken(trace: ValidatedTrace, id: string): { label: string; className: string } {
+export function threadToken(trace: ValidatedTrace, id: string | null | undefined): { label: string; className: string } {
   // Thread numbers follow the recording order, not the current language
   let tokens = threadTokens.get(trace);
   if (!tokens) {
     tokens = new Map(trace.bundle.threads.map((thread, index) => [thread.id, { label: `T${index + 1}`, className: `thread-${index % 6}` }]));
     threadTokens.set(trace, tokens);
   }
-  return tokens.get(id) ?? { label: "T?", className: "thread-unknown" };
+  return (id == null ? undefined : tokens.get(id)) ?? { label: "T?", className: "thread-unknown" };
 }
 
 export function eventMark(event: TraceEvent, evidenceQualified: boolean): { symbol: string; label: string; className: string } {

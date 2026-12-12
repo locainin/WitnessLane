@@ -60,21 +60,6 @@ select { max-width: 13rem; border: 1px solid var(--border); border-radius: .3rem
 .recorded-row.event-unknown strong { color: var(--unknown); text-decoration: underline dashed; text-underline-offset: .2em; }
 .replay-inspector .source-pane { margin-top: .5rem; }
 
-/* Thread hues identify the same recorded thread in every replay view (dark default matches :root) */
-.thread-0 { --thread-ink: #a8ddff; --thread-fill: #193b50; }
-.thread-1 { --thread-ink: #e0bcff; --thread-fill: #352947; }
-.thread-2 { --thread-ink: #ffd297; --thread-fill: #463421; }
-.thread-3 { --thread-ink: #a3e5d2; --thread-fill: #203d38; }
-.thread-4 { --thread-ink: #ffbecd; --thread-fill: #472d37; }
-.thread-5 { --thread-ink: #c6d1ff; --thread-fill: #303956; }
-.thread-unknown { --thread-ink: #c2cbd5; --thread-fill: #303b44; }
-.detector-thread-0 { --thread-ink: #f2d66d; --thread-fill: #453c1b; }
-.detector-thread-1 { --thread-ink: #f1be92; --thread-fill: #473326; }
-.detector-thread-2 { --thread-ink: #cae49c; --thread-fill: #344026; }
-.detector-thread-3 { --thread-ink: #ecacd6; --thread-fill: #472b3d; }
-.detector-thread-4 { --thread-ink: #9edbd8; --thread-fill: #27403f; }
-.detector-thread-5 { --thread-ink: #d2b8f0; --thread-fill: #392f46; }
-.detector-thread-unknown { --thread-ink: var(--unknown); --thread-fill: var(--surface); }
 .flow-lane[class*="detector-thread-"] .flow-actor { border-left-style: dashed; }
 .recording-coverage { padding: .25rem .8rem; border-block: 1px solid var(--graph-border); color: var(--muted); font-size: .74rem; overflow-wrap: anywhere; }
 .recording-coverage p { margin: .3rem 0; line-height: 1.45; }

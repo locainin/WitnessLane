@@ -12,7 +12,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">W</span>
-        <div><h1>WitnessLane</h1><p>BOUNDARY EXPLORER / SOURCE &amp; RECORDING</p></div>
+        <div><h1>WitnessLane</h1><p>C / Rust boundary explorer</p></div>
       </div>
       <div class="actions" role="group" aria-label="Source actions">
         <button id="open" type="button">Open source</button>
@@ -69,7 +69,7 @@
 
     <main>
       <details id="source-drawer" class="source-drawer">
-        <summary><span>Source</span><span class="drawer-hint">Read only</span></summary>
+        <summary><span id="source-name">Source</span><span class="drawer-hint">Read only</span></summary>
         <pre id="source" aria-label="Source file" tabindex="0"></pre>
       </details>
       <div class="overview">
@@ -88,7 +88,7 @@
           <section id="run-context" aria-label="Selected run context" hidden>
             <p id="run-context-label"></p>
           </section>
-          <span class="workspace-caption">EVIDENCE WORKSPACE</span>
+          <span class="workspace-caption"></span>
         </div>
         <section id="map-view" class="view" role="tabpanel" aria-labelledby="map-tab">
           <section class="empty-workspace" aria-labelledby="welcome-title" hidden>

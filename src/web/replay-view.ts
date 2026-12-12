@@ -143,6 +143,11 @@ export class ReplayView {
   });
   private readonly details: ReplayDetails;
 
+  // The timeline also changes size when a neighbor opens or a compact view becomes visible
+  private readonly timelineResize = new ResizeObserver(() => {
+    this.events.revealTimeline(this.trace, this.selectedId, this.cursor, this.toolbar.follow.checked);
+  });
+
   constructor(container: HTMLElement, openRecording: () => void,
     private readonly onPlaybackChange: (phase: "playing" | "paused" | "ended") => void = () => {}) {
     this.compact = new CompactReplayViews(container, this.layout);
@@ -180,7 +185,7 @@ export class ReplayView {
       isCurrent: (trace) => this.trace === trace,
     });
     this.findingPresentation = new FindingPresentation({
-      timelineTitle: this.events.title, replayLanes: this.events.lanes, evidenceHead: this.events.head,
+      replayLanes: this.events.lanes, evidenceHead: this.events.head,
       filters: this.events.filters.host, rows: this.events.rows, rangeStatus: this.events.rangeStatus, scrub: this.toolbar.scrub,
     }, {
       trace: () => this.trace,
@@ -265,9 +270,9 @@ export class ReplayView {
       findingPresentation: this.findingPresentation, inspector: this.inspector, details: this.details,
       detectorReports: this.detectorReports, findingReview: this.findingReview, valueChanges: this.valueChanges,
       graph: this.graph, layout: this.layout, compact: this.compact, toolbar: this.toolbar,
-      onExpandTimeline: () => this.events.revealTimeline(this.trace, this.selectedId, this.cursor, this.toolbar.follow.checked),
       onExpandEvents: () => this.events.revealEvents(this.trace, this.selectedId, this.toolbar.follow.checked || this.forceFindingReveal),
     });
+    this.timelineResize.observe(this.events.lanes);
     this.render();
   }
 
@@ -325,7 +330,7 @@ export class ReplayView {
     return active?.kind === "event" && active.position === this.cursor ? timelineFindingLoop(trace, this.cursor) : null;
   }
 
-  dispose(): void { this.trace = null; this.inspector.dispose(); this.compact.dispose(); this.toolbar.dispose(); this.loopControls.dispose(); this.details.sources.clear(); this.detectorReports.dispose(); this.findingReview.dispose(); this.metadata.dispose(); this.flow.dispose(); this.playback.dispose(); this.frameSeek.cancel(); this.graph.dispose(); }
+  dispose(): void { this.timelineResize.disconnect(); this.trace = null; this.inspector.dispose(); this.compact.dispose(); this.toolbar.dispose(); this.loopControls.dispose(); this.details.sources.clear(); this.detectorReports.dispose(); this.findingReview.dispose(); this.metadata.dispose(); this.flow.dispose(); this.playback.dispose(); this.frameSeek.cancel(); this.graph.dispose(); }
 
   private selectGraphEvidence(trace: ValidatedTrace, selection: GraphSelection): void {
     if (this.trace !== trace) return;

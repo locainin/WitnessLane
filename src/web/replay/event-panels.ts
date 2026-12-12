@@ -28,7 +28,6 @@ interface EventActions {
 
 export class ReplayEventPanels {
   readonly timeline = element("section");
-  readonly title = element("div");
   readonly lanes = element("div");
   readonly evidence = element("section");
   readonly head = element("div");
@@ -60,11 +59,8 @@ export class ReplayEventPanels {
     this.clearFilter = action("Clear filters", actions.clear);
     this.timeline.className = "timeline";
     this.timeline.setAttribute("aria-label", "Recorded thread lanes");
-    this.title.className = "timeline-title";
-    const fit = action("Fit lanes", () => actions.fitTimeline(Math.max(this.title.offsetHeight, this.lanes.scrollHeight) + 2));
-    this.title.append(element("h2", "Recorded threads"), fit, element("span", "Cursor follows recorded events, not every instruction"));
     this.lanes.className = "thread-lanes";
-    this.timeline.append(this.title, this.lanes);
+    this.timeline.append(this.lanes);
 
     this.evidence.className = "recorded-evidence";
     this.head.className = "recorded-head";
@@ -134,7 +130,10 @@ export class ReplayEventPanels {
     this.interaction.disabled = !state.evidenceQualified || !selected?.callId;
     const matching = this.matching(index, filter, focus);
     const visible = matching.slice(0, matchingPrefixLength(matching, index.eventPositions, state.cursor));
-    renderLanes(this.lanes, state, visible, selectedId, this.actions.select, focus, follow, matching);
+    renderLanes({
+      container: this.lanes, state, visible, selectedId, select: this.actions.select, focus, follow, matching,
+      thread: filter.threadId, threadChanged: this.actions.threadChanged, fitTimeline: this.actions.fitTimeline,
+    });
     renderEventTable(this.rows, this.rowCount, state.trace, visible, selectedId, this.actions.select, focus, matching.length, follow);
     const next = matching[visible.length];
     const position = next ? index.eventPositions.get(next.id)! : null;

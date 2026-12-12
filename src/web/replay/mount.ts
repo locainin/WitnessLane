@@ -37,7 +37,6 @@ interface ReplayMountTargets {
   readonly layout: WorkspaceLayout;
   readonly compact: CompactReplayViews;
   readonly toolbar: ReplayToolbar;
-  readonly onExpandTimeline: () => void;
   readonly onExpandEvents: () => void;
 }
 
@@ -75,7 +74,6 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
   upper.append(primary, inspector.host);
   layout.split(primary, graph.host, events.timeline, {
     key: "replay-timeline", label: "Timeline", orientation: "horizontal", initial: 21, min: 15, max: 75,
-    onExpand: targets.onExpandTimeline,
   });
   layout.split(upper, primary, inspector.host, {
     key: "replay-inspector", label: "Inspector", orientation: "vertical", initial: 23, min: 15, max: 70,
@@ -84,7 +82,7 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
     targets.compact.host, targets.toolbar.host, views, targets.findingPresentation.context, empty, upper, events.evidence,
   );
   layout.split(container, upper, events.evidence, {
-    key: "replay-events", label: "Events", orientation: "horizontal", initial: 21, min: 15, max: 75, initiallyCollapsed: true,
+    key: "replay-events", label: "Events", orientation: "horizontal", initial: 28, min: 15, max: 75, initiallyCollapsed: true,
     onExpand: targets.onExpandEvents,
   });
 }

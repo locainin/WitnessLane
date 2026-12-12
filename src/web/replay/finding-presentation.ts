@@ -21,7 +21,6 @@ import { resetTimelineReveal } from "./events/timeline-scroll";
 import type { FindingWorkspace } from "./finding-workspace";
 
 type PaneElements = {
-  timelineTitle: HTMLElement;
   replayLanes: HTMLElement;
   evidenceHead: HTMLElement;
   filters: HTMLElement;
@@ -69,7 +68,7 @@ export class FindingPresentation {
     this.snapshot = null;
     this.elements.rows.parentElement?.classList.remove("finding-panes-active");
     this.lanes.hidden = this.events.hidden = true;
-    this.elements.timelineTitle.hidden = this.elements.replayLanes.hidden = this.elements.evidenceHead.hidden =
+    this.elements.replayLanes.hidden = this.elements.evidenceHead.hidden =
       this.elements.filters.hidden = this.elements.rows.hidden = false;
     this.lanes.replaceChildren();
     this.events.replaceChildren();
@@ -142,7 +141,7 @@ export class FindingPresentation {
     if (!panes) return;
     this.panes = panes;
     this.elements.rows.parentElement?.classList.add("finding-panes-active");
-    this.elements.timelineTitle.hidden = this.elements.replayLanes.hidden = this.elements.evidenceHead.hidden =
+    this.elements.replayLanes.hidden = this.elements.evidenceHead.hidden =
       this.elements.filters.hidden = this.elements.rows.hidden = true;
     this.elements.rangeStatus.hidden = true;
     this.lanes.replaceChildren(panes.lanes);

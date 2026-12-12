@@ -223,8 +223,14 @@ test.describe("Theme switching", () => {
     await page.locator("#recording-file").setInputFiles("tests/fixtures/recordings/c-host.json");
     await page.getByRole("button", { name: "Next", exact: true }).click();
     const position = await page.locator(".replay-position").innerText();
-    await (await themeControl(page)).selectOption("light");
-    await expect(page.locator(".replay-position")).toHaveText(position);
+    const theme = await themeControl(page);
+    for (const mode of ["dark", "light"]) {
+      await theme.selectOption(mode);
+      await expect(page.locator(".replay-position")).toHaveText(position);
+      const tick = page.locator('.lane-index-axis [aria-current="step"]');
+      const colors = await tick.evaluate((node) => [getComputedStyle(node).color, getComputedStyle(node).backgroundColor] as const);
+      expect(contrast(...colors)).toBeGreaterThanOrEqual(4.5);
+    }
     await expect(page.locator(".recording-description")).toContainText("Native recording claim (imported)");
   });
 });
@@ -249,6 +255,7 @@ test.describe("Responsive evidence", () => {
       await expect(page.locator(panel)).toBeVisible();
       await expect(page.getByRole("button", { name: `Hide ${label}`, exact: true })).toBeFocused();
     }
+    await page.getByRole("button", { name: "Jump to event 1", exact: true }).click();
     await expect(page.getByRole("listbox", { name: "Recorded events", exact: true })).toBeVisible();
   });
 

@@ -2,6 +2,7 @@
 // Finds the nearest window containing a matching event
 // Keeps pagination within the available event positions
 
+import { matchingPrefixLength } from "../../recorded/filters";
 import { EVENT_WINDOW_SIZE } from "../../visual-encoding";
 
 export function previousWindowStart(start: number): number {
@@ -11,14 +12,7 @@ export function previousWindowStart(start: number): number {
 export function nearestMatchingWindowStart(events: readonly { id: string }[], positions: ReadonlyMap<string, number>,
   range: { start: number; end: number }): number | null {
   if (!events.length) return null;
-  let low = 0;
-  let high = events.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const pos = positions.get(events[mid]!.id);
-    if (pos === undefined || pos < range.start) low = mid + 1;
-    else high = mid;
-  }
+  const low = matchingPrefixLength(events, positions, range.start - 1);
   let nearest: number | null = null;
   let distance = Infinity;
   for (const index of [low - 1, low]) {
@@ -35,25 +29,9 @@ export function windowJumpTarget<T extends { id: string }>(events: readonly T[],
   positions: ReadonlyMap<string, number>, range: { start: number; end: number }, cursor: number): { event: T; matching: boolean } | null {
   const minPos = Math.max(range.start, cursor + 1);
   if (minPos > range.end) return null;
-  let low = 0;
-  let high = matching.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const pos = positions.get(matching[mid]!.id) ?? 0;
-    if (pos < minPos) low = mid + 1;
-    else high = mid;
-  }
-  const match = matching[low];
-  if (match) {
-    const pos = positions.get(match.id);
-    if (pos !== undefined && pos >= minPos && pos <= range.end) return { event: match, matching: true };
-  }
-  const direct = events[minPos - 1];
-  if (direct && positions.get(direct.id) === minPos) return { event: direct, matching: false };
-  for (let i = 0; i < events.length; i++) {
-    const event = events[i]!;
-    const pos = positions.get(event.id);
-    if (pos !== undefined && pos >= minPos && pos <= range.end) return { event, matching: false };
-  }
-  return null;
+  const match = matching[matchingPrefixLength(matching, positions, minPos - 1)];
+  if (match && positions.get(match.id)! <= range.end) return { event: match, matching: true };
+  // The unfiltered trace contains every event in one-based recording order
+  const event = events[minPos - 1];
+  return event ? { event, matching: false } : null;
 }

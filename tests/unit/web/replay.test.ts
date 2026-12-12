@@ -184,6 +184,8 @@ describe("Event lanes & display", () => {
     const events = ["a", "b", "c", "d"].map((id) => ({ id }));
     const pos = new Map(events.map((item, i) => [item.id, i + 1]));
     expect(windowJumpTarget(events, [events[3]!], pos, { start: 2, end: 4 }, 1)).toEqual({ event: events[3]!, matching: true });
+    // A filter with no match in the current window still allows the next recorded event
+    expect(windowJumpTarget(events, [events[3]!], pos, { start: 1, end: 3 }, 1)).toEqual({ event: events[1]!, matching: false });
     expect(windowJumpTarget(events, events, pos, { start: 2, end: 4 }, 4)).toBeNull();
   });
 

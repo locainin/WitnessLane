@@ -24,11 +24,89 @@ test("Event jump bounds and cancel", async ({ page }) => {
   await number.press("Enter");
   await expect(slider).toHaveValue("12");
   await expect(jump).toBeFocused();
+  await expect(page.locator('.lane-index-axis [aria-current="step"]')).toHaveText("12");
   await jump.click();
   await number.fill("1");
   await number.press("Escape");
   await expect(jump).toBeFocused();
   await expect(slider).toHaveValue("12");
+});
+
+test("Thread isolation and restore", async ({ page }) => {
+  const slider = page.getByLabel("Replay position");
+  await slider.fill("12");
+  const lane = page.getByRole("button", { name: "Filter by T2", exact: true });
+  await lane.press("Enter");
+  await expect(lane).toBeFocused();
+  await expect(lane).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".lane-event.thread-0")).toHaveCount(0);
+  await expect(page.locator(".lane-event.thread-1").first()).toBeVisible();
+  await expect(slider).toHaveValue("12");
+  await page.getByRole("button", { name: "Show events", exact: true }).click();
+  const filter = page.getByLabel("Filter thread", { exact: true });
+  await expect(filter.locator("option:checked")).toContainText("T2");
+  await filter.selectOption({ index: 1 });
+  await expect(lane).toHaveAttribute("aria-pressed", "false");
+  await slider.fill("0");
+  await page.getByRole("button", { name: "Show all threads" }).click();
+  await expect(filter).toHaveValue("");
+  await expect(slider).toHaveValue("0");
+});
+
+test("Thread overview navigation", async ({ page }) => {
+  const trace = await readFixtureTrace(recording);
+  const thread = trace.bundle.threads[1]!;
+  const events = trace.orderedEvents.filter((event) => event.threadId === thread.id);
+  const row = page.getByRole("button", { name: /First event for T2/ });
+  await expect(row).toContainText(`${events.length} events`);
+  // One strip per thread keeps the number of elements independent of the event count
+  await expect(row.locator(".thread-marks")).toBeVisible();
+  expect(await row.locator(".thread-marks *").count()).toBeLessThanOrEqual(1);
+  await expect(page.locator(".lane-event")).toHaveCount(0);
+  await row.click();
+  await expect(page.getByLabel("Replay position")).toHaveValue(String(trace.orderedEvents.indexOf(events[0]!) + 1));
+  await expect(page.locator(".lane-event.thread-1[aria-pressed=true]")).toHaveCount(1);
+  await expect(row).toBeHidden();
+});
+
+test("Event and ruler alignment", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 820 });
+  await page.getByLabel("Replay position").fill("12");
+  const tick = page.locator('.lane-index-axis [aria-current="step"]');
+  const event = page.locator(".lane-event[aria-pressed=true]");
+  await expect(tick).toBeInViewport({ ratio: 1 });
+  const column = (await tick.boundingBox())!;
+  const selected = (await event.boundingBox())!;
+  expect(Math.abs(column.x + column.width / 2 - selected.x - selected.width / 2)).toBeLessThan(1);
+  const header = await page.locator(".lane-window").boundingBox();
+  expect(column.y).toBeGreaterThanOrEqual(header!.y + header!.height - 1);
+});
+
+test("Rewind restores the first window", async ({ page }) => {
+  const slider = page.getByLabel("Replay position");
+  await slider.press("End");
+  await expect(page.getByRole("button", { name: "Earlier window" })).toBeEnabled();
+  await slider.press("Home");
+  await expect(page.locator(".lane-index-axis > span").first()).toHaveText("1");
+  await expect(page.locator(".lane-axis-scroll")).toHaveJSProperty("scrollLeft", 0);
+});
+
+test("Selected row on expansion", async ({ page }) => {
+  await page.getByLabel("Replay position").fill("12");
+  await page.getByRole("button", { name: "Show events", exact: true }).click();
+  await expect(page.locator(".lane-event[aria-pressed=true]")).toBeInViewport({ ratio: .98 });
+  await expect(page.locator('.recorded-row[aria-selected="true"]')).toBeInViewport({ ratio: .98 });
+  await expect(page.getByRole("group", { name: "Recorded prefix filters" })).toContainText(/unverified/i);
+});
+
+test("Follow across compact views", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel("Replay position").fill("12");
+  await page.getByRole("group", { name: "Compact replay views" }).getByRole("button", { name: "Events", exact: true }).click();
+  await expect(page.locator(".lane-event[aria-pressed=true]")).toBeInViewport({ ratio: .98 });
+  const line = (await page.locator(".lane-cursor").boundingBox())!;
+  const tick = (await page.locator('.lane-index-axis [aria-current="step"]').boundingBox())!;
+  expect(Math.abs(line.x + line.width / 2 - tick.x - tick.width / 2)).toBeLessThan(1);
 });
 
 test("Compact menus dismiss one level at a time", async ({ page }) => {
@@ -102,6 +180,80 @@ test("Search and advance through matches", async ({ page }) => {
   await expect(slider).toHaveValue(String(matches[1]));
   await expect(page.getByText(/No events match/)).toBeVisible();
   await expect(jump).toBeHidden();
+});
+
+test("Cursor spans visible lanes", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 820 });
+  await page.getByLabel("Replay position").fill("12");
+  const cursor = page.locator(".lane-cursor");
+  const tick = page.locator('.lane-index-axis [aria-current="step"]');
+  const lanes = page.locator(".thread-lane");
+  await expect(lanes).toHaveCount(2);
+  await expect(cursor).toBeVisible();
+  // Scrolled events must pass behind the thread filter
+  await page.locator(".lane-axis-scroll").evaluate((el) => { el.scrollLeft = 110; el.scrollTop = 0; });
+  const heading = page.locator(".lane-thread").first();
+  expect(await heading.evaluate((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })).toBe(true);
+  await expect(cursor).toHaveAttribute("aria-hidden", "true");
+  const line = (await cursor.boundingBox())!;
+  const ruler = (await tick.boundingBox())!;
+  const first = (await lanes.first().boundingBox())!;
+  const last = (await lanes.last().boundingBox())!;
+  expect(Math.abs(line.x + line.width / 2 - ruler.x - ruler.width / 2)).toBeLessThan(1);
+  expect(line.y).toBeLessThanOrEqual(first.y);
+  expect(line.y + line.height).toBeGreaterThanOrEqual(last.y + last.height - 1);
+  await page.getByRole("button", { name: "Later window" }).click();
+  await expect(cursor).toHaveCount(0);
+  // A later window can offer a jump without revealing events ahead of the cursor
+  await expect(page.locator(".lane-event")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show nearest match" }).click();
+  await expect(tick).toHaveText("12");
+});
+
+test("Event columns and linked selection", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 820 });
+  const trace = await readFixtureTrace(recording);
+  const read = trace.orderedEvents.findIndex((event) => event.kind === "valueread") + 1;
+  const write = trace.orderedEvents.findIndex((event) => event.kind === "valuewrite") + 1;
+  expect(read).toBeGreaterThan(0);
+  expect(write).toBeGreaterThan(read);
+  const slider = page.getByLabel("Replay position");
+  await slider.fill(String(write));
+  await page.getByRole("button", { name: "Show events", exact: true }).click();
+  const rows = page.getByRole("listbox", { name: "Recorded events" });
+  const headers = rows.locator(".recorded-columns > span");
+  await expect(headers).toHaveText(["Event", "Thread", "Operation", "Context", "Value"]);
+  const readRow = rows.locator(`.recorded-row[data-event-index="${read}"]`);
+  const writeRow = rows.locator(`.recorded-row[data-event-index="${write}"]`);
+  const thread = trace.bundle.threads.find((item) => item.id === trace.orderedEvents[read - 1]!.threadId)!;
+  await expect(readRow).toHaveAccessibleName(new RegExp(`Thread ${thread.nativeId}.*Read.*Context.*Value`));
+  await expect(readRow.locator(".event-mark")).toHaveText("●");
+  await expect(writeRow.locator(".event-mark")).toHaveText("■");
+  const columnPositions = await headers.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().x));
+  const rowPositions = await writeRow.locator(":scope > *").evaluateAll((items) => items.map((item) => item.getBoundingClientRect().x));
+  expect(rowPositions).toHaveLength(5);
+  for (const [index, x] of rowPositions.entries()) expect(Math.abs(x - columnPositions[index]!)).toBeLessThan(1);
+  await writeRow.focus();
+  await writeRow.press("Home");
+  const first = rows.locator(".recorded-row").first();
+  await expect(first).toBeFocused();
+  const firstBounds = (await first.boundingBox())!;
+  const headerBounds = (await rows.locator(".recorded-columns").boundingBox())!;
+  expect(firstBounds.y).toBeGreaterThanOrEqual(headerBounds.y + headerBounds.height - 1);
+  await readRow.click();
+  await expect(slider).toHaveValue(String(read));
+  const readLane = page.locator(`.lane-event[data-event-index="${read}"]`);
+  await expect(readLane).toHaveAttribute("aria-pressed", "true");
+  await expect(readLane).toHaveAccessibleName(/Read/);
+  await expect(readRow).toHaveAttribute("aria-selected", "true");
+  const otherLane = page.locator('.lane-event:not([aria-pressed="true"])').first();
+  const otherIndex = await otherLane.getAttribute("data-event-index");
+  await otherLane.click();
+  await expect(slider).toHaveValue(otherIndex!);
+  await expect(rows.locator(`.recorded-row[data-event-index="${otherIndex}"]`)).toHaveAttribute("aria-selected", "true");
 });
 
 test("Zero-count filters stay keyboard accessible", async ({ page }) => {

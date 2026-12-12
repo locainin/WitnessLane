@@ -8,7 +8,7 @@ import { accessLockContexts } from "../../core/evidence/native-access-context";
 import type { TraceBundle, TraceEvent } from "../../core/trace";
 import type { NativeRecordingBundle } from "../../core/recording/native";
 import { traceIndex, type TraceIndex } from "../../core/trace/indexing";
-import { boundedText, element, formatHexAddress, language, threadNativeIdMap } from "../display";
+import { boundedText, element, formatHexAddress, language } from "../display";
 import { action, eventName } from "../event-display";
 import { isPredicateCheck, predicateValue, renderCheckHistory } from "../history/check";
 import { recordedCallContext } from "./call-context";
@@ -46,16 +46,15 @@ function addResources(fields: HTMLDListElement, index: TraceIndex, event: TraceE
   observedResource(fields, index, event);
 }
 
-function observationText(index: TraceIndex, threads: ReadonlyMap<string, string>, event: TraceEvent): string {
+function observationText(index: TraceIndex, event: TraceEvent): string {
   const site = index.sitesById.get(event.siteId ?? "");
-  const thread = threads.get(event.threadId) ?? event.threadId;
-  return `${threadToken(index.trace, event.threadId).label} · Thread ${boundedText(thread, 25)}: ${boundedText(site?.label ?? eventName(event), 64)} ${event.value ?? "unknown"}`;
+  const thread = threadToken(index.trace, event.threadId);
+  return `${thread.label} · Thread ${boundedText(thread.nativeId, 25)}: ${boundedText(site?.label ?? eventName(event), 64)} ${event.value ?? "unknown"}`;
 }
 
 function addObservations(detail: HTMLElement, state: ReplayState, event: TraceEvent, select: (event: TraceEvent) => void): void {
   if (!event.resourceInstanceId) return;
   const index = traceIndex(state.trace);
-  const threads = threadNativeIdMap(state.trace);
   const shown: TraceEvent[] = [];
   let total = 0;
   for (let i = state.observations.length - 1; i >= 0; i--) {
@@ -70,7 +69,7 @@ function addObservations(detail: HTMLElement, state: ReplayState, event: TraceEv
   const list = element("ul"); list.className = "observation-list";
   for (const item of shown) {
     const entry = element("li");
-    entry.append(action(observationText(index, threads, item), () => select(item)));
+    entry.append(action(observationText(index, item), () => select(item)));
     list.append(entry);
   }
   detail.append(element("h3", title), list, element("p", "Recorded observations do not establish a global memory order."));
@@ -292,8 +291,8 @@ export function renderRecordedDetail(detail: HTMLElement, state: ReplayState, ev
   const trace = state.trace.bundle;
   const index = traceIndex(state.trace);
   const site = index.sitesById.get(event.siteId ?? "");
-  const thread = trace.threads.find((item) => item.id === event.threadId);
-  const meta = element("p", `Thread ${boundedText(thread?.nativeId ?? event.threadId, 25)} · ${threadToken(state.trace, event.threadId).label} · sequence ${event.sequence}`);
+  const thread = threadToken(state.trace, event.threadId);
+  const meta = element("p", `Thread ${boundedText(thread.nativeId, 25)} · ${thread.label} · sequence ${event.sequence}`);
   meta.className = "detail-meta";
   const fields = element("dl"); fields.className = "detail-fields";
   if (site) field(fields, "Site", site.label);

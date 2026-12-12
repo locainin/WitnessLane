@@ -73,7 +73,6 @@ function laneEvent(context: LaneContext, event: TraceEvent): HTMLButtonElement {
 }
 
 function createLane(context: LaneContext, thread: ReplayThread): HTMLElement {
-  const native = context.state.trace.bundle.threads.find((item) => item.id === thread.id)!;
   const token = threadToken(context.state.trace, thread.id);
   const row = element("div"); row.className = "thread-lane";
   const active = context.thread === thread.id;
@@ -83,7 +82,7 @@ function createLane(context: LaneContext, thread: ReplayThread): HTMLElement {
   heading.setAttribute("aria-pressed", String(active));
   heading.setAttribute("aria-label", `Filter by ${token.label}`);
   const status = context.state.evidenceQualified ? laneContext(context.index, thread) : "Unverified context";
-  const name = `${token.label} · Thread ${boundedText(native.nativeId, 25)}`;
+  const name = `${token.label} · Thread ${boundedText(token.nativeId, 25)}`;
   const count = context.index.eventsByThread.get(thread.id)?.length ?? 0;
   const detail = `${name} · ${count} events in recording · Context at event ${context.state.cursor}: ${status}`;
   heading.title = `${active ? "Show all threads" : "Filter by this thread"}\n${detail}`;

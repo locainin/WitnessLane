@@ -7,7 +7,8 @@ import { isMemoryAccess } from "../../core/trace/memory-access";
 import { replayEvidenceQualified } from "../../core/replay";
 import type { TraceBundle, TraceEvent } from "../../core/trace";
 import type { TraceIndex } from "../../core/trace/indexing";
-import { element, threadNativeIdMap } from "../display";
+import { element } from "../display";
+import { threadToken } from "../visual-encoding";
 import { action } from "../event-display";
 
 export type RecordedCategory = "read" | "write" | "atomic" | "sync" | "check" | "finding";
@@ -66,11 +67,11 @@ function resourceSearchValues(index: TraceIndex, site: Site | undefined, instanc
   return [nameFor(index.resourcesById, instance?.resourceId), nameFor(index.resourcesById, site?.resourceId)];
 }
 
-function searchValues(event: TraceEvent, index: TraceIndex, threads: ReadonlyMap<string, string>): (string | undefined)[] {
+function searchValues(event: TraceEvent, index: TraceIndex): (string | undefined)[] {
   const site = index.sitesById.get(event.siteId ?? "");
   const call = index.callsById.get(event.callId ?? "");
   const instance = index.instancesById.get(event.resourceInstanceId ?? "");
-  return [...callableSearchValues(index, site, call), ...resourceSearchValues(index, site, instance), event.threadId, threads.get(event.threadId)];
+  return [...callableSearchValues(index, site, call), ...resourceSearchValues(index, site, instance), event.threadId, threadToken(index.trace, event.threadId).nativeId];
 }
 
 function matchesDimensions(filter: RecordedFilter, facts: RecordedFilterFacts): boolean {
@@ -90,13 +91,12 @@ export function recordedFilterPredicate(filter: RecordedFilter): (facts: Recorde
 
 export function filterRecordedEvents(events: readonly TraceEvent[], index: TraceIndex, focus: Focus | null,
   filter: RecordedFilter): TraceEvent[] {
-  const threads = filter.search ? threadNativeIdMap(index.trace) : new Map<string, string>();
   const categories = [...filter.categories];
   const matchesFilter = recordedFilterPredicate(filter);
   return events.filter((event) => matchesFilter({
     categories: categories.filter((kind) => matches(kind, event, index, focus)),
     crossing: filter.crossing && matches("crossing", event, index, focus), pinned: filter.pinned && matches("pinned", event, index, focus),
-    language: filter.language ? eventLanguage(event, index) : undefined, searchValues: filter.search ? searchValues(event, index, threads) : [],
+    language: filter.language ? eventLanguage(event, index) : undefined, searchValues: filter.search ? searchValues(event, index) : [],
   }));
 }
 

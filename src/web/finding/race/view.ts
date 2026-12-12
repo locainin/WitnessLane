@@ -11,7 +11,7 @@ import type { NativeFinding } from "../../../core/review/check-registry";
 import type { TraceEvent, ValidatedTrace } from "../../../core/trace";
 import { traceIndex } from "../../../core/trace/indexing";
 import { isWrappedHeapSite, isWrappedSite } from "../../../core/trace/site-id";
-import { boundedText, element, formatHexAddress, threadNativeIdMap } from "../../display";
+import { boundedText, element, formatHexAddress } from "../../display";
 import { eventName } from "../../event-display";
 import { recordedCallContext } from "../../recorded/call-context";
 import { siteExcerpt } from "../../source/excerpt";
@@ -77,7 +77,7 @@ function creatorThreadName(trace: ValidatedTrace, evidence: NativeRecordingBundl
 function findingListAccess(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined, event: TraceEvent): string {
   const context = recordedCallContext({ trace }, event);
   const name = context?.parent?.name ?? context?.executing?.name ?? compilerSite(evidence, event)?.functionName ?? "Recorded operation";
-  const nativeId = trace.bundle.threads.find((thread) => thread.id === event.threadId)?.nativeId ?? event.threadId;
+  const nativeId = threadToken(trace, event.threadId).nativeId;
   const creator = creatorThreadName(trace, evidence, nativeId);
   const origin = creator ? ` (creator ${boundedText(creator, 512)})` : "";
   const position = traceIndex(trace).eventPositions.get(event.id);
@@ -119,7 +119,6 @@ function buildVisuals(
   trace: ValidatedTrace,
   evidence: NativeRecordingBundle | undefined,
   events: readonly TraceEvent[],
-  threadNativeIds: ReadonlyMap<string, string>,
   locksByEvent: ReadonlyMap<string, readonly { readonly lockId: string }[]> | null,
 ): EnrichedAccess[] {
   const index = traceIndex(trace);
@@ -149,12 +148,11 @@ function buildVisuals(
       : held.length === 0
         ? "No locks held"
         : `Holds ${held.map((lock) => `Lock #${lock.lockId}`).join(", ")}`;
-    const tid = threadNativeIds.get(event.threadId) ?? event.threadId;
     const token = threadToken(trace, event.threadId);
     const visual: RaceAccessVisual = {
       index: idx,
       shortThread: token.label,
-      tid: boundedText(tid, 25),
+      tid: boundedText(token.nativeId, 25),
       threadClass: token.className,
       language: site?.language ?? null,
       isWrite: event.kind === "valuewrite",
@@ -189,9 +187,8 @@ export function raceFindingView(trace: ValidatedTrace, evidence: NativeRecording
   const effectiveStorage = storage ?? qualifiedStaticStorage(trace, evidence);
   const { title, overlap, events } = raceSummary(trace, evidence, finding, effectiveStorage);
   const processUnproved = finding.qualification === "process-unproved";
-  const threadNativeIds = threadNativeIdMap(trace);
   const locksByEvent = evidence?.rawChannels ? accessLockContexts(trace, evidence.rawChannels, evidence) : null;
-  const enriched = buildVisuals(trace, evidence, events, threadNativeIds, locksByEvent);
+  const enriched = buildVisuals(trace, evidence, events, locksByEvent);
   const visuals = enriched.map((item) => item.visual);
 
   const symbol = overlap && qualifiedSymbol(events, evidence, effectiveStorage);
@@ -265,7 +262,7 @@ export function raceFindingView(trace: ValidatedTrace, evidence: NativeRecording
   const details = element("details");
   details.append(element("summary", "Details"));
   for (const event of events) {
-    const tid = threadNativeIds.get(event.threadId) ?? event.threadId;
+    const tid = threadToken(trace, event.threadId).nativeId;
     const memory = event.memory;
     const address = memory ? ` · Address ${formatHexAddress(memory.address)} · ${memory.widthBytes} bytes` : " · Address unavailable";
     const atomicity = memory ? ` · ${memory.atomicity}${memory.order ? ` (${memory.order})` : ""}` : "";

@@ -6,13 +6,13 @@ import { matchesFocus, type Focus } from "../../../core/replay/focus";
 import { traceIndex, type TraceIndex } from "../../../core/trace/indexing";
 import type { TraceEvent, ValidatedTrace } from "../../../core/trace";
 import { replayEvidenceQualified } from "../../../core/replay";
-import { boundedText, element, threadNativeIdMap } from "../../display";
+import { boundedText, element } from "../../display";
 import { action } from "../../event-display";
 import { eventPresentation, markIcon } from "./mark";
 import { revealSelectedEvent } from "./scroll";
 import { threadToken } from "../../visual-encoding";
 
-type TableContext = { list: HTMLElement; trace: ValidatedTrace; index: TraceIndex; threads: ReadonlyMap<string, string>;
+type TableContext = { list: HTMLElement; trace: ValidatedTrace; index: TraceIndex;
   qualified: boolean; select: (event: TraceEvent) => void };
 const tableTraces = new WeakMap<HTMLElement, ValidatedTrace>();
 
@@ -57,7 +57,6 @@ function hiddenText(text: string): HTMLElement {
 function eventRow(context: TableContext, event: TraceEvent): HTMLButtonElement {
   const site = event.siteId ? context.index.sitesById.get(event.siteId) : undefined;
   const position = context.index.eventPositions.get(event.id)!;
-  const nativeId = context.threads.get(event.threadId) ?? event.threadId;
   const token = threadToken(context.trace, event.threadId);
   const mark = eventPresentation(event, context.qualified);
   const row = action("", () => {
@@ -70,8 +69,8 @@ function eventRow(context: TableContext, event: TraceEvent): HTMLButtonElement {
   row.setAttribute("role", "option");
   // Keep the full native id available without repeating it in every visible row
   const number = element("span"); number.append(hiddenText("Event "), document.createTextNode(String(position)));
-  const thread = element("span", token.label); thread.append(hiddenText(` · Thread ${nativeId}`));
-  thread.title = `Thread ${nativeId}`;
+  const thread = element("span", token.label); thread.append(hiddenText(` · Thread ${token.nativeId}`));
+  thread.title = `Thread ${token.nativeId}`;
   const source = element("span"); source.append(hiddenText("Context "), document.createTextNode(boundedText(site?.label ?? "No source site")));
   const value = element("span"); value.append(hiddenText("Value "), document.createTextNode(event.value === null ? "—" : event.value));
   if (site) source.title = boundedText(site.label, 512);
@@ -98,8 +97,7 @@ export function renderEventTable(list: HTMLElement, count: HTMLElement, trace: V
     return;
   }
   const index = traceIndex(trace);
-  const threads = threadNativeIdMap(trace);
-  const context = { list, trace, index, threads, qualified: replayEvidenceQualified(trace), select };
+  const context = { list, trace, index, qualified: replayEvidenceQualified(trace), select };
   if (tableTraces.get(list) !== trace) { list.replaceChildren(); tableTraces.set(list, trace); }
   const existing = new Map([...list.querySelectorAll<HTMLButtonElement>(".recorded-row")].map((row) => [row.dataset["eventId"], row]));
   const wanted = new Set(tail.map((event) => event.id));

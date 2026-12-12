@@ -3,7 +3,6 @@
 // Bounds user-supplied text before it reaches the page
 
 import type { AccessFact, BindingFact, FunctionFact, Language, ResourceFact, SourceRelationship } from "../core/source/protocol";
-import type { ValidatedTrace } from "../core/trace";
 import { truncateText } from "../core/text";
 
 export type Item = { type: "connection"; fact: SourceRelationship } | { type: "function"; fact: FunctionFact }
@@ -24,10 +23,6 @@ export function formatHexAddress(value: string | bigint): string {
   } catch {
     return value;
   }
-}
-
-export function threadNativeIdMap(trace: ValidatedTrace): Map<string, string> {
-  return new Map(trace.bundle.threads.map((thread) => [thread.id, thread.nativeId]));
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";

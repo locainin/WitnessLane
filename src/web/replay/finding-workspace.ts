@@ -1,6 +1,7 @@
 // Shows the controls for an investigation without creating a second replay
 
 import { element } from "../display";
+import { icon } from "../icons";
 import { action } from "../event-display";
 
 export type FindingViewMode = "split" | "finding" | "functions";
@@ -24,10 +25,15 @@ export class FindingWorkspace {
     this.viewSwitch.className = "finding-view-switch";
     this.viewSwitch.setAttribute("role", "group");
     this.viewSwitch.setAttribute("aria-label", "Finding layout");
+    this.functions.prepend(icon("map"));
+    this.split.prepend(icon("split"));
+    this.finding.prepend(icon("finding"));
     this.viewSwitch.append(this.functions, this.split, this.finding);
     this.rawReport = action("Raw report", () => showReport?.());
     this.rawReport.hidden = true;
-    this.host.append(action("Back to replay", back), this.viewSwitch, this.context, this.rawReport);
+    const leave = action("Back to replay", back);
+    leave.prepend(icon("back"));
+    this.host.append(leave, this.viewSwitch, this.context, this.rawReport);
     this.viewSwitch.hidden = !onMode;
     this.host.hidden = true;
   }

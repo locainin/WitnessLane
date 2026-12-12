@@ -54,7 +54,7 @@ describe("Finding loop & picture", () => {
     const scene = nativeFindingPicture(heap, uaf, () => {});
     expect(scene).toMatchObject({ object: "Allocation generation alloc", address: "0x1000 to 0x1008 (exclusive)", value: "8 bytes · Release completed" });
     const labels = scene?.lanes.flatMap((l) => l.operations).map((o) => typeof o === "string" ? o : o.label) ?? [];
-    expect(labels).toContain("Invalid attempt · Heap access attempt");
+    expect(labels).toContain("Access after release · Heap access attempt");
 
     const cross = await crossThreadHeapTrace();
     const crossTrace = await open(cross);

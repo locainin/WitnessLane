@@ -78,37 +78,23 @@ export function nativeFindingPicture(trace: ValidatedTrace, finding: NativeFindi
       active: selected.some((event) => event.id === anchor?.id), operations: selected.map((event) => {
         const site = index.sitesById.get(event.siteId ?? "");
         const callable = site && index.callablesById.get(site.callableId ?? "");
-        const role = detail?.kind !== "allocation" ? "" : event.id === detail.allocationEventId ? "Allocation · "
-          : event.id === detail.releaseEventId ? finding.checkId === "double-free" ? "First release attempt · " : "Release · "
-          : event.id === detail.attemptEventId ? finding.checkId === "double-free" ? "Second release attempt · " : "Invalid attempt · "
-          : finding.checkId === "double-free" && event.kind === "heapfreecomplete" && event.heap && "attemptId" in event.heap &&
-            event.heap.attemptId === detail.releaseEventId && event.heap.released !== false ? "First release completed · " : "";
         const isWrap = isWrappedSite(site?.id);
-        let opRole: "allocate" | "release" | "complete" | "violation" | undefined;
-        let roleBadge: string | undefined;
-        if (detail?.kind === "allocation") {
-          if (event.id === detail.allocationEventId) {
-            opRole = "allocate";
-            roleBadge = "ALLOC";
-          } else if (event.id === detail.attemptEventId) {
-            opRole = "violation";
-            roleBadge = finding.checkId === "heap-use-after-free" ? "STALE ACCESS"
-              : finding.checkId === "double-free" ? "DOUBLE FREE" : "INVALID FREE";
-          } else if (event.id === detail.releaseEventId) {
-            opRole = "release";
-            roleBadge = finding.checkId === "double-free" ? "FIRST FREE" : "FREE";
-          } else if (event.kind === "heapfreecomplete") {
-            opRole = "complete";
-            roleBadge = "RETIRED";
-          }
-        }
+        const role = detail?.kind !== "allocation" ? undefined
+          : event.id === detail.allocationEventId ? "allocate"
+          : event.id === detail.attemptEventId ? "violation"
+          : event.id === detail.releaseEventId ? "release"
+          : event.kind === "heapfreecomplete" && event.heap && "attemptId" in event.heap &&
+            event.heap.attemptId === detail.releaseEventId && event.heap.released !== false ? "complete" : undefined;
+        const title = role === "allocate" ? "Allocation" : role === "complete" ? "Release completed"
+          : role === "release" ? finding.checkId === "double-free" ? "First release attempt" : "Release attempt"
+          : finding.checkId === "double-free" ? "Second release attempt"
+          : finding.checkId === "heap-use-after-free" ? "Access after release" : "Invalid release attempt";
         const excerpt = site && !isWrap ? siteExcerpt(trace.bundle, site) : undefined;
-        return { label: `${role}${eventName(event)}${event.value === null ? "" : ` ${event.value}`}`,
+        return { label: `${role ? title + " · " : ""}${eventName(event)}${event.value === null ? "" : ` ${event.value}`}`,
           functionName: callable?.name ?? site?.label ?? "Recorded operation",
           location: siteLocation(site),
           eventId: event.id, select: () => select(event),
-          ...(opRole ? { role: opRole } : {}),
-          ...(roleBadge ? { roleBadge } : {}),
+          ...(role ? { step: { role, title, number: index.eventPositions.get(event.id)! } } : {}),
           ...(site?.language ? { language: site.language } : {}),
           ...(excerpt ? { excerpt } : {}) };
       }) });
@@ -121,6 +107,7 @@ export function nativeFindingPicture(trace: ValidatedTrace, finding: NativeFindi
   let object = "Recorded evidence";
   let value = `${events.length} retained ${events.length === 1 ? "operation" : "operations"}`;
   let address: string | undefined;
+  let range: Picture["allocation"];
   let relatedObjects: Picture["relatedObjects"];
   if (detail?.kind === "allocation") {
     const attempt = events.find((event) => event.id === detail.attemptEventId);
@@ -140,7 +127,9 @@ export function nativeFindingPicture(trace: ValidatedTrace, finding: NativeFindi
         "attemptId" in event.heap && event.heap.attemptId === detail.releaseEventId && event.heap.released !== false);
       value = `${allocation.size} bytes · ${completion ? "Release completed" : "Allocation observed"}`;
       address = `${formatHexAddress(base)} to ${formatHexAddress(end)} (exclusive)`;
-      if (detail.address !== allocation.address) note = `Attempt address ${formatHexAddress(detail.address)}. ${note}`;
+      if (detail.address !== allocation.address && finding.checkId !== "invalid-free") {
+        note = `Attempt address ${formatHexAddress(detail.address)}. ${note}`;
+      }
       if (finding.checkId === "heap-use-after-free" && detail.generation && attempt?.kind === "heapaccess" &&
           attempt.heap && "widthBytes" in attempt.heap && attempt.heap.allocationId === detail.generation) {
         note += ` Recorded pointer origin at the access: generation ${detail.generation}. Pointer capture is not linked to this generation in retained evidence.`;
@@ -152,6 +141,11 @@ export function nativeFindingPicture(trace: ValidatedTrace, finding: NativeFindi
         }
       }
       if (finding.checkId === "invalid-free" && attempt?.kind === "heapfreeattempt" && attempt.heap && "allocator" in attempt.heap) {
+        // Only plot a retained attempt strictly inside this generation
+        const pointer = BigInt(attempt.heap.address);
+        if (detail.reasons.includes("interior-pointer") && pointer > base && pointer < end) {
+          range = { base, size: end - base, attempt: pointer };
+        }
         note += ` Allowed release: base ${formatHexAddress(base)} · allocator ${allocation.allocator ?? "unresolved"}${formatLayout(allocation.layout)}.`;
         note += ` Attempt: ${formatHexAddress(attempt.heap.address)} · allocator ${attempt.heap.allocator ?? "unresolved"}${formatLayout(attempt.heap.layout)}.`;
       }
@@ -160,11 +154,11 @@ export function nativeFindingPicture(trace: ValidatedTrace, finding: NativeFindi
     }
     note = [...detail.reasons.map((reason) => allocationReasons[reason]), note].join(" ");
   }
-  if (new Set(events.map((event) => event.threadId)).size > 1) {
+  if (lanes.length > 1) {
     note += " Replay order alone does not establish cross-thread ordering.";
   }
   if (finding.qualification) note = `Process coverage is unproved; this is a diagnostic. ${note}`;
   return { title: `${finding.title}${finding.qualification ? " · process-unproved" : ""}`, scene: "native", lanes, object, value, note, finding: true,
-    ...(address ? { address } : {}), ...(relatedObjects?.length ? { relatedObjects } : {}),
+    ...(range ? { allocation: range } : {}), ...(address ? { address } : {}), ...(relatedObjects?.length ? { relatedObjects } : {}),
     ...(anchor ? { replayPosition: { trace, cursor: index.eventPositions.get(anchor.id)! } } : {}) };
 }

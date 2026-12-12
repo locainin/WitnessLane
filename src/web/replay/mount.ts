@@ -53,7 +53,7 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
   views.className = "replay-view-bar";
   targets.flow.toolbar.hidden = true;
   // Keep the evidence scope visible beside the replay views
-  views.append(targets.flow.toolbar, evidenceStatus, targets.metadata.host);
+  views.append(targets.investigation.host, targets.flow.toolbar, evidenceStatus, targets.metadata.host);
   empty.className = "replay-empty";
   empty.append(
     element("h2", "No execution recording loaded"),
@@ -78,8 +78,7 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
     key: "replay-inspector", label: "Inspector", orientation: "vertical", initial: 23, min: 15, max: 70,
   });
   container.replaceChildren(
-    targets.compact.host, targets.toolbar.host, targets.investigation.host,
-    targets.findingPresentation.context, views, empty, upper, events.evidence,
+    targets.compact.host, targets.toolbar.host, views, targets.findingPresentation.context, empty, upper, events.evidence,
   );
   layout.split(container, upper, events.evidence, {
     key: "replay-events", label: "Events", orientation: "horizontal", initial: 21, min: 15, max: 75, initiallyCollapsed: true,

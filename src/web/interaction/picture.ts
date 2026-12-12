@@ -14,6 +14,7 @@ import type { DetectorReport } from "../../core/recording/native";
 import { isPredicateCheck, predicateValue, recentMemoryAccesses } from "../history/check";
 import { compactDetectorFrames } from "../finding/detector/format";
 import { eventLanes, laneOmissions } from "./lanes";
+import type { AllocationRange } from "./allocation-range";
 import { memoryRangePicture } from "./memory-range";
 import { eventName } from "../event-display";
 import { threadToken } from "../visual-encoding";
@@ -39,8 +40,7 @@ interface Lane {
     select: () => void;
     current?: boolean;
     eventId?: string;
-    role?: NativeOperationRole;
-    roleBadge?: string;
+    step?: { role: NativeOperationRole; title: string; number: number };
     language?: "c" | "rust";
     excerpt?: string;
   })[];
@@ -58,6 +58,7 @@ interface Lane {
 export interface Picture {
   title: string;
   scene?: "native";
+  allocation?: AllocationRange;
   lanes: Lane[];
   object: string;
   address?: string;

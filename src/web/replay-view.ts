@@ -292,7 +292,7 @@ export class ReplayView {
     this.findingReview.prepare(trace, evidence, checks, companion);
     this.compact.open();
     this.empty.hidden = true;
-    this.toolbar.scrub.max = String(trace.orderedEvents.length);
+    this.toolbar.open(trace.orderedEvents.length);
     this.cursor = 0;
     this.toolbar.scrub.value = "0";
     this.selectedId = null;
@@ -340,7 +340,7 @@ export class ReplayView {
   }
 
   private playbackChanged(): void {
-    this.toolbar.play.textContent = this.playback.playing ? "Pause" : "Play";
+    this.toolbar.setPlaying(this.playback.playing);
     if (!this.playback.playing && this.trace && this.graph.view) {
       const event = this.selectedId ? traceIndex(this.trace).eventsById.get(this.selectedId) : undefined;
       this.graph.view.setReplayState({ trace: this.trace, focus: this.focus, event, motionKey: this.motionKey, cadence: null, seeking: false });
@@ -537,10 +537,9 @@ export class ReplayView {
   private updateControls(state: ReplayState | null): void {
     this.updateNavigation(state);
     this.toolbar.speed.disabled = !state || state.trace.orderedEvents.length === 0;
-    this.toolbar.scrub.disabled = !state || state.trace.orderedEvents.length === 0;
     this.toolbar.nextMatching.disabled = !state;
     this.events.updateControls(state, this.filter);
-    this.toolbar.follow.disabled = !state;
+    this.toolbar.follow.disabled = this.toolbar.pauseAtFinding.disabled = !state;
   }
 
   private followRange(range?: AddressSpan): void {
@@ -567,7 +566,9 @@ export class ReplayView {
       this.valueChanges.render(state.trace, this.cursor);
     } else this.valueChanges.host.hidden = true;
     this.graph.render(state, selected);
-    this.toolbar.position.textContent = state.trace.orderedEvents.length ? `${this.cursor} / ${state.trace.orderedEvents.length} events` : "No recorded events";
+    const total = state.trace.orderedEvents.length;
+    this.toolbar.position.textContent = total ? `${this.cursor} / ${total} events` : "No recorded events";
+    this.toolbar.scrub.setAttribute("aria-valuetext", this.toolbar.position.textContent);
     this.metadata.render(state);
     const follow = this.toolbar.follow.checked || this.forceFindingReveal;
     this.toolbar.nextMatching.disabled = this.events.render(state, selected, this.selectedId, this.filter, this.focus,

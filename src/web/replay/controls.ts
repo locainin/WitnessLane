@@ -1,29 +1,10 @@
-// Shares fixed playback cadence and compact navigation across replay formats
-
+// Keeps secondary controls and pane selection usable at narrow widths
 import { element } from "../display";
-import { action, navigationMenu } from "../event-display";
+import { action } from "../event-display";
 import type { WorkspaceLayout } from "../workspace/layout";
 
-export function replayCadence(change: () => void): { select: HTMLSelectElement; note: HTMLElement } {
-  const select = element("select");
-  const note = element("span", "Fixed event cadence. Original execution timing is not preserved.");
-  note.id = "replay-cadence-note";
-  note.className = "replay-cadence-note";
-  select.setAttribute("aria-label", "Replay cadence");
-  select.setAttribute("aria-describedby", note.id);
-  select.title = note.textContent ?? "";
-  for (const [milliseconds, rate] of [[1000, 1], [500, 2], [250, 4], [100, 10]] as const) {
-    const option = element("option", `${rate} events/s`);
-    option.value = String(milliseconds);
-    select.append(option);
-  }
-  select.value = "500";
-  select.addEventListener("change", change);
-  return { select, note };
-}
-
-function placeReplayOptions(bar: HTMLElement, menu: HTMLDetailsElement, ...options: HTMLElement[]): () => void {
-  const compact = matchMedia("(max-width: 640px)");
+export function placeReplayOptions(bar: HTMLElement, menu: HTMLDetailsElement, ...options: HTMLElement[]): () => void {
+  const compact = matchMedia("(width < 1200px)");
   const panel = menu.querySelector<HTMLElement>(".replay-more-body")!;
   const toggle = menu.querySelector<HTMLElement>("summary")!;
   const group = element("div");
@@ -39,47 +20,6 @@ function placeReplayOptions(bar: HTMLElement, menu: HTMLDetailsElement, ...optio
   compact.addEventListener("change", place);
   place();
   return () => compact.removeEventListener("change", place);
-}
-
-// Wires the shared scrub slider, cursor checkboxes, and compact navigation bar
-export function populateReplayControls(options: {
-  readonly bar: HTMLElement;
-  readonly previous: HTMLButtonElement;
-  readonly next: HTMLButtonElement;
-  readonly play: HTMLButtonElement;
-  readonly cadence: ReturnType<typeof replayCadence>;
-  readonly firstFinding: HTMLButtonElement;
-  readonly menuButtons: readonly HTMLButtonElement[];
-  readonly scrub: HTMLInputElement;
-  readonly position: HTMLElement;
-  readonly follow: HTMLInputElement;
-  readonly pauseAtFinding: HTMLInputElement;
-  readonly loop: HTMLElement;
-  readonly scheduleSeek: (position: number) => void;
-  readonly flushSeek: () => void;
-  readonly followChanged: () => void;
-}): () => void {
-  const { bar, previous, next, play, cadence, firstFinding, menuButtons, scrub, position, follow, pauseAtFinding, loop } = options;
-  bar.className = "replay-controls";
-  position.className = "replay-position";
-  scrub.type = "range";
-  scrub.min = "0";
-  scrub.value = "0";
-  scrub.setAttribute("aria-label", "Replay position");
-  scrub.addEventListener("input", () => options.scheduleSeek(Number(scrub.value)));
-  // A completed drag must commit the last scheduled position
-  scrub.addEventListener("change", options.flushSeek);
-  follow.type = "checkbox";
-  follow.checked = true;
-  follow.addEventListener("change", options.followChanged);
-  const followLabel = element("label"); followLabel.append(follow, document.createTextNode(" Follow cursor"));
-  pauseAtFinding.type = "checkbox";
-  pauseAtFinding.checked = true;
-  const pauseLabel = element("label"); pauseLabel.append(pauseAtFinding, document.createTextNode(" Pause at finding"));
-  const { menu: navigation, dispose: disposeMenu } = navigationMenu(...menuButtons);
-  bar.append(previous, next, play, cadence.select, cadence.note, firstFinding, navigation, scrub, position);
-  const disposeOptions = placeReplayOptions(bar, navigation, followLabel, pauseLabel, loop);
-  return () => { disposeOptions(); disposeMenu(); };
 }
 
 export type CompactView = "finding" | "map" | "events";

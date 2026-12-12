@@ -20,6 +20,7 @@ test.describe("Replay recording workflow", () => {
     }
     const replay = page.locator("#replay-view");
     await expect(replay.getByRole("button", { name: "Import recording", exact: true })).toBeVisible();
+    await expect(replay.getByRole("separator")).toHaveCount(0);
     await expect(replay).not.toContainText("bun run capture");
   });
 

@@ -1,3 +1,13 @@
+/* Preserve room for evidence on short desktop screens */
+@media (min-width: 1025px) and (681px <= height <= 820px) {
+  body:has(#replay-view:not([hidden])) {
+    .topbar { min-height: 3rem; padding-block: .25rem; }
+    main { padding-block: .25rem; }
+    .overview, .replay-controls, .replay-view-bar { padding-block: .2rem; }
+    .replay-stage[data-layout="combined"] .interaction-canvas { padding-block: .45rem; }
+  }
+}
+
 @media (max-width: 1024px), (max-height: 680px) {
   body { height: auto; min-height: 100dvh; overflow-y: auto; overflow-x: clip; }
   .topbar { flex-wrap: wrap; padding: .7rem 1rem; }
@@ -7,10 +17,15 @@
   .workspace-caption, .evidence-label { display: none; }
   .workbench-head { flex-wrap: wrap; gap: .15rem .6rem; }
   #run-context:not([hidden]) { flex: 1 1 100%; flex-wrap: wrap; }
+  #run-context-label { text-wrap: balance; }
   .workbench, .view, #results { min-height: 0; }
   #results:not([hidden]) { height: auto; }
   .empty-workspace:not([hidden]) { height: auto; min-height: max(23rem, calc(100dvh - 15rem)); }
   .trace-art { margin-top: 0; }
+  .thread-lanes:not([hidden]) { height: auto; }
+  .lane-axis-scroll { max-height: 18rem; }
+  .lane-window [data-window="fit"] { display: none; }
+  .lane-window span { margin-left: 0; }
   .map-upper { display: flex; flex: none; flex-direction: column; }
   .graph-host { flex: 0 0 auto; height: auto; }
   .graph-host .graph-pane { height: auto; min-height: 24rem; }
@@ -30,11 +45,8 @@
   .recorded-graph { flex-direction: column; min-height: 18rem; overflow: visible; }
   .timeline { min-height: 11rem; }
   .recorded-evidence { flex: none !important; min-height: 12rem; }
+  .replay-filter-chips > span { flex: 1 1 100%; }
   .recorded-rows { flex: 0 1 auto; max-height: 18rem; }
-  .recorded-row { grid-template-columns: 1fr 1fr; min-height: 2.1rem; }
-  .timeline-title { align-items: flex-start; flex-direction: column; gap: .2rem; }
-  .timeline-title span { position: static; width: auto; height: auto; overflow: visible; clip-path: none; white-space: normal; }
-  .lane-window span { white-space: normal; }
   .workspace-splitter { display: none; }
   .map-upper > .graph-host, .map-upper > .inspector, .replay-upper > .replay-primary, .replay-upper > .inspector { flex: none !important; }
   .recorded-graph > .graph-pane { flex: none; height: auto; min-height: 22rem; }
@@ -45,16 +57,16 @@
   .replay-stage { display: flex; flex: none; flex-direction: column; height: auto; }
   .replay-stage > .graph-pane { flex: none; }
   .interaction-canvas { min-height: 19rem; }
+  .interaction-canvas[data-scene="native"] { flex: none; }
   .replay-stage[data-layout="combined"] { overflow: visible; }
   .replay-stage[data-layout="combined"] > .interaction-canvas { min-height: 12rem; }
   .replay-stage .graph-tools > div:first-child { flex: initial; }
   .events-pane-handle { display: flex; justify-content: flex-end; padding: .2rem .55rem; border-block: 1px solid var(--graph-border); }
   .events-pane-handle > button { min-height: 2rem; }
   .workspace-pane-toggle { display: block; align-self: flex-start; margin: .35rem .8rem; min-height: 2rem; padding: .2rem .55rem; color: var(--link); font-size: var(--text-caption); }
-  .camera-tools button { min-width: 2rem; min-height: 2rem; }
   .replay-controls button, .recorded-head button { min-height: 2rem; }
 }
-@media (pointer: coarse) {
+@media (max-width: 1024px), (max-height: 680px), (pointer: coarse) {
   .camera-tools button { min-width: 2rem; min-height: 2rem; }
 }
 
@@ -68,6 +80,27 @@
 }
 
 @media (max-width: 640px) {
+  .topbar { position: relative; flex-direction: column; align-items: flex-start; gap: .45rem; }
+  .topbar .more-actions { position: absolute; top: .7rem; right: 1rem; }
+  .topbar .brand { padding-right: 5.5rem; }
+  .actions { gap: .3rem; }
+  .actions > #export-recording:disabled { display: none; }
+  .actions > #worker-status { order: 1; }
+  .recorded-head, .replay-filter-chips { padding: .45rem; }
+  .recorded-head { gap: .4rem; }
+  .recorded-head > span { margin-inline: 0; }
+  .replay-filter-chips > :is(select, input[type="search"]) { flex: 1 1 9rem; min-width: 0; }
+  .replay-filter-chips button, .lane-window button { min-height: 2rem; }
+  .actions > button, .topbar .more-actions > summary { padding-inline: .4rem; font-size: var(--text-caption); }
+  .actions > button > .icon { margin-inline-end: .25rem; }
+  .brand p { display: none; }
+  main { padding-inline: .5rem; }
+  .lane-axis-row, .thread-lane { grid-template-columns: 10.6rem 1fr; }
+  .lane-axis-scroll { scroll-padding-left: 10.6rem; }
+  .seek { flex-basis: 100%; }
+  .replay-controls > .transport button { width: 2.25rem; height: 2.25rem; }
+  .finding-view-switch .icon, .canvas-switch .icon { display: none; }
+  .finding-view-switch { flex-wrap: wrap; }
   /* Compact replay uses the existing panels as views instead of stacking them */
   .compact-replay:not([hidden]) { display: grid; gap: .45rem; padding: .65rem .8rem .55rem; border-bottom: 1px solid var(--border); }
   .compact-replay-views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .35rem; }
@@ -76,21 +109,14 @@
   .replay-workspace[data-compact-view] .events-pane-handle,
   .replay-workspace[data-compact-view]:not([data-compact-view="events"]) > .recorded-evidence,
   .replay-workspace[data-compact-view]:not([data-compact-view="events"]) .replay-primary > :is(.timeline, .workspace-pane-toggle),
-  .replay-workspace[data-compact-view]:not([data-compact-view="map"]) :is(.recorded-graph, .canvas-switch),
+  .replay-workspace[data-compact-view]:not([data-compact-view="map"], [data-finding-workspace]) :is(.recorded-graph, .canvas-switch),
   .replay-workspace[data-compact-view]:not([data-compact-view="finding"]) .replay-upper > :is(.replay-inspector, .workspace-pane-toggle),
-  .replay-workspace[data-compact-view="finding"] .replay-primary { display: none; }
+  .replay-workspace[data-compact-view="finding"]:not([data-finding-workspace]) .replay-primary { display: none; }
   .replay-workspace[data-compact-view="finding"] .workspace-pane-toggle[aria-expanded="true"]:not(:focus) { display: none; }
   .replay-workspace[data-compact-view] .replay-controls { gap: .28rem; padding: .35rem .8rem; }
   .replay-workspace[data-compact-view] .replay-controls :is(button, select) { padding-inline: .35rem; }
   .replay-view-bar .canvas-switch { min-width: 0; flex-wrap: wrap; }
-  .replay-more-body .replay-secondary-options { display: grid; gap: .25rem; padding-top: .3rem; border-top: 1px solid var(--border); }
-  .replay-more-body .playback-loop-panel { position: static; min-width: 0; margin-top: .3rem; box-shadow: none; }
-  body:has(#replay-view[data-compact-view]:not([hidden])) .brand { padding-right: 4.5rem; }
-  body:has(#replay-view[data-compact-view]:not([hidden])) .brand p { display: none; }
-  body:has(#replay-view[data-compact-view]:not([hidden])) .topbar { position: relative; flex-direction: column; align-items: flex-start; gap: .45rem; }
-  body:has(#replay-view[data-compact-view]:not([hidden])) .topbar .more-actions { position: absolute; top: .7rem; right: 1rem; }
   .more-menu .worker-status-card { position: static; width: auto; max-width: min(20rem, 100%); margin-top: .3rem; box-shadow: none; }
-  .replay-workspace[data-finding-functions] :is(.replay-primary, .recorded-graph) { display: flex; }
   .replay-workspace[data-finding-workspace] > .compact-replay { display: none; }
   .replay-workspace[data-finding-functions] .replay-inspector { display: none; }
   .replay-workspace[data-finding-context="expanded"] :is(.replay-primary, .timeline) { display: block; }

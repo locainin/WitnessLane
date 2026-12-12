@@ -1,5 +1,6 @@
 // Mounts the replay workspace DOM panes, splitters, empty state, and inspector views
 
+import { icon } from "../icons";
 import { element } from "../display";
 import { action as button } from "../event-display";
 import type { DetectorReports } from "../finding/detector/report";
@@ -55,10 +56,12 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
   // Keep the evidence scope visible beside the replay views
   views.append(targets.investigation.host, targets.flow.toolbar, evidenceStatus, targets.metadata.host);
   empty.className = "replay-empty";
+  const open = button("Import recording", targets.openRecording);
+  open.className = "primary";
+  open.prepend(icon("import"));
   empty.append(
-    element("h2", "No execution recording loaded"),
-    button("Import recording", targets.openRecording),
-    element("p", "Capture supported source or import an existing recording to browse its evidence."),
+    icon("replay"), element("h2", "No execution recording loaded"),
+    element("p", "Import a WitnessLane JSON recording to inspect threads, events and findings."), open,
   );
   const upper = element("div");
   upper.className = "replay-upper";

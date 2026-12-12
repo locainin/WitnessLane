@@ -40,35 +40,43 @@ $ wl examples/deadlock/shutdown_cycle_ffi.rs
 Analyzing source...
 Compiling the selected source...
 Recording one execution...
+...
 Validating the recording...
 Recording ready: target timeout
 Automatic review: 1 WitnessLane finding(s).
+...
   Mutex deadlock: finding, 1 mutex wait cycle evaluated, 1 finding(s)
+Automatic review: capture evidence is incomplete.
 ```
 
-`wl` saves the recording and opens the interactive local replay viewer, mapping threads, locks, and edges directly back to your original source lines:
+`wl` saves the recording and opens the local replay viewer. Select **Jump to first finding** to see why shutdown stalled. The main thread holds `STATE` while waiting for the C worker to finish. The worker calls back into Rust and waits for the same mutex.
 
-![WitnessLane Interactive GUI — Wait Cycle View](assets/gui-preview.png)
+![Two-thread wait cycle through a join and the STATE mutex, with the blocked Rust call highlighted on line 14](assets/gui-preview.png)
 
 <details>
-<summary><b>See a cross-language Data Race in Split View (Functions + Finding)</b></summary>
+<summary><b>Cross-language data race in split view</b></summary>
 
-<br/>
+In [`cross_language_write.c`](examples/data-race/cross_language_write.c), a C write and a Rust read overlap by four bytes. Select either thread in the finding to inspect its source line.
 
-WitnessLane detects C, Rust, and cross-FFI data races natively on stable Rust via vector clocks—connecting both racing threads directly to the conflicting memory range, byte-level overlap map, and source lines in a resizable split view:
-
-![WitnessLane Interactive GUI — Cross-Language Data Race](assets/gui-race.png)
+![Function map and four-byte overlap between a C write on line 45 and a Rust read on line 70, with the read selected in the event list](assets/gui-race.png)
 
 </details>
 
 <details>
-<summary><b>See a cross-language Use-After-Free in the GUI</b></summary>
+<summary><b>Use after free across the FFI boundary</b></summary>
 
-<br/>
+In this run, [`cross_ffi_c_alloc_rust_read.rs`](examples/use-after-free/cross_ffi_c_alloc_rust_read.rs) exited with status `0`. The replay shows C freeing the buffer on line 27 and Rust reading through the stale pointer on line 11.
 
-Even when a process exits `0` because the allocator reused a freed address, WitnessLane links the allocation, release, and stale FFI access onto one timeline:
+![Allocation at event 8, completed release at event 17, and the highlighted Rust read at event 20](assets/gui-uaf.png)
 
-![WitnessLane Interactive GUI — Cross-Language Use-After-Free](assets/gui-uaf.png)
+</details>
+
+<details>
+<summary><b>Open a saved recording from Welcome</b></summary>
+
+Run `wl` without arguments to choose a recording or drop a JSON file into the viewer. Expand **Terminal commands** to copy an example command.
+
+![WitnessLane welcome screen with Choose recording and the expanded terminal commands below it](assets/gui-welcome.png)
 
 </details>
 

@@ -76,6 +76,9 @@ test.describe("Shell accessibility", () => {
     await expect(menu).toBeHidden();
     await expect(trigger).toBeFocused();
     await trigger.click();
+    await page.keyboard.press("Shift+Tab");
+    await expect(menu).toBeHidden();
+    await trigger.click();
     await page.mouse.click(1, 1);
     await expect(menu).toBeHidden();
     await expect(trigger).toBeFocused();

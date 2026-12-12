@@ -18,9 +18,7 @@ export class SettingsMenu {
       control.before(slot);
       return { control, slot };
     });
-    this.popover = bindDismissibleDetails(details, this.trigger, { panel: this.menu, align: "right" });
-    // Reposition when nested disclosures (such as Capture settings) change menu height
-    details.addEventListener("toggle", () => this.popover.position(), true);
+    this.popover = bindDismissibleDetails(details, this.trigger, this.menu);
   }
 
   open(): void {

@@ -87,72 +87,70 @@ function positionFloatingPanel(details: HTMLDetailsElement, trigger: HTMLElement
 // Closes a <details> popover on Escape or outside click, coordinates sibling popovers, and clamps floating panels
 export function bindDismissibleDetails(
   details: HTMLDetailsElement,
-  trigger?: HTMLElement,
-  options?: { readonly panel?: HTMLElement; readonly align?: "left" | "right" },
-): { readonly dispose: () => void; readonly position: () => void } {
-  const summary = trigger ?? details.querySelector<HTMLElement>(":scope > summary");
-  const panel = options?.panel;
-  const align = options?.align ?? "right";
-  const controller = new AbortController();
-  const { signal } = controller;
-  let observer: ResizeObserver | null = null;
-  const position = (): void => {
-    if (panel && summary) positionFloatingPanel(details, summary, panel, align);
-  };
-  const dispose = (): void => {
+  summary: HTMLElement,
+  panel: HTMLElement,
+  align: "left" | "right" = "right",
+) {
+  const position = () => positionFloatingPanel(details, summary, panel, align);
+  const observer = new ResizeObserver(position);
+  let active: AbortController | undefined;
+  const close = (): void => {
     activePopovers.delete(details);
-    observer?.disconnect();
-    observer = null;
-    controller.abort();
+    observer.disconnect();
+    active?.abort();
+    active = undefined;
   };
-  activePopovers.add(details);
-  details.addEventListener("toggle", () => {
-    if (!details.open) return;
-    // Close unrelated popovers while keeping ancestor/descendant nesting intact
+  // The native toggle event can arrive after the next Tab or Escape
+  const state = new MutationObserver(toggle);
+  const dispose = (): void => {
+    close();
+    state.disconnect();
+  };
+  // Only open menus need global events and layout observations
+  function toggle(): void {
+    if (!details.open) return close();
+    if (active) return;
     for (const other of activePopovers) {
-      if (other !== details && other.open && !details.contains(other) && !other.contains(details)) {
-        other.open = false;
-      }
+      if (!details.contains(other) && !other.contains(details)) other.open = false;
     }
+    activePopovers.add(details);
+    active = new AbortController();
+    const { signal } = active;
     position();
-  }, { signal });
-  if (panel && summary) {
-    // Reposition immediately on click microtask to eliminate the 1-frame jump before async toggle fires
-    summary.addEventListener("click", () => queueMicrotask(position), { signal });
-    window.addEventListener("resize", () => { if (details.open) position(); }, { signal });
+    observer.observe(summary);
+    observer.observe(panel);
+    window.addEventListener("resize", position, { signal });
     window.addEventListener("scroll", (event) => {
-      if (!details.open) return;
-      if (event.target instanceof Node && panel.contains(event.target)) return;
-      position();
+      if (event.target instanceof Node && !panel.contains(event.target)) position();
     }, { capture: true, signal });
-    if (typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(() => { if (details.open) position(); });
-      observer.observe(summary);
-      observer.observe(panel);
-      if (details.parentElement) observer.observe(details.parentElement);
-    }
+    // Tab can leave a disclosure without a pointer event or Escape
+    details.addEventListener("focusout", (event) => {
+      if (event.relatedTarget instanceof Node && !details.contains(event.relatedTarget)) details.open = false;
+    }, { signal });
+    document.addEventListener("pointerdown", (event) => {
+      if (!details.isConnected) { dispose(); return; }
+      if (!details.open || !(event.target instanceof Node) || details.contains(event.target)) return;
+      const returnFocus = details.contains(document.activeElement);
+      details.open = false;
+      // Let an outside control keep focus while restoring it after a click on empty space
+      if (returnFocus) setTimeout(() => {
+        if (!details.open && document.activeElement === document.body) summary.focus();
+      }, 0);
+    }, { signal });
+    document.addEventListener("keydown", (event) => {
+      if (!details.isConnected) { dispose(); return; }
+      if (event.defaultPrevented || !details.open || event.key !== "Escape") return;
+      // Let an open nested popover handle Escape first instead of closing both and losing focus
+      for (const other of activePopovers) {
+        if (other !== details && other.open && details.contains(other)) return;
+      }
+      event.preventDefault();
+      details.open = false;
+      summary.focus();
+    }, { signal });
   }
-  document.addEventListener("pointerdown", (event) => {
-    if (!details.isConnected) { dispose(); return; }
-    if (!details.open || !(event.target instanceof Node) || details.contains(event.target)) return;
-    const returnFocus = details.contains(document.activeElement);
-    details.open = false;
-    // Let an outside control keep focus while restoring it after a click on empty space
-    if (returnFocus && summary) setTimeout(() => {
-      if (!details.open && document.activeElement === document.body) summary.focus();
-    }, 0);
-  }, { signal });
-  document.addEventListener("keydown", (event) => {
-    if (!details.isConnected) { dispose(); return; }
-    if (!details.open || event.key !== "Escape") return;
-    // Let an open nested popover handle Escape first instead of closing both and losing focus
-    for (const other of activePopovers) {
-      if (other !== details && other.open && details.contains(other)) return;
-    }
-    event.preventDefault();
-    details.open = false;
-    summary?.focus();
-  }, { signal });
+  state.observe(details, { attributes: true, attributeFilter: ["open"] });
+  if (details.open) toggle();
   return { dispose, position };
 }
 

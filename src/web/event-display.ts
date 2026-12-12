@@ -18,7 +18,12 @@ export function navigationMenu(...buttons: HTMLButtonElement[]): { readonly menu
   body.append(...buttons);
   const summary = element("summary", "More navigation");
   menu.append(summary, body);
-  const { dispose } = bindDismissibleDetails(menu, summary, { panel: body, align: "left" });
+  // Compact checkboxes and loop settings stay open while editing
+  for (const button of buttons) button.addEventListener("click", () => {
+    if (button.contains(document.activeElement) || document.activeElement === document.body) summary.focus();
+    menu.open = false;
+  });
+  const { dispose } = bindDismissibleDetails(menu, summary, body, "left");
   return { menu, dispose };
 }
 

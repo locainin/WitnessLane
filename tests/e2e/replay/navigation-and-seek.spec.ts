@@ -117,6 +117,7 @@ test.describe("Replay event navigation", () => {
     await page.getByText("More navigation", { exact: true }).click();
     await page.getByRole("button", { name: "Next finding", exact: true }).click();
     await expect(cursor).toHaveValue(String(failed));
+    await expect(page.locator(".replay-more-body")).toBeHidden();
   });
 
   test("Keeps source open across replay controls", async ({ page }) => {

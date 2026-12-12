@@ -14,9 +14,9 @@
 .replay-view-bar .canvas-switch[hidden] { display: none; }
 .replay-view-bar button { min-height: 1.65rem; }
 .recording-metadata { position: relative; margin-left: auto; }
-.recording-metadata summary { color: var(--muted); font-size: .73rem; cursor: pointer; }
+.recording-metadata summary { padding: .45rem .25rem; color: var(--muted); font-size: var(--text-caption); cursor: pointer; }
 .recording-metadata summary:hover { color: var(--link); }
-.recording-metadata .recording-description { position: fixed; top: 3.75rem; right: .5rem; z-index: 12; width: min(30rem, calc(100% - 1rem)); max-height: min(32rem, 70dvh); overflow: auto; overscroll-behavior: contain; padding: .7rem; background: var(--surface); border: 1px solid var(--border); border-radius: .35rem; box-shadow: 0 4px 18px var(--shadow); }
+.recording-metadata .recording-description { width: 30rem; padding: .7rem; color: var(--muted); font-size: .67rem; }
 .recording-identity { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .6rem; margin-block: .6rem; }
 .recording-run-id { min-width: 0; overflow-wrap: anywhere; color: var(--ink); user-select: all; }
 .recording-identity > p:empty { display: none; }

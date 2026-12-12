@@ -35,7 +35,6 @@
 .replay-workspace[data-finding-context="expanded"] > .recorded-evidence { display: flex; min-height: min(12rem, 33vh); }
 .finding-source { padding: .5rem .75rem; border-bottom: 1px solid var(--border); }
 .replay-workspace[data-finding-report] .replay-inspector .detail-pane:not([data-source-selected]),
-.replay-workspace[data-finding-report] .replay-inspector .detail-pane:not([data-source-selected]) ~ .recorded-source-host { display: none; }
 
 @media (min-width: 641px) {
   .replay-workspace[data-finding-workspace] .finding-scene :is(.wait-cycle-flow, .wait-cycle-metadata) { display: none; }

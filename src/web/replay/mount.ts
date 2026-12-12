@@ -66,7 +66,7 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
   primary.className = "replay-primary";
   events.attachFinding(targets.findingPresentation.lanes, targets.findingPresentation.events);
   // The selected evidence and recording-wide review keep their own scroll positions
-  inspector.selected.append(details.detail, details.history, details.sourceHost);
+  inspector.selected.append(details.detail, details.history);
   inspector.review.append(detectorReports.scene, findingReview.automatic.host, detectorReports.coverage, valueChanges.host, detectorReports.host);
   primary.append(graph.host, events.timeline);
   upper.append(primary, inspector.host);

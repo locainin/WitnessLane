@@ -9,20 +9,13 @@ export function previousWindowStart(start: number): number {
   return Math.max(1, Math.floor((start - 2) / EVENT_WINDOW_SIZE) * EVENT_WINDOW_SIZE + 1);
 }
 
+// An empty window with known matches can only be closest to one of its two neighbors
 export function nearestMatchingWindowStart(events: readonly { id: string }[], positions: ReadonlyMap<string, number>,
-  range: { start: number; end: number }): number | null {
-  if (!events.length) return null;
-  const low = matchingPrefixLength(events, positions, range.start - 1);
-  let nearest: number | null = null;
-  let distance = Infinity;
-  for (const index of [low - 1, low]) {
-    if (index < 0 || index >= events.length) continue;
-    const position = positions.get(events[index]!.id);
-    if (position === undefined) continue;
-    const gap = position < range.start ? range.start - position : Math.max(0, position - range.end);
-    if (gap < distance) { nearest = position; distance = gap; }
-  }
-  return nearest === null ? null : Math.floor((nearest - 1) / EVENT_WINDOW_SIZE) * EVENT_WINDOW_SIZE + 1;
+  range: { start: number; end: number }, first: number, visibleCount: number): number {
+  const before = first > 0 ? positions.get(events[first - 1]!.id)! : null;
+  const after = first < visibleCount ? positions.get(events[first]!.id)! : null;
+  const nearest = before === null ? after! : after === null || range.start - before <= after - range.end ? before : after;
+  return Math.floor((nearest - 1) / EVENT_WINDOW_SIZE) * EVENT_WINDOW_SIZE + 1;
 }
 
 export function windowJumpTarget<T extends { id: string }>(events: readonly T[], matching: readonly T[],

@@ -87,11 +87,11 @@ function tableHeader(list: HTMLElement): HTMLElement {
   return header;
 }
 
-export function renderEventTable(list: HTMLElement, count: HTMLElement, trace: ValidatedTrace, visible: readonly TraceEvent[],
-  selectedId: string | null, select: (event: TraceEvent) => void, focus: Focus | null, recordingMatches: number, follow: boolean): void {
-  const tail = visible.slice(-500);
-  count.textContent = `${visible.length} through cursor · ${recordingMatches} total`
-    + (tail.length < visible.length ? ` · Latest ${tail.length} shown` : "");
+export function renderEventTable(list: HTMLElement, count: HTMLElement, trace: ValidatedTrace, matching: readonly TraceEvent[],
+  visibleCount: number, selectedId: string | null, select: (event: TraceEvent) => void, focus: Focus | null, follow: boolean): void {
+  const tail = matching.slice(Math.max(0, visibleCount - 500), visibleCount);
+  count.textContent = `${visibleCount} through cursor · ${matching.length} total`
+    + (tail.length < visibleCount ? ` · Latest ${tail.length} shown` : "");
   if (!tail.length) {
     if (list.firstChild) list.replaceChildren();
     return;
@@ -117,6 +117,5 @@ export function renderEventTable(list: HTMLElement, count: HTMLElement, trace: V
     row.classList.toggle("pinned", !!focus && matchesFocus(index, focus, event));
     if (row === next) next = next.nextElementSibling; else list.insertBefore(row, next);
   }
-  while (next) { const following = next.nextElementSibling; next.remove(); next = following; }
   revealSelectedEvent(list, trace, selectedId, follow);
 }

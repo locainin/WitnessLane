@@ -30,7 +30,7 @@ export function restoreLaneWindow(container: HTMLElement, state: WindowState | u
 type LaneInput = {
   container: HTMLElement;
   state: ReplayState;
-  visible: readonly TraceEvent[];
+  visibleCount: number;
   matching: readonly TraceEvent[];
   selectedId: string | null;
   select: (event: TraceEvent) => void;
@@ -129,7 +129,7 @@ function shouldFollowCursor(prior: WindowState | undefined, cursor: number, rang
   return follow && (!prior?.follow || prior.cursor !== cursor) && (cursor < range.start || cursor > range.end);
 }
 
-function windowToolbar(input: LaneInput, range: ReturnType<typeof eventWindow>, shown: number, filtered: number): HTMLElement {
+function windowToolbar(input: LaneInput, range: ReturnType<typeof eventWindow>, first: number, shown: number): HTMLElement {
   const toolbar = element("div"); toolbar.className = "lane-window";
   const changeWindow = (start: number) => {
     windows.set(input.container, { trace: input.state.trace, start, cursor: input.state.cursor, follow: input.follow });
@@ -141,10 +141,8 @@ function windowToolbar(input: LaneInput, range: ReturnType<typeof eventWindow>, 
   next.title = "Show a later event window without moving the replay cursor";
   previous.dataset["window"] = "previous"; next.dataset["window"] = "next";
   previous.disabled = !range.before; next.disabled = !range.after;
-  const nearest = shown ? null : nearestMatchingWindowStart(input.visible, traceIndex(input.state.trace).eventPositions, range);
-  const nearestButton = action("Show nearest match", () => { if (nearest !== null) changeWindow(nearest); });
-  nearestButton.dataset["window"] = "nearest";
-  const target = windowJumpTarget(input.state.trace.orderedEvents, input.matching, traceIndex(input.state.trace).eventPositions, range, input.state.cursor);
+  const { eventPositions } = traceIndex(input.state.trace);
+  const target = windowJumpTarget(input.state.trace.orderedEvents, input.matching, eventPositions, range, input.state.cursor);
   const title = element("h2", "Recorded threads");
   title.prepend(icon("lanes"));
   const fit = action("Fit lanes", () => {
@@ -154,6 +152,7 @@ function windowToolbar(input: LaneInput, range: ReturnType<typeof eventWindow>, 
   fit.prepend(icon("fit"));
   fit.dataset["window"] = "fit";
   const counts = [`${range.start}–${range.end} of ${input.state.trace.orderedEvents.length}`, `${shown} shown`];
+  const filtered = range.end - range.start + 1 - range.future - shown;
   if (filtered) counts.push(`${filtered} filtered`);
   if (range.future) counts.push(`${range.future} after cursor`);
   if (target && !target.matching) counts.push("No future matches in window");
@@ -168,7 +167,12 @@ function windowToolbar(input: LaneInput, range: ReturnType<typeof eventWindow>, 
     toolbar.append(clear);
   }
   toolbar.append(previous, next);
-  if (nearest !== null) toolbar.append(nearestButton);
+  if (!shown && input.visibleCount) {
+    const nearest = nearestMatchingWindowStart(input.matching, eventPositions, range, first, input.visibleCount);
+    const button = action("Show nearest match", () => changeWindow(nearest));
+    button.dataset["window"] = "nearest";
+    toolbar.append(button);
+  }
   if (target) {
     const jump = action(target.matching ? "Jump to first matching event" : "Jump to first event in window (filtered)", () => {
       const hadFocus = document.activeElement === jump;
@@ -206,7 +210,7 @@ function laneGrid(input: LaneInput, index: TraceIndex, shown: TraceEvent[], rang
 }
 
 export function renderLanes(input: LaneInput): void {
-  const { container, state, visible, selectedId, follow } = input;
+  const { container, state, matching, visibleCount, selectedId, follow } = input;
   const active = document.activeElement;
   const focused = active instanceof HTMLButtonElement && container.contains(active) ? active : null;
   const focusKey = focused && (["window", "eventId", "thread"] as const).find((key) => focused.dataset[key] !== undefined);
@@ -218,17 +222,15 @@ export function renderLanes(input: LaneInput): void {
     return;
   }
   // Filtering changes presentation without changing the reconstructed prefix
-  const first = matchingPrefixLength(visible, index.eventPositions, range.start - 1);
-  const end = matchingPrefixLength(visible, index.eventPositions, range.end);
-  const shown = visible.slice(first, end);
-  // Future positions have no events in the prefix and are counted separately
-  const recorded = range.end - range.start + 1 - range.future;
+  const first = range.start > state.cursor ? visibleCount : matchingPrefixLength(matching, index.eventPositions, range.start - 1);
+  const end = range.end >= state.cursor ? visibleCount : matchingPrefixLength(matching, index.eventPositions, range.end);
+  const shown = matching.slice(first, end);
   let scroll = container.querySelector<HTMLElement>(".lane-axis-scroll");
   if (!scroll) {
     scroll = element("div"); scroll.className = "lane-axis-scroll"; scroll.tabIndex = 0;
     container.replaceChildren(scroll);
   }
-  const toolbar = windowToolbar(input, range, shown.length, recorded - shown.length);
+  const toolbar = windowToolbar(input, range, first, shown.length);
   const oldToolbar = container.querySelector(".lane-window");
   if (oldToolbar) oldToolbar.replaceWith(toolbar); else container.prepend(toolbar);
   // Rewind has no selected chip to bring the first column back into view

@@ -129,15 +129,16 @@ export class ReplayEventPanels {
     this.resource.disabled = !selected || !(selected.resourceInstanceId || site?.resourceId);
     this.interaction.disabled = !state.evidenceQualified || !selected?.callId;
     const matching = this.matching(index, filter, focus);
-    const visible = matching.slice(0, matchingPrefixLength(matching, index.eventPositions, state.cursor));
+    // Only the table and timeline windows need copies of the matching events
+    const visibleCount = matchingPrefixLength(matching, index.eventPositions, state.cursor);
     renderLanes({
-      container: this.lanes, state, visible, selectedId, select: this.actions.select, focus, follow, matching,
+      container: this.lanes, state, visibleCount, selectedId, select: this.actions.select, focus, follow, matching,
       thread: filter.threadId, threadChanged: this.actions.threadChanged, fitTimeline: this.actions.fitTimeline,
     });
-    renderEventTable(this.rows, this.rowCount, state.trace, visible, selectedId, this.actions.select, focus, matching.length, follow);
-    const next = matching[visible.length];
+    renderEventTable(this.rows, this.rowCount, state.trace, matching, visibleCount, selectedId, this.actions.select, focus, follow);
+    const next = matching[visibleCount];
     const position = next ? index.eventPositions.get(next.id)! : null;
-    this.empty.hidden = visible.length > 0;
+    this.empty.hidden = visibleCount > 0;
     if (!this.empty.hidden) {
       this.jump.hidden = position === null;
       if (position !== null) {

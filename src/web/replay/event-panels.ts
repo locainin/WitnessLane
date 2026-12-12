@@ -7,7 +7,7 @@ import type { TraceEvent, ValidatedTrace } from "../../core/trace";
 import { traceIndex, type TraceIndex } from "../../core/trace/indexing";
 import { boundedText, element } from "../display";
 import { action } from "../event-display";
-import { matchingPrefixLength, nextMatchingPosition, RecordedFilters } from "../recorded/filters";
+import { matchingPrefixLength, RecordedFilters } from "../recorded/filters";
 import { threadToken } from "../visual-encoding";
 import { renderLanes } from "./events/lanes";
 import { resetEventReveal, revealSelectedEvent } from "./events/scroll";
@@ -16,6 +16,7 @@ import { resetTimelineReveal, revealTimelineSelection } from "./events/timeline-
 
 interface EventActions {
   changed: () => void;
+  nextMatching: () => void;
   threadChanged: (thread: string) => void;
   followResource: () => void;
   followInteraction: () => void;
@@ -33,8 +34,11 @@ export class ReplayEventPanels {
   readonly head = element("div");
   readonly rows = element("div");
   readonly rangeStatus = element("p");
-  readonly thread = element("select");
+  private readonly thread = element("select");
   readonly filters: RecordedFilters;
+  private readonly empty = element("p");
+  private readonly emptyMessage = element("span");
+  private readonly jump: HTMLButtonElement;
   private readonly rowCount = element("span");
   private readonly resource: HTMLButtonElement;
   private readonly interaction: HTMLButtonElement;
@@ -43,7 +47,14 @@ export class ReplayEventPanels {
   private matchingCache: { key: string; focus: Focus | null; events: TraceEvent[] } | null = null;
 
   constructor(private readonly actions: EventActions) {
-    this.filters = new RecordedFilters(actions.changed);
+    this.filters = new RecordedFilters(actions.changed, actions.nextMatching);
+    this.empty.className = "recorded-empty";
+    this.jump = action("", () => {
+      actions.nextMatching();
+      // The jump disappears as soon as its destination is shown
+      this.rows.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+    });
+    this.empty.append(this.emptyMessage, this.jump);
     this.resource = action("Follow resource", actions.followResource);
     this.interaction = action("Follow interaction", actions.followInteraction);
     this.clearFilter = action("Clear filters", actions.clear);
@@ -67,7 +78,7 @@ export class ReplayEventPanels {
     this.rows.addEventListener("keydown", (event) => eventListKey(this.rows, event));
     this.rangeStatus.className = "range-status";
     this.rangeStatus.hidden = true;
-    this.evidence.append(this.head, this.filters.host, this.rangeStatus, this.rows);
+    this.evidence.append(this.head, this.filters.host, this.rangeStatus, this.empty, this.rows);
   }
 
   attachFinding(lanes: HTMLElement, events: HTMLElement): void {
@@ -102,8 +113,10 @@ export class ReplayEventPanels {
   }
 
   updateControls(state: ReplayState | null, filter: ReplayFilter): void {
+    // The shared filter also covers lane clicks and returning from a finding
+    this.thread.value = filter.threadId ?? "";
     this.thread.disabled = !state;
-    this.clearFilter.disabled = !state || (Object.keys(filter).length === 0 && !this.filters.hasActive);
+    if (!state) this.clearFilter.disabled = true;
   }
 
   render(state: ReplayState, selected: TraceEvent | undefined, selectedId: string | null, filter: ReplayFilter,
@@ -120,10 +133,24 @@ export class ReplayEventPanels {
     this.resource.disabled = !selected || !(selected.resourceInstanceId || site?.resourceId);
     this.interaction.disabled = !state.evidenceQualified || !selected?.callId;
     const matching = this.matching(index, filter, focus);
-    const visible = matching.slice(0, matchingPrefixLength(matching, index, state.cursor));
+    const visible = matching.slice(0, matchingPrefixLength(matching, index.eventPositions, state.cursor));
     renderLanes(this.lanes, state, visible, selectedId, this.actions.select, focus, follow, matching);
     renderEventTable(this.rows, this.rowCount, state.trace, visible, selectedId, this.actions.select, focus, matching.length, follow);
-    return nextMatchingPosition(matching, index, state.cursor);
+    const next = matching[visible.length];
+    const position = next ? index.eventPositions.get(next.id)! : null;
+    this.empty.hidden = visible.length > 0;
+    if (!this.empty.hidden) {
+      this.jump.hidden = position === null;
+      if (position !== null) {
+        this.jump.textContent = `Jump to event ${position}`;
+        this.emptyMessage.textContent = state.cursor ? "The first match is ahead." : "Replay is at the start.";
+      } else {
+        this.emptyMessage.textContent = state.trace.orderedEvents.length
+          ? "No events match these filters. Change the search or clear filters."
+          : "This recording contains no events.";
+      }
+    }
+    return position;
   }
 
   revealTimeline(trace: ValidatedTrace | null, selectedId: string | null, cursor: number, follow: boolean): void {
@@ -143,6 +170,7 @@ export class ReplayEventPanels {
   clear(): void {
     this.resource.disabled = this.interaction.disabled = true;
     this.lanes.replaceChildren();
+    this.empty.hidden = true;
     this.rows.replaceChildren();
     this.rowCount.textContent = "";
   }

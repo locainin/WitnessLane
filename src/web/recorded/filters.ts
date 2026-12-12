@@ -27,8 +27,8 @@ export interface RecordedFilterFacts {
   readonly searchValues: readonly (string | undefined)[];
 }
 
-const kinds: readonly [FilterKind, string][] = [["crossing", "Cross-language"], ["read", "Recorded reads"], ["write", "Recorded writes"], ["atomic", "Atomic operations"],
-  ["sync", "Timeline synchronization"], ["check", "Checks"], ["finding", "Failed checks"], ["pinned", "Pinned subject"]];
+const kinds: readonly [FilterKind, string][] = [["crossing", "Cross-language"], ["read", "Reads"], ["write", "Writes"], ["atomic", "Atomics"],
+  ["sync", "Synchronization"], ["check", "Checks"], ["finding", "Failed checks"], ["pinned", "Pinned"]];
 const positionsByIndex = new WeakMap<TraceIndex, Map<FilterKind, number[]>>();
 const positionsByFacts = new WeakMap<readonly RecordedFilterFacts[], Map<FilterKind, number[]>>();
 
@@ -100,18 +100,18 @@ export function filterRecordedEvents(events: readonly TraceEvent[], index: Trace
   }));
 }
 
-export function matchingPrefixLength<T extends { id: string }>(events: readonly T[], index: { eventPositions: ReadonlyMap<string, number> }, cursor: number): number {
+export function matchingPrefixLength(events: readonly { id: string }[], positions: ReadonlyMap<string, number>, cursor: number): number {
   // Filtered events retain recording order, so the next match can be found without scanning the prefix
   let low = 0; let high = events.length;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
-    if (index.eventPositions.get(events[middle]!.id)! <= cursor) low = middle + 1; else high = middle;
+    if (positions.get(events[middle]!.id)! <= cursor) low = middle + 1; else high = middle;
   }
   return low;
 }
 
 export function nextMatchingPosition<T extends { id: string }>(events: readonly T[], index: { eventPositions: ReadonlyMap<string, number> }, cursor: number): number | null {
-  const event = events[matchingPrefixLength(events, index, cursor)];
+  const event = events[matchingPrefixLength(events, index.eventPositions, cursor)];
   return event ? index.eventPositions.get(event.id)! : null;
 }
 
@@ -155,11 +155,14 @@ export class RecordedFilters {
   private readonly language = element("select");
   private readonly search = element("input");
   private readonly legend = element("span");
+  private readonly other = element("details");
+  private readonly otherSummary = element("summary");
+  private readonly otherControls = element("div");
   private totalLabel = "recording";
   private revision = 0;
   private pinnedCounts: { index: TraceIndex; focus: Focus; positions: number[] } | null = null;
 
-  constructor(changed: () => void, private readonly findingLabel = "Failed checks") {
+  constructor(changed: () => void, nextMatching: () => void) {
     const update = () => { this.revision++; changed(); };
     this.host.className = "replay-filter-chips";
     this.host.setAttribute("role", "group");
@@ -170,14 +173,22 @@ export class RecordedFilters {
     }
     this.language.addEventListener("change", update);
     this.search.type = "search";
+    this.search.enterKeyHint = "next";
     this.search.maxLength = 100;
     this.search.placeholder = "Search names and sites";
     this.search.setAttribute("aria-label", "Search recorded names and sites");
     this.search.addEventListener("input", update);
-    this.setPreview(false);
+    this.search.title = "Press Enter to jump to the next match";
+    this.search.setAttribute("aria-description", this.search.title);
+    this.search.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing && this.search.value.trim()) nextMatching();
+    });
+    this.language.title = "Source language uses the recorded event site, including for crossings";
+    this.legend.title = "Categories combine. Other filters narrow results.";
+    this.host.setAttribute("aria-description", this.legend.title);
     this.host.append(this.language, this.search, this.legend);
     for (const [kind, label] of kinds) {
-      const control = action(`${kind === "finding" ? this.findingLabel : label} (0 / 0)`, () => {
+      const control = action(`${label} (0 / 0)`, () => {
         if (this.active.has(kind)) this.active.delete(kind); else this.active.add(kind);
         update();
       });
@@ -186,11 +197,14 @@ export class RecordedFilters {
       control.dataset["filter"] = kind;
       this.buttons.set(kind, control); this.host.append(control);
     }
+    this.other.className = "empty-filters";
+    this.other.hidden = true;
+    this.other.append(this.otherSummary, this.otherControls);
+    this.host.append(this.other);
   }
 
   setPreview(preview: boolean): void {
     this.totalLabel = preview ? "replay preview" : "recording";
-    this.legend.textContent = `Counts: to cursor / ${this.totalLabel} · Categories combine; other filters narrow results · Language filter uses the recorded event site, including for crossings`;
   }
 
   reset(): void { this.active.clear(); this.language.value = ""; this.search.value = ""; this.pinnedCounts = null; this.revision++; }
@@ -220,27 +234,41 @@ export class RecordedFilters {
 
   private renderCounts(valuesFor: (kind: FilterKind) => readonly number[], cursor: number, pinnedAvailable: boolean,
     evidenceQualified = true): void {
-    this.legend.textContent = evidenceQualified
-      ? `Counts: to cursor / ${this.totalLabel} · Categories combine; other filters narrow results · Language filter uses the recorded event site, including for crossings`
-      : `Counts of unverified event records: to cursor / ${this.totalLabel} · Categories combine; other filters narrow results`;
-    for (const [kind, label] of kinds) {
+    // State the scope once so the counts and matching rows fit in the same pane
+    this.legend.textContent = `${evidenceQualified ? "Events" : "Unverified records"} through cursor / ${this.totalLabel}`;
+    let grouped = 0;
+    let movedFocus: HTMLButtonElement | null = null;
+    for (const [kind, name] of kinds) {
       const values = valuesFor(kind);
       const prefix = prefixCount(values, cursor);
       const control = this.buttons.get(kind)!;
-      const name = kind === "finding" ? this.findingLabel : label;
       if (!evidenceQualified && kind === "crossing") {
         control.textContent = `${name} · withheld`;
         control.setAttribute("aria-label", control.textContent);
         control.title = "Process coverage is unproved";
         control.disabled = true;
         control.setAttribute("aria-pressed", "false");
-        continue;
+      } else {
+        control.textContent = `${name} ${prefix}/${values.length}`;
+        control.setAttribute("aria-label", `${name}${evidenceQualified ? "" : ", unverified records"}, ${prefix} through cursor, ${values.length} in ${this.totalLabel}`);
+        control.title = `${prefix} through cursor · ${values.length} in ${this.totalLabel}`;
+        control.disabled = kind === "pinned" && !pinnedAvailable;
+        control.setAttribute("aria-pressed", String(this.active.has(kind)));
       }
-      control.textContent = `${name}${evidenceQualified ? "" : " · unverified records"} (${prefix} / ${values.length})`;
-      control.setAttribute("aria-label", `${control.textContent}, ${prefix} through cursor, ${values.length} in ${this.totalLabel}`);
-      control.title = `${prefix} in prefix · ${values.length} in ${this.totalLabel}`;
-      control.disabled = kind === "pinned" && !pinnedAvailable;
-      control.setAttribute("aria-pressed", String(this.active.has(kind)));
+      const empty = values.length === 0 && !this.active.has(kind);
+      if (empty) grouped++;
+      const destination = empty ? this.otherControls : this.host;
+      if (control.parentElement !== destination) {
+        if (document.activeElement === control) movedFocus = control;
+        if (empty) destination.append(control); else destination.insertBefore(control, this.other);
+      }
+    }
+    this.otherSummary.textContent = `Other filters (${grouped})`;
+    this.other.hidden = grouped === 0;
+    // Moving a focused filter must not strand keyboard focus inside a closed disclosure
+    if (movedFocus) {
+      const hidden = movedFocus.parentElement === this.otherControls && !this.other.open;
+      (hidden || movedFocus.disabled ? this.otherSummary : movedFocus).focus({ preventScroll: true });
     }
   }
 

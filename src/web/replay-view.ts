@@ -129,13 +129,14 @@ export class ReplayView {
   });
   private readonly events = new ReplayEventPanels({
     changed: () => this.render(),
+    nextMatching: () => this.navigateMatching(),
     threadChanged: (thread) => {
       if (thread) this.filter.threadId = thread; else delete this.filter.threadId;
       this.render();
     },
     followResource: () => this.followResource(),
     followInteraction: () => this.followInteraction(),
-    clear: () => { this.filter = {}; this.events.filters.reset(); this.events.thread.value = ""; this.render(); },
+    clear: () => { this.filter = {}; this.events.filters.reset(); this.render(); },
     resetWorkspace: () => this.layout.reset(),
     fitTimeline: (height) => this.layout.fit("replay-timeline", height),
     select: (event) => this.selectEvent(event),
@@ -431,7 +432,6 @@ export class ReplayView {
     this.focus = null;
     this.filter = { memorySpan: range };
     this.events.filters.reset();
-    this.events.thread.value = "";
     this.flow.showEvent();
     this.seek(change.afterCursor);
     if (intent === "compare") this.flow.report(valueChangePicture(trace, change, (event) => this.selectEvent(event)));
@@ -520,7 +520,6 @@ export class ReplayView {
     // Reveal the finding even when a prior filter or manual window hid its event
     this.filter = {};
     this.events.filters.reset();
-    this.events.thread.value = "";
     this.findingPresentation.revealEvent();
     this.forceFindingReveal = true;
     try { this.seek(position, true); } finally { this.forceFindingReveal = false; }
@@ -552,7 +551,6 @@ export class ReplayView {
   private replaceFilters(filter: ReplayFilter): void {
     this.filter = filter;
     this.events.filters.reset();
-    this.events.thread.value = "";
     this.render();
   }
 

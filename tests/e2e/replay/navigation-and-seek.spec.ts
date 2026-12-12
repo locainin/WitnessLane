@@ -91,7 +91,8 @@ test.describe("Replay event navigation", () => {
     const fullyVisible = () => selected.evaluate((node) => {
       const parent = node.parentElement!.getBoundingClientRect();
       const row = node.getBoundingClientRect();
-      return row.top >= parent.top - 1 && row.bottom <= parent.bottom + 1;
+      const header = node.parentElement!.querySelector(".recorded-columns")!.getBoundingClientRect();
+      return row.top >= header.bottom - 1 && row.bottom <= parent.bottom + 1;
     });
     await expect(selected).toHaveAttribute("data-event-index", end!);
     await expect.poll(fullyVisible).toBe(true);

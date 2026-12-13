@@ -2,14 +2,14 @@
 // Retains source evidence and selection targets on each card
 // Updates rendered highlights without rebuilding the layout
 
-import { observedRoute, routeRecordedEdges, type GraphLayout } from "./layout";
+import { observedRoute, routeRecordedEdges, ROW_HEIGHT, type GraphLayout } from "./layout";
 import { type GraphEdge, type GraphNode, type GraphProjection, type GraphSelection,
   type GraphSelectionInput, type ObservedCall } from "../../core/graph";
 import { groupObservedCalls } from "../../core/graph/observed";
 import { boundedText, svgElement as svg } from "../display";
 
 type Targets = Map<SVGElement, readonly GraphSelection[]>;
-type Pin = { control: SVGGElement; head: SVGGElement; id: string; label: string };
+type Pin = { control: SVGGElement; head: SVGGElement; id: string; label: string; choose: boolean };
 type Lock = { control: SVGGElement; id: string; label: string };
 export interface GraphDrawing {
   drawing: SVGSVGElement;
@@ -23,6 +23,7 @@ export interface GraphDrawing {
   overlayRevision?: () => number;
   observedEdge: (callId: string) => SVGGElement | undefined;
   setRecordedEdges: (edges: readonly GraphEdge[]) => void;
+  setExecutionPath: (calls: readonly ObservedCall[], thread: string | null, current: string | null) => void;
   setLocked: (id: string, locked: boolean) => void;
   updateLayout: () => void;
 }
@@ -112,16 +113,51 @@ function addEdges(drawing: SVGElement, edges: readonly GraphEdge[], routes: Grap
   }
 }
 
-function pinControl(box: GraphLayout["nodes"][number], id: string, label: string, onPin: (id: string) => void): SVGGElement {
-  const control = svg("g", { class: "pin-control", role: "button", tabindex: 0, "aria-label": `Pin ${label}`, "aria-pressed": "false" });
-  control.append(svg("rect", { x: box.x + box.width - 52, y: box.y + 40, width: 42, height: 22, rx: 4 }));
-  control.append(text(box.x + box.width - 31, box.y + 55, "Pin", "pin-label"));
-  activateOnInput(control, () => onPin(id));
+const PIN_ICON = "M5 2h6M6 2v4L4 9v1h8V9l-2-3V2M8 10v4";
+const OPEN_LOCK_ICON = "M5 7V5a3 3 0 0 1 5.8-1M4 7h8v7H4zM8 10v1";
+const CLOSED_LOCK_ICON = "M5 7V5a3 3 0 0 1 6 0v2M4 7h8v7H4zM8 10v1";
+
+function actionControl(box: GraphLayout["nodes"][number], width: number, offset: number,
+  className: string, label: string, icon: string, activate: () => void): SVGGElement {
+  const name = boundedText(label, 512);
+  const control = svg("g", { class: `pin-control ${className}`, role: "button", tabindex: 0,
+    "aria-label": name, "aria-pressed": "false" });
+  const title = svg("title"); title.textContent = name;
+  // Keep the original target width while the visible icon stays compact
+  const x = box.x + box.width - offset, y = box.y + 40;
+  control.append(title, svg("rect", { x, y, width, height: 22, rx: 4, class: "action-hit" }),
+    svg("rect", { x: x + width - 26, y, width: 26, height: 22, rx: 4, class: "action-face" }),
+    svg("path", { d: icon, transform: `translate(${x + width - 21} ${y + 3})`, class: "action-icon", "aria-hidden": "true" }));
+  activateOnInput(control, activate);
   return control;
 }
 
-type NodeDrawing = { select: (selection: GraphSelection) => void; targets: Targets; pins: Pin[]; locks: Lock[];
+function nodeTitles(node: GraphNode, box: GraphLayout["nodes"][number]): SVGTextElement[] {
+  const value = boundedText(node.label, 512);
+  const characters = Array.from(value);
+  const wrapped = characters.length > 25;
+  const title = svg("text", { x: box.x + 12, class: `node-title${wrapped ? " wrapped" : ""}` });
+  const wide = /\P{ASCII}/u.test(value);
+  if (characters.length <= 18 && !wide) title.classList.add("short");
+  const tooltip = svg("title"); tooltip.textContent = value; title.append(tooltip);
+  // A second line exposes more of long names without expanding the graph
+  const lines = wrapped ? [characters.slice(0, 25).join(""), boundedText(characters.slice(25).join(""), 25)] : [value];
+  for (const [index, line] of lines.entries()) {
+    const span = svg("tspan", { x: box.x + 12, y: box.y + (wrapped ? 16 + index * 14 : 23) });
+    span.textContent = line; title.append(span);
+  }
+  // Leave room for the language badge, including for double-width glyphs
+  const summary = text(box.x + 12, box.y + 27, value, "node-summary", wide ? 8 : 14);
+  summary.setAttribute("aria-hidden", "true");
+  return [title, summary];
+}
+
+type NodeDrawing = { select: (selection: GraphSelection) => void; targets: Targets; pins: Pin[]; locks: Lock[]; choosePinIds: ReadonlySet<string>;
   onLock: (id: string) => void; onPin?: (id: string) => void };
+
+function pinName(label: string, choose: boolean, active: boolean): string {
+  return boundedText(`${active ? "Unpin" : choose ? "Choose pin for" : "Pin"} ${label}`, 512);
+}
 
 function addRows(card: SVGGElement, node: GraphNode, box: GraphLayout["nodes"][number], options: NodeDrawing): void {
   const rows = new Map(box.rows.map((row) => [row.id, row]));
@@ -131,7 +167,10 @@ function addRows(card: SVGGElement, node: GraphNode, box: GraphLayout["nodes"][n
     const port = svg("g", { class: "graph-port" });
     selectable(port, row.evidence, `${node.label}${node.selection ? ` · ${node.selection.id}` : ""}: ${row.label}`,
       options.select, options.targets, node.selection);
-    port.append(svg("line", { x1: box.x, x2: box.x + box.width, y1: point.y - 15, y2: point.y - 15, class: "row-rule" }));
+    // Keep the hit area and focus highlight inside the card, clear of the connectors
+    const top = point.y - ROW_HEIGHT / 2;
+    port.append(svg("line", { x1: box.x, x2: box.x + box.width, y1: top, y2: top, class: "row-rule" }));
+    port.append(svg("rect", { x: box.x + 5, y: top + 2, width: box.width - 10, height: ROW_HEIGHT - 4, rx: 4 }));
     port.append(svg("circle", { cx: box.x, cy: point.y, r: 4, class: "row-dot" }));
     port.append(svg("circle", { cx: box.x + box.width, cy: point.y, r: 4, class: "row-dot" }));
     port.append(text(box.x + 12, point.y + 5, row.label, "node-row", 33));
@@ -139,22 +178,19 @@ function addRows(card: SVGGElement, node: GraphNode, box: GraphLayout["nodes"][n
   }
 }
 
-function addPin(card: SVGGElement, head: SVGGElement, node: GraphNode, box: GraphLayout["nodes"][number], options: NodeDrawing): void {
-  if (!options.onPin || node.pinnable === false || (node.kind !== "callable" && node.kind !== "resource") || !node.evidence[0]) return;
-  const id = node.selection?.id ?? node.evidence[0].id;
-  const label = node.selection ? `${node.label} · ${node.selection.id}` : node.label;
-  const control = pinControl(box, id, label, options.onPin);
-  options.pins.push({ control, head, id, label });
-  card.append(control);
-}
-
-function addLock(card: SVGGElement, node: GraphNode, box: GraphLayout["nodes"][number], options: NodeDrawing): void {
-  const offset = options.onPin && node.pinnable !== false && (node.kind === "callable" || node.kind === "resource") && node.evidence[0] ? 138 : 88;
-  const control = svg("g", { class: "pin-control position-lock", role: "button", tabindex: 0,
-    "aria-label": `Fix position of ${node.label}`, "aria-pressed": "false" });
-  control.append(svg("rect", { x: box.x + box.width - offset, y: box.y + 40, width: 78, height: 22, rx: 4 }));
-  control.append(text(box.x + box.width - offset + 39, box.y + 55, "Fix position", "lock-label"));
-  activateOnInput(control, () => options.onLock(node.id));
+function addCardControls(card: SVGGElement, head: SVGGElement, node: GraphNode, box: GraphLayout["nodes"][number], options: NodeDrawing): void {
+  const { onPin } = options;
+  const pinnable = onPin && node.pinnable !== false && (node.kind === "callable" || node.kind === "resource") && node.evidence[0];
+  if (pinnable) {
+    const id = node.selection?.id ?? pinnable.id;
+    const label = node.selection ? `${node.label} · ${node.selection.id}` : node.label;
+    const choose = options.choosePinIds.has(id);
+    const control = actionControl(box, 42, 52, "focus-pin", pinName(label, choose, false), PIN_ICON, () => onPin(id));
+    options.pins.push({ control, head, id, label, choose });
+    card.append(control);
+  }
+  const control = actionControl(box, 78, pinnable ? 138 : 88, "position-lock", `Fix position of ${node.label}`,
+    OPEN_LOCK_ICON, () => options.onLock(node.id));
   options.locks.push({ control, id: node.id, label: node.label });
   card.append(control);
 }
@@ -172,7 +208,7 @@ function nodeHead(node: GraphNode, box: GraphLayout["nodes"][number], options: N
   head.append(svg("rect", { x: box.x - 4, y: box.y - 4, width: box.width + 8, height: box.height + 8, rx: 8, class: "node-pin-outline" }));
   head.append(svg("rect", { x: box.x, y: box.y, width: box.width, height: 35, rx: 5, class: "node-heading" }));
   if (node.language) head.append(svg("rect", { x: box.x, y: box.y, width: box.width, height: 4, class: `language-strip strip-${node.language}` }));
-  head.append(text(box.x + 12, box.y + 23, node.label, "node-title", 23));
+  head.append(...nodeTitles(node, box));
   if (node.language) head.append(text(box.x + box.width - 45, box.y + 23, node.language === "c" ? "C" : "Rust", `language-badge badge-${node.language}`));
   return head;
 }
@@ -185,8 +221,7 @@ function addNode(drawing: SVGSVGElement, node: GraphNode, box: GraphLayout["node
   const compact = detail?.replace(/^(?:Callable|Resource) · (line \d+)$/, "$1");
   if (compact) card.append(text(box.x + 12, box.y + 55, compact, "node-detail", options.onPin ? 14 : 20));
   addRows(card, node, box, options);
-  addPin(card, head, node, box, options);
-  addLock(card, node, box, options);
+  addCardControls(card, head, node, box, options);
   if (node.buildUnconfirmed) {
     const label = text(box.x + 8, box.y + box.height + 16, "Build unconfirmed", "node-build-unconfirmed");
     label.setAttribute("aria-hidden", "true"); label.querySelector("title")?.remove(); card.append(label);
@@ -293,12 +328,9 @@ function setPins(pins: readonly Pin[], id: string | null): void {
     const active = id === pin.id;
     pin.head.classList.toggle("pinned", active);
     pin.control.setAttribute("aria-pressed", String(active));
-    pin.control.setAttribute("aria-label", `${active ? "Unpin" : "Pin"} ${pin.label}`);
-    const labelText = active ? "Unpin" : "Pin";
-    const labelNode = pin.control.querySelector(".pin-label")!;
-    labelNode.firstChild!.textContent = labelText;
-    const tip = labelNode.querySelector("title");
-    if (tip) tip.textContent = labelText;
+    const name = pinName(pin.label, pin.choose, active);
+    pin.control.setAttribute("aria-label", name);
+    pin.control.querySelector("title")!.textContent = name;
   }
 }
 
@@ -306,12 +338,10 @@ function setLock(locks: readonly Lock[], id: string, locked: boolean): void {
   const lock = locks.find((entry) => entry.id === id);
   if (!lock) return;
   lock.control.setAttribute("aria-pressed", String(locked));
-  lock.control.setAttribute("aria-label", `${locked ? "Release" : "Fix"} position of ${lock.label}`);
-  const labelText = locked ? "Release" : "Fix position";
-  const labelNode = lock.control.querySelector(".lock-label")!;
-  labelNode.firstChild!.textContent = labelText;
-  const tip = labelNode.querySelector("title");
-  if (tip) tip.textContent = labelText;
+  const name = boundedText(`${locked ? "Release" : "Fix"} position of ${lock.label}`, 512);
+  lock.control.setAttribute("aria-label", name);
+  lock.control.querySelector("title")!.textContent = name;
+  lock.control.querySelector(".action-icon")!.setAttribute("d", locked ? CLOSED_LOCK_ICON : OPEN_LOCK_ICON);
 }
 
 function moveCards(drawing: SVGSVGElement, boxes: Map<string, GraphLayout["nodes"][number]>,
@@ -353,7 +383,8 @@ function moveObservedPaths(overlay: SVGGElement, boxes: Map<string, GraphLayout[
 
 export function createGraphDrawing(projection: GraphProjection, layout: GraphLayout, onSelect: (selection: GraphSelection) => void,
   onPin: ((id: string) => void) | undefined, onLock: (id: string) => void,
-  onObserved: (calls: readonly ObservedCall[], trigger: SVGElement) => void, markerPrefix = ""): GraphDrawing {
+  onObserved: (calls: readonly ObservedCall[], trigger: SVGElement) => void, markerPrefix = "",
+  choosePinIds: ReadonlySet<string> = new Set()): GraphDrawing {
   const drawing = svg("svg", { viewBox: `0 0 ${layout.width} ${layout.height}`, "aria-label": "Source relationship graph" });
   const sourceArrowId = `${markerPrefix}source-arrow`;
   const observedArrowId = `${markerPrefix}observed-call-arrow`;
@@ -376,7 +407,9 @@ export function createGraphDrawing(projection: GraphProjection, layout: GraphLay
   const overlay = svg("g", { class: "recorded-call-overlay" });
   const recordedOverlay = svg("g", { class: "recorded-edge-overlay" });
   drawing.append(overlay, recordedOverlay);
-  addNodes(drawing, projection, layout, { select: onSelect, targets, pins, locks, onLock, ...(onPin ? { onPin } : {}) });
+  addNodes(drawing, projection, layout, { select: onSelect, targets, pins, locks, onLock, choosePinIds, ...(onPin ? { onPin } : {}) });
+  const heads = new Map([...drawing.querySelectorAll<SVGGElement>(".graph-node")]
+    .map((card) => [card.dataset["nodeId"], card.querySelector<SVGGElement>(".node-select")]));
   const motion = svg("g", { class: "graph-motion", "aria-hidden": "true" });
   drawing.append(motion);
   let observedRevision = 0;
@@ -399,6 +432,31 @@ export function createGraphDrawing(projection: GraphProjection, layout: GraphLay
     select(selectedId, selectedRelated);
     restoreOverlayFocus(recordedOverlay, "edgeId", focused);
   };
+  const setExecutionPath = (calls: readonly ObservedCall[], thread: string | null, current: string | null) => {
+    // A grouped edge can represent other invocations as well as this path
+    for (const edge of overlay.querySelectorAll<SVGGElement>(".execution-path")) {
+      edge.classList.remove("execution-path"); edge.removeAttribute("aria-description");
+      const count = Number(edge.dataset["count"]);
+      const label = edge.querySelector(".recorded-thread-label");
+      if (count > 1 && label) label.textContent = `×${count}`;
+    }
+    for (const head of heads.values()) {
+      head?.classList.remove("path-node", "current-call"); head?.removeAttribute("aria-current");
+    }
+    for (const call of calls) {
+      const edge = callEdges.get(call.callId);
+      if (!edge) continue;
+      edge.classList.add("execution-path");
+      edge.setAttribute("aria-description", `Includes a recorded scope on the selected path${thread ? ` for ${thread}` : ""}`);
+      const count = Number(edge.dataset["count"]);
+      const label = edge.querySelector(".recorded-thread-label");
+      if (thread && count > 1 && label) label.textContent = `${thread} path · ${count} total`;
+      heads.get(call.fromNodeId)?.classList.add("path-node");
+      heads.get(call.toNodeId)?.classList.add("path-node");
+    }
+    const currentHead = current ? heads.get(current) : null;
+    if (currentHead) { currentHead.classList.add("current-call"); currentHead.setAttribute("aria-current", "true"); }
+  };
   const updateLayout = () => {
     const boxes = new Map(layout.nodes.map((box) => [box.id, box]));
     moveCards(drawing, boxes, original);
@@ -409,5 +467,5 @@ export function createGraphDrawing(projection: GraphProjection, layout: GraphLay
     setRoles: (site: string | null, object: string | null) => setRoles(drawing, projection, baseLayout, site, object),
     hasEvidence: (id: string) => [...targets.values()].some((evidence) => evidence.some((target) => target.id === id)),
     observedEdge: (id) => callEdges.get(id),
-    setObservedCalls, overlayRevision: () => observedRevision, setRecordedEdges };
+    setObservedCalls, overlayRevision: () => observedRevision, setRecordedEdges, setExecutionPath };
 }

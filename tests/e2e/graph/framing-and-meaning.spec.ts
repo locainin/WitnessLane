@@ -19,6 +19,7 @@ test.describe("Graph accessibility", () => {
     await graph.getByRole("button", { name: "100%" }).click();
     const head = graph.locator(".node-select[role=button]").first();
     await head.focus();
+    await expect(head.locator(".node-heading")).toBeInViewport({ ratio: .99 });
     await page.keyboard.down("Space");
     const card = head.locator("..");
     const before = await card.getAttribute("transform");
@@ -36,7 +37,7 @@ test.describe("Graph accessibility", () => {
     await page.locator("#recording-file").setInputFiles("tests/fixtures/recordings/follow-c-host.json");
     const graph = page.getByRole("region", { name: "Relationship map" });
     const viewport = graph.locator(".graph-viewport");
-    await expect(graph.getByText("J/K · graph items", { exact: true })).toBeVisible();
+    await expect(viewport).toHaveAttribute("aria-label", /J and K to move between graph items/);
     expect(await graph.locator(".graph-viewport svg [tabindex]").count()).toBeGreaterThan(5);
     await expect(graph.locator('.graph-viewport svg [tabindex="0"]')).toHaveCount(1);
     await viewport.focus();
@@ -284,4 +285,15 @@ test.describe("Interaction canvas", () => {
     await scene.getByRole("button", { name: "Show context" }).click();
     await expect(page.getByText("Raw detector report")).toBeVisible();
   });
+});
+
+test("Graph zoom readout", async ({ page }) => {
+  await blockCaptureRequests(page);
+  await openApp(page);
+  await page.locator("#recording-file").setInputFiles("tests/fixtures/recordings/c-host.json");
+  const scale = page.getByRole("region", { name: "Relationship map" }).getByLabel("Current zoom", { exact: true });
+  await page.getByRole("button", { name: "100%" }).click();
+  await expect(scale).toHaveText("100%");
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await expect(scale).toHaveText("120%");
 });

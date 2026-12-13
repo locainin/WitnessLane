@@ -10,6 +10,9 @@ import { cueDuration } from "../replay/cue-duration";
 import type { TraceEvent } from "../../core/trace";
 import { isMemoryAccess } from "../../core/trace/memory-access";
 import { boundedText, element, svgElement } from "../display";
+import { allocationRange } from "./allocation-range";
+import { threadOverview } from "./thread-overview";
+import { icon } from "../icons";
 import { action } from "../event-display";
 import { nextMatchingPosition } from "../recorded/filters";
 import { traceIndex } from "../../core/trace/indexing";
@@ -81,8 +84,10 @@ export class InteractionCanvas {
   }
 
   private scheduleLinks(animate = false): void {
-    this.motionPending ||= animate;
+    // Native steps have no connecting wires
     cancelAnimationFrame(this.frame);
+    if (this.host.dataset["scene"] === "native") return;
+    this.motionPending ||= animate;
     this.frame = requestAnimationFrame(() => {
       const playMotion = this.motionPending;
       this.motionPending = false;
@@ -154,6 +159,9 @@ export class InteractionCanvas {
     this.toolbar.className = "canvas-switch";
     this.toolbar.setAttribute("role", "group");
     this.toolbar.setAttribute("aria-label", "Canvas views");
+    this.combinedButton.prepend(icon("split"));
+    this.mapButton.prepend(icon("map"));
+    this.flowButton.prepend(icon("lanes"));
     this.toolbar.append(this.combinedButton, this.mapButton, this.flowButton, this.findingButton);
     this.nav.className = "flow-nav";
     this.nav.append(this.prev, this.status, this.next, this.nextAccess);
@@ -206,8 +214,9 @@ export class InteractionCanvas {
   get keepingFinding(): boolean { return this.retainingFinding && this.showReport; }
 
   private updateSceneLabel(): void {
-    this.findingButton.textContent = this.findingContent ? "Finding" : this.reportStep ? "report" in this.reportStep || this.reportStep.finding ? "Finding" : "Investigation"
+    const label = this.findingContent ? "Finding" : this.reportStep ? "report" in this.reportStep || this.reportStep.finding ? "Finding" : "Investigation"
       : this.cutoff.length ? "At cutoff" : "Finding";
+    if (this.findingButton.textContent !== label || !this.findingButton.firstElementChild) this.findingButton.replaceChildren(icon("finding"), label);
   }
   showEvent(): void {
     this.showReport = false;
@@ -307,6 +316,13 @@ export class InteractionCanvas {
         ?? (this.state ? eventPicture(this.state, this.select, this.focus, this.range) : null));
     if (!pic) return;
     this.heading.textContent = pic.title;
+    const singleThread = pic.scene === "native" && pic.lanes.length === 1;
+    if (singleThread) {
+      const lane = pic.lanes[0]!;
+      const thread = element("small", lane.thread);
+      thread.className = lane.color ?? "";
+      this.heading.append(thread);
+    }
     this.host.dataset["scene"] = pic.scene ?? "";
     this.nextAccess.textContent = this.range ? "Next related observation" : "Next access";
     this.nextAccess.hidden = this.showReport || (this.focus !== null && !this.range) || (this.range ? this.rangeAccesses.length === 0 : this.accesses.length === 0);
@@ -320,6 +336,14 @@ export class InteractionCanvas {
       this.next.disabled = this.cutoffStep === this.cutoff.length - 1;
       this.status.textContent = `${this.cutoffStep + 1} / ${this.cutoff.length}`;
     }
+    this.host.dataset["finding"] = String(!!pic.finding);
+    // Recording totals are distinct from the empty replay prefix
+    if (this.state?.cursor === 0 && !this.focus && !this.range && !report && !dependency) {
+      this.heading.textContent = "Thread activity";
+      this.board.replaceChildren(threadOverview(this.state.trace, this.seek));
+      if (focused) this.host.focus({ preventScroll: true });
+      return;
+    }
     const rows = element("div"); rows.className = "flow-lanes";
     const selectedEvent = retained?.finding ? this.state?.events.at(-1)?.id : undefined;
     for (const [i, lane] of pic.lanes.entries()) {
@@ -330,48 +354,34 @@ export class InteractionCanvas {
       row.classList.add(lane.color ?? `thread-${i % 6}`);
       row.style.setProperty("--lane", "var(--thread-ink)");
       if (lane.active) row.setAttribute("aria-current", "step");
-      const card = element("div"); card.className = "flow-actor";
-      card.append(element("strong", boundedText(lane.thread, 48)), element("small", boundedText(lane.source, 100)));
+      if (!singleThread) {
+        const card = element("div"); card.className = "flow-actor";
+        card.append(element("strong", boundedText(lane.thread, 48)), element("small", boundedText(lane.source, 100)));
+        row.append(card);
+      }
       const ops = element("div"); ops.className = "flow-operations";
       for (const op of lane.operations) {
         if (typeof op === "string") ops.append(element("code", boundedText(op, 70)));
         else {
-          const chip = op.role ? element("button") as HTMLButtonElement : action(boundedText(op.label, 70), op.select);
-          if (op.role) {
-            chip.type = "button";
+          const label = boundedText(op.label, 70);
+          const chip = action(op.step ? "" : label, op.select);
+          chip.title = boundedText(op.location, 140);
+          if (op.step) {
             chip.className = "native-step-card";
-            chip.dataset["role"] = op.role;
-            chip.addEventListener("click", op.select);
-            const top = element("span");
-            top.className = "native-step-top";
-            if (op.roleBadge) {
-              const badge = element("span", op.roleBadge);
-              badge.className = `native-step-badge native-step-badge-${op.role}`;
-              top.append(badge);
-            }
+            chip.dataset["role"] = op.step.role;
+            const step = element("span", `Event ${op.step.number}`);
+            step.className = "step-number";
+            const location = element("small", op.location.replace(/^(?:Original|Recorded) line (\d+)$/, "L$1"));
             if (op.language) {
               const lang = element("span", op.language === "c" ? "C" : "Rust");
-              lang.className = `race-chip race-chip-lang-${op.language}`;
-              top.append(lang);
+              lang.className = `step-${op.language}`;
+              location.prepend(lang);
             }
-            const shortLoc = op.location.replace(/^(?:Original|Recorded) line (\d+)$/, "L$1");
-            top.append(element("small", shortLoc));
-            const titleEl = element("strong", boundedText(op.label, 70));
-            titleEl.className = "native-step-title";
-            chip.append(top, titleEl);
-            if (op.excerpt) {
-              const snippet = element("code", op.excerpt);
-              snippet.className = "native-step-code";
-              snippet.title = op.excerpt;
-              chip.append(snippet);
-            } else if (op.functionName) {
-              chip.append(element("small", boundedText(op.functionName, 52)));
-            }
-            chip.title = boundedText(op.location, 140);
-            chip.setAttribute("aria-label", `${boundedText(op.label, 70)} · ${chip.title}`);
+            chip.append(step, element("strong", op.step.title), location);
+            if (op.excerpt) chip.append(element("code", op.excerpt));
+            chip.setAttribute("aria-label", `${step.textContent} · ${label} · ${chip.title}`);
           } else {
             if (op.functionName) chip.append(element("small", boundedText(op.functionName, 52)));
-            chip.title = boundedText(op.location, 140);
             chip.setAttribute("aria-label", `${chip.textContent} · ${chip.title}`);
           }
           if (op.eventId) chip.dataset["eventId"] = op.eventId;
@@ -395,7 +405,7 @@ export class InteractionCanvas {
         ops.append(history);
       }
       if (lane.select) ops.append(action(lane.selectLabel ?? "Source", lane.select));
-      row.append(card, ops); rows.append(row);
+      row.append(ops); rows.append(row);
     }
     const obj = element("div"); obj.className = "flow-object";
     if (pic.emphasis) obj.setAttribute("aria-current", "step");
@@ -413,7 +423,6 @@ export class InteractionCanvas {
       obj.append(action("Follow address", () => { if (this.showReport) this.showEvent(); this.followRange(range); }));
     }
     const note = element("p", pic.note); note.className = "flow-note";
-    this.host.dataset["finding"] = String(!!pic.finding);
     const related = (pic.relatedObjects ?? []).map((item) => {
       const card = element("div");
       card.className = "flow-object flow-related-object";
@@ -421,7 +430,15 @@ export class InteractionCanvas {
         element("code", boundedText(item.value, 100)), element("span", item.note), action("Show allocation event", item.select));
       return card;
     });
-    this.board.replaceChildren(rows, obj, ...related, note);
+    if (pic.allocation) {
+      const details = element("details");
+      details.className = "allocation-details";
+      details.open = this.board.querySelector("details.allocation-details[open]") !== null;
+      details.append(element("summary", "Allocation details"), obj, note);
+      this.board.replaceChildren(allocationRange(pic.allocation), rows, details);
+    } else {
+      this.board.replaceChildren(rows, obj, ...related, note);
+    }
     // Keep focus on the same observation or call history as the cursor moves
     if (focused) {
       const target = focusedEvent !== undefined

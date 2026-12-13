@@ -12,8 +12,9 @@ import { isMemoryAccess } from "../../core/trace/memory-access";
 import { traceIndex } from "../../core/trace/indexing";
 import type { DetectorReport } from "../../core/recording/native";
 import { isPredicateCheck, predicateValue, recentMemoryAccesses } from "../history/check";
-import { compactDetectorFrames, detectorThreadColor } from "../finding/detector/format";
+import { compactDetectorFrames } from "../finding/detector/format";
 import { eventLanes, laneOmissions } from "./lanes";
+import type { AllocationRange } from "./allocation-range";
 import { memoryRangePicture } from "./memory-range";
 import { eventName } from "../event-display";
 import { threadToken } from "../visual-encoding";
@@ -39,8 +40,7 @@ interface Lane {
     select: () => void;
     current?: boolean;
     eventId?: string;
-    role?: NativeOperationRole;
-    roleBadge?: string;
+    step?: { role: NativeOperationRole; title: string; number: number };
     language?: "c" | "rust";
     excerpt?: string;
   })[];
@@ -58,6 +58,7 @@ interface Lane {
 export interface Picture {
   title: string;
   scene?: "native";
+  allocation?: AllocationRange;
   lanes: Lane[];
   object: string;
   address?: string;
@@ -73,6 +74,8 @@ export interface Picture {
 
 export function racePicture(report: Extract<DetectorReport, { kind: "data-race" }>, step: number, openAccess?: (index: number) => void): Picture {
   const { overlap } = raceNeighborhood(report);
+  // Assign distinct report-local colors before reusing any detector hue
+  const threads = [...new Set(report.accesses.map((access) => access.threadId).filter((id) => id !== null))];
   const lanes = report.accesses.map((access, i): Lane => {
     const frames = compactDetectorFrames(access.frames);
     const frame = frames[0];
@@ -82,7 +85,7 @@ export function racePicture(report: Extract<DetectorReport, { kind: "data-race" 
     return { thread: access.threadId === null ? "Detector thread unknown" : `Detector ${boundedText(access.threadId, 36)}`,
       source: [location, frame?.function].filter(Boolean).join(" · "),
       operations: [`${access.atomic ? "ATOMIC" : "NON-ATOMIC"} ${access.mode === "read" ? "READ" : "WRITE"} · ${access.size} B`],
-      color: detectorThreadColor(access.threadId),
+      color: access.threadId === null ? "detector-thread-unknown" : `detector-thread-${threads.indexOf(access.threadId) % 6}`,
       direction: "context", active: i === step, ...(openAccess && source ? { select: () => openAccess(i),
         ...(source !== frame ? { selectLabel: "Caller source" } : {}) } : {}) };
   });

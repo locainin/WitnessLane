@@ -7,7 +7,7 @@ import { boundedText, element, svgElement } from "../../display";
 import { action } from "../../event-display";
 import {
   appendArrowMarkers, clipPointToRect, drawMutexCurveEdge, drawMutexNodeBox, extractLockName, formatHexAddress,
-  formatLockMode, siteLineLabel, threadClassForNativeId, uniqueThreadMap,
+  formatLockMode, siteLineLabel, nativeThreadLookup,
 } from "./lock-label";
 
 type MutexDetail = Extract<NonNullable<NativeFinding["detail"]>, { readonly kind: "mutex" }>;
@@ -72,7 +72,7 @@ export function mutexMisuseFindingView(
   detail: MutexDetail,
   selectSite: (id: string) => void,
 ): HTMLElement {
-  const threadIds = uniqueThreadMap(trace);
+  const threadFor = nativeThreadLookup(trace);
   const candidateSites = [detail.operationSite, detail.owner?.site, detail.creationSite, detail.ownerRelease?.site]
     .filter((id): id is string => Boolean(id));
   const lockName = extractLockName(trace, candidateSites, detail.instance);
@@ -189,14 +189,14 @@ export function mutexMisuseFindingView(
       "error", `${badge.short} · ${opSite.short}`, `Thread ${detail.tid} ${finding.title} at ${opSite.full}`, detail.operationSite);
 
     drawBox(ownerPos.x, ownerPos.y, ownerPos.halfW, ownerPos.halfH,
-      `mutex-thread-node ${threadClassForNativeId(trace, threadIds, detail.owner.tid)}`,
+      `mutex-thread-node ${threadFor(detail.owner.tid).className}`,
       `Thread ${detail.owner.tid}`, "Current owner", false,
       `Inspect owner Thread ${detail.owner.tid}`, () => activate("hold", detail.owner!.site));
     drawBox(mutexPos.x, mutexPos.y, mutexPos.halfW, mutexPos.halfH,
       "mutex-lock-node", lockName, `#${detail.instance} · ${modeLabel}`, true,
       `Inspect mutex ${lockName} creation`, () => activate("create", detail.creationSite));
     drawBox(callerPos.x, callerPos.y, callerPos.halfW, callerPos.halfH,
-      `mutex-thread-node mutex-offender-node ${threadClassForNativeId(trace, threadIds, detail.tid)}`,
+      `mutex-thread-node mutex-offender-node ${threadFor(detail.tid).className}`,
       `Thread ${detail.tid}`, "Invalid caller", false,
       `Inspect offending Thread ${detail.tid}`, () => activate("violation", detail.operationSite));
   } else if (detail.owner) {
@@ -214,7 +214,7 @@ export function mutexMisuseFindingView(
       "error", `${badge.short} · ${opSite.short}`, `Thread ${detail.tid} ${finding.title} at ${opSite.full}`, detail.operationSite);
 
     drawBox(threadPos.x, threadPos.y, threadPos.halfW, threadPos.halfH,
-      `mutex-thread-node ${threadClassForNativeId(trace, threadIds, detail.tid)}`,
+      `mutex-thread-node ${threadFor(detail.tid).className}`,
       `Thread ${detail.tid}`, "Owner & caller", false,
       `Inspect Thread ${detail.tid}`, () => activate("violation", detail.operationSite));
     drawBox(mutexPos.x, mutexPos.y, mutexPos.halfW, mutexPos.halfH,
@@ -230,7 +230,7 @@ export function mutexMisuseFindingView(
       "error", `${badge.short} · ${opSite.short}`, `Thread ${detail.tid} ${finding.title} at ${opSite.full}`, detail.operationSite);
 
     drawBox(threadPos.x, threadPos.y, threadPos.halfW, threadPos.halfH,
-      `mutex-thread-node mutex-offender-node ${threadClassForNativeId(trace, threadIds, detail.tid)}`,
+      `mutex-thread-node mutex-offender-node ${threadFor(detail.tid).className}`,
       `Thread ${detail.tid}`, "Invalid caller", false,
       `Inspect Thread ${detail.tid}`, () => activate("violation", detail.operationSite));
     drawBox(mutexPos.x, mutexPos.y, mutexPos.halfW, mutexPos.halfH,

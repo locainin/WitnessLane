@@ -26,7 +26,6 @@ interface ReplayCursorState {
 
 interface ReplayReturnSnapshot extends ReplayCursorState {
   readonly recordedFilter: RecordedFilter;
-  readonly thread: string;
   readonly layout: ReturnType<WorkspaceLayout["snapshot"]>;
   readonly canvas: CanvasLayout;
   readonly compact: CompactView;
@@ -79,7 +78,6 @@ export class FindingWorkspaceSession {
         ...state,
         filter: { ...state.filter },
         recordedFilter: this.views.events.filters.selection,
-        thread: this.views.events.thread.value,
         layout: this.views.layout.snapshot(),
         canvas: this.views.flow.view,
         compact: this.views.compact.view,
@@ -125,7 +123,6 @@ export class FindingWorkspaceSession {
       filter: prior.filter,
     });
     this.views.events.filters.restore(prior.recordedFilter);
-    this.views.events.thread.value = prior.thread;
     this.views.compact.restore(prior.compact);
     this.views.loop.refresh();
     restoreLaneWindow(this.views.events.lanes, prior.laneWindow);

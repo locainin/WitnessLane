@@ -52,8 +52,8 @@ export class WorkerStatusView {
     const summary = element("summary");
     // Announce phase changes even when the details card is closed
     this.label.setAttribute("aria-live", "polite");
-    const review = element("span", "Review details"); review.className = "worker-review";
-    summary.append(this.label, review);
+    summary.title = "Review worker details";
+    summary.append(this.label);
     const card = element("div"); card.className = "worker-status-card";
     this.message.setAttribute("role", "status");
     this.issues.setAttribute("aria-label", "Worker diagnostics");
@@ -73,7 +73,7 @@ export class WorkerStatusView {
     this.details.append(summary, card);
     region.append(this.details);
     container.replaceChildren(region);
-    this.dismissible = bindDismissibleDetails(this.details, summary, { panel: card, align: "right" });
+    this.dismissible = bindDismissibleDetails(this.details, summary, card);
   }
 
   dispose(): void {
@@ -81,6 +81,7 @@ export class WorkerStatusView {
   }
 
   render(state: WorkerState): void {
+    this.label.dataset["phase"] = state.phase;
     this.label.textContent = `Worker: ${phaseLabels[state.phase]}`;
     this.renderDetails(state);
     this.renderRepair(state.repair, state.message, state.phase === "repairing");

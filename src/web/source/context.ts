@@ -5,6 +5,9 @@
 import type { SourceRange } from "../../core/source/protocol";
 import { splitsUnicodeCharacter } from "../../core/text";
 import { element } from "../display";
+import { createSourceReader } from "./reader";
+import { copyControl } from "./copy";
+import { colorExcerpt } from "./tokens";
 
 export type ShowSource = (range: Readonly<SourceRange>, anchor?: number, compilerPoint?: boolean) => void;
 
@@ -137,13 +140,38 @@ function highlight(source: HTMLElement, text: string, range: Readonly<SourceRang
 }
 
 function highlightPoint(mark: HTMLElement, offset: number): DOMRect | null {
-  // A collapsed range locates the anchor even inside a multi-line highlight
-  const first = mark.firstChild;
-  if (!first) return null;
-  const range = document.createRange();
-  range.setStart(first, offset);
-  range.collapse(true);
-  return range.getBoundingClientRect();
+  // Colored spans can split the selected text into several nodes
+  const walker = document.createTreeWalker(mark, NodeFilter.SHOW_TEXT);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const length = node.textContent?.length ?? 0;
+    if (offset <= length) {
+      const range = document.createRange();
+      range.setStart(node, offset);
+      range.collapse(true);
+      return range.getBoundingClientRect();
+    }
+    offset -= length;
+  }
+  return null;
+}
+
+function updateGutter(gutter: HTMLElement, text: string, bounds: { start: number; end: number }, range: Readonly<SourceRange>): void {
+  // Derive the first visible line from the validated location, even when clipped
+  const countLines = (value: string) => (value.match(/\n/g) ?? []).length;
+  const first = bounds.start <= range.start ? range.startLine - countLines(text.slice(bounds.start, range.start))
+    : range.startLine + countLines(text.slice(range.start, bounds.start));
+  const shown = text.slice(bounds.start, bounds.end);
+  const count = Math.max(1, countLines(shown) + (shown.endsWith("\n") ? 0 : 1));
+  const endLine = range.end > range.start && text[range.end - 1] === "\n" ? range.endLine - 1 : range.endLine;
+  const lines = document.createDocumentFragment();
+  for (let i = 0; i < count; i++) {
+    const number = first + i;
+    const line = element("span", String(number));
+    line.toggleAttribute("data-selected", number >= range.startLine && number <= Math.max(range.startLine, endLine));
+    lines.append(line);
+  }
+  gutter.replaceChildren(lines);
 }
 
 function scrollToHighlight(source: HTMLElement, mark: HTMLElement, offset: number): void {
@@ -197,28 +225,18 @@ export function createSourceContext(
   const excerptHeading = element("div");
   excerptHeading.className = "source-excerpt-heading";
   const excerptLocation = element("span");
-  excerptHeading.append(element("span", excerptLabel), excerptLocation);
   const preview = element("pre");
   preview.setAttribute("aria-label", excerptLabel);
+  const excerptCopy = copyControl("excerpt", () => preview.textContent ?? "", preview);
+  excerptHeading.append(element("span", excerptLabel), excerptLocation, excerptCopy.host);
+  const previewBody = element("div"); previewBody.className = "source-excerpt-body";
+  const gutter = element("div"); gutter.className = "source-gutter"; gutter.setAttribute("aria-hidden", "true");
+  previewBody.append(gutter, preview);
   const clipped = element("p", "Excerpt clipped to fit.");
   clipped.className = "source-excerpt-note";
   clipped.hidden = true;
-  excerpt.append(excerptHeading, preview, clipped);
+  excerpt.append(excerptHeading, previewBody, clipped);
 
-  const pane = element("details");
-  pane.className = "source-pane";
-  const summary = element("summary", "Full source");
-  const content = element("div");
-  content.className = "source-content";
-  const header = element("div");
-  header.className = "pane-heading";
-  const location = element("span");
-  const close = element("button", "Close");
-  close.type = "button";
-  close.addEventListener("click", () => { pane.open = false; });
-  header.append(element("h2", label), location, close);
-  const source = element("pre", text);
-  source.setAttribute("aria-label", label);
   let previewStart = 0;
   let selected: { mark: HTMLElement; offset: number } | null = null;
   let pendingScroll: ResizeObserver | null = null;
@@ -229,54 +247,53 @@ export function createSourceContext(
     pendingFull = null;
     selected = { mark: highlight(source, text, range, 0, text.length), offset: point - range.start };
   };
-  // Populate the highlight before the disclosure paints on click, and also on programmatic open
-  summary.addEventListener("click", () => {
-    if (!pane.open) syncFull();
-  });
-  pane.addEventListener("toggle", () => {
-    if (!pane.open) return;
+  const revealFull = () => {
+    if (!pane.open && !dialog.open) return;
     syncFull();
-    if (selected) revealInDock(host, source, selected.mark, selected.offset);
-  });
+    if (!selected) return;
+    if (dialog.open) scrollToHighlight(source, selected.mark, selected.offset);
+    else revealInDock(host, source, selected.mark, selected.offset);
+  };
+  const { source, pane, dialog, location, expand } = createSourceReader(text, label, syncFull, revealFull);
+  excerptHeading.append(expand);
   // Excerpt clicks use the same canonical offsets as the full source
   selectOnClick(source, onSelect, () => 0);
   selectOnClick(preview, onSelect, () => previewStart);
-  content.append(header, source);
-  pane.append(summary, content);
-  host.append(excerpt, pane);
+  host.append(excerpt, pane, dialog);
   if (onSelect) host.append(locationControls(text, onSelect));
 
   const show: ShowSource = (range, anchor = range.start, compilerPoint = false) => {
     if (range.start < 0 || range.start > range.end || range.end > text.length) return;
     const point = Math.max(range.start, Math.min(anchor, range.end));
     const bounds = excerptBounds(text, point);
+    excerptCopy.clear();
     previewStart = bounds.start;
     const previewMark = highlight(preview, text, range, bounds.start, bounds.end);
+    colorExcerpt(preview);
+    updateGutter(gutter, text, bounds, range);
     excerptLocation.textContent = `Line ${range.startLine}${compilerPoint ? " · location context" : ""}`;
     describeClipping(clipped, bounds.clipped, range.start < bounds.start || range.end > bounds.end);
     excerpt.hidden = false;
     pendingScroll?.disconnect();
     const previewOffset = Math.max(0, Math.min(point, bounds.end) - Math.max(bounds.start, range.start));
-    pendingScroll = scrollWhenVisible(preview, previewMark, previewOffset);
+    pendingScroll = scrollWhenVisible(previewBody, previewMark, previewOffset);
     location.textContent = `Line ${range.startLine}${compilerPoint ? " · location context" : ""}`;
-    if (pane.open) {
-      pendingFull = null;
-      selected = { mark: highlight(source, text, range, 0, text.length), offset: point - range.start };
-      revealInDock(host, source, selected.mark, selected.offset);
-    } else {
-      pendingFull = { range, point };
-      selected = null;
-    }
+    pendingFull = { range, point };
+    selected = null;
+    revealFull();
   };
   const reveal: ShowSource = (range, anchor, compilerPoint) => { pane.open = true; show(range, anchor, compilerPoint); };
   const clear = () => {
+    if (dialog.open) dialog.close();
     pendingScroll?.disconnect();
     pendingScroll = null;
     pendingFull = null;
+    excerptCopy.clear();
     source.replaceChildren(document.createTextNode(text));
     selected = null;
     // An empty selection cannot keep an earlier excerpt visible
     preview.replaceChildren();
+    gutter.replaceChildren();
     excerpt.hidden = true;
     clipped.hidden = true;
     excerptLocation.textContent = "";

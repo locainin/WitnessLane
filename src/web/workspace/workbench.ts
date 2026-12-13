@@ -287,8 +287,7 @@ function inspectionSummary(inspection: Inspection): string {
 
 export function clearInspection(container: HTMLElement, detection: HTMLElement): void {
   disposeInspection(container);
-  container.replaceChildren(element("p", "Open a source file to explore its relationships"));
-  container.firstElementChild?.classList.add("empty-workspace");
+  container.replaceChildren();
   detection.textContent = "Awaiting inspection";
 }
 

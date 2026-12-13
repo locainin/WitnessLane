@@ -86,19 +86,10 @@ fn opens_latest_recording() {
         runs.join("99999999-9999-4999-8999-999999999999"),
     )
     .expect("create symlink");
-    for args in [&[][..], &["view"][..]] {
-        let result = run(home.path(), args);
-        assert!(result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains(latest));
-        assert!(
-            Path::new(
-                String::from_utf8(result.stdout)
-                    .expect("decode UTF-8")
-                    .trim()
-            )
-            .is_file()
-        );
-    }
+    let result = run(home.path(), &["view"]);
+    assert!(result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains(latest));
+    assert!(Path::new(String::from_utf8_lossy(&result.stdout).trim()).is_file());
 }
 
 #[test]
@@ -146,7 +137,7 @@ fn excludes_linked_companion_from_recent() {
         format!(r#"{{"runId":"{companion}",{identity},"companionOf":"{primary}","detector":{{"status":"no-report"}}}}"#),
     )
     .expect("write file");
-    let output = run(home.path(), &[]);
+    let output = run(home.path(), &["view"]);
     assert!(
         output.status.success(),
         "{}",
@@ -158,10 +149,9 @@ fn excludes_linked_companion_from_recent() {
 #[test]
 fn explains_empty_history() {
     let home = tempfile::tempdir().expect("create temp dir");
-    let result = run(home.path(), &[]);
-    assert!(result.status.success());
-    assert!(String::from_utf8_lossy(&result.stdout).contains("No retained recording yet"));
-    assert!(!run(home.path(), &["view"]).status.success());
+    let result = run(home.path(), &["view"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("No retained recording yet"));
 }
 
 #[test]
@@ -172,7 +162,7 @@ fn reports_unusable_history() {
     completed_run(&runs, run_id, 10);
     fs::write(runs.join(run_id).join("trace.json"), b"{}").expect("write file");
 
-    let result = run(home.path(), &[]);
+    let result = run(home.path(), &["view"]);
     assert!(!result.status.success());
     assert!(
         String::from_utf8_lossy(&result.stderr)
@@ -188,13 +178,13 @@ fn ignores_uncommitted_trace() {
     completed_run(&runs, run_id, 10);
     fs::remove_file(runs.join(run_id).join("manifest.json")).expect("remove file");
 
-    let result = run(home.path(), &[]);
-    assert!(result.status.success());
-    assert!(String::from_utf8_lossy(&result.stdout).contains("No retained recording yet"));
+    let result = run(home.path(), &["view"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("No retained recording yet"));
 
     let older = "22222222-2222-4222-8222-222222222222";
     completed_run(&runs, older, 1);
-    let result = run(home.path(), &[]);
+    let result = run(home.path(), &["view"]);
     assert!(result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains(older));
 }

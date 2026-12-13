@@ -8,7 +8,7 @@ import { boundedText, element, svgElement } from "../../display";
 import { action } from "../../event-display";
 import {
   appendArrowMarkers, clipPointToRect, drawMutexCurveEdge, drawMutexNodeBox, extractLockName, formatHexAddress,
-  formatLockMode, siteLineLabel, threadClassForNativeId, uniqueThreadMap,
+  formatLockMode, siteLineLabel, nativeThreadLookup,
 } from "./lock-label";
 
 interface CycleNodePosition {
@@ -44,9 +44,9 @@ interface ThreadCardModel {
 function buildCycleModels(trace: ValidatedTrace, cycle: NativeWaitCycle): {
   readonly locks: readonly LockInfo[];
   readonly threads: readonly ThreadCardModel[];
-  readonly threadIndexByTid: ReadonlyMap<number, number>;
+  readonly threadFor: ReturnType<typeof nativeThreadLookup>;
 } {
-  const threadIds = uniqueThreadMap(trace);
+  const threadFor = nativeThreadLookup(trace);
   const locks: LockInfo[] = cycle.edges.map((edge) => ({
     lockId: edge.lockId,
     name: extractLockName(trace, [edge.requestSite, edge.acquisitionSite, edge.modeSite], edge.lockId, edge.mode),
@@ -55,14 +55,8 @@ function buildCycleModels(trace: ValidatedTrace, cycle: NativeWaitCycle): {
     edge,
   }));
 
-  const order: number[] = [];
-  const seen = new Set<number>();
-  for (const edge of cycle.edges) {
-    for (const tid of [edge.waiterTid, edge.ownerTid]) {
-      if (!seen.has(tid)) { seen.add(tid); order.push(tid); }
-    }
-  }
-  const threadIndexByTid = new Map(order.map((tid, index) => [tid, index]));
+  // Cycle order controls placement only. Labels stay tied to the recording
+  const order = [...new Set(cycle.edges.flatMap((edge) => [edge.waiterTid, edge.ownerTid]))];
   const heldByTid = new Map<number, LockInfo>();
   const waitedByTid = new Map<number, LockInfo>();
   const opsByTid = new Map<number, ThreadCardModel["operations"]>();
@@ -81,15 +75,16 @@ function buildCycleModels(trace: ValidatedTrace, cycle: NativeWaitCycle): {
     });
   });
 
-  const threads: ThreadCardModel[] = order.map((tid, index) => ({
-    tid,
-    shortName: `T${index + 1}`,
-    colorClass: threadClassForNativeId(trace, threadIds, tid),
-    heldLock: heldByTid.get(tid) ?? null,
-    waitedLock: waitedByTid.get(tid) ?? null,
-    operations: opsByTid.get(tid)!,
-  }));
-  return { locks, threads, threadIndexByTid };
+  const threads = order.map((tid) => {
+    const token = threadFor(tid);
+    return {
+      tid, shortName: token.label, colorClass: token.className,
+      heldLock: heldByTid.get(tid) ?? null,
+      waitedLock: waitedByTid.get(tid) ?? null,
+      operations: opsByTid.get(tid)!,
+    };
+  });
+  return { locks, threads, threadFor };
 }
 
 function addArrowMarkers(svg: SVGSVGElement, idPrefix: string): { waitMarker: string; holdMarker: string } {
@@ -172,7 +167,7 @@ export function waitCycleFindingView(
   selectSite: (id: string) => void,
   onSelectEdge?: (index: number) => void,
 ): HTMLElement {
-  const { locks, threads, threadIndexByTid } = buildCycleModels(trace, cycle);
+  const { locks, threads, threadFor } = buildCycleModels(trace, cycle);
   const count = cycle.edges.length;
   const selfDeadlock = count === 1 && cycle.edges[0]!.waiterTid === cycle.edges[0]!.ownerTid;
   const panel = element("section");
@@ -318,8 +313,8 @@ export function waitCycleFindingView(
       if (!waiter || !owner) return;
       const req = siteLineLabel(trace, edge.requestSite);
       const acq = siteLineLabel(trace, edge.acquisitionSite);
-      const waiterShort = threads[threadIndexByTid.get(edge.waiterTid) ?? 0]?.shortName ?? `T${i + 1}`;
-      const ownerShort = threads[threadIndexByTid.get(edge.ownerTid) ?? 0]?.shortName ?? `T${(i + 1) % count + 1}`;
+      const waiterShort = threadFor(edge.waiterTid).label;
+      const ownerShort = threadFor(edge.ownerTid).label;
 
       const isJoin = edge.mode === "thread-join";
       const waitCtrl = bowControl(waiter, mutex, 42);

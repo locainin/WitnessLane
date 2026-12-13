@@ -3,16 +3,17 @@
 .graph-pane { display: flex; position: relative; flex-direction: column; background: var(--surface-raised); }
 .graph-tools { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 1rem; padding: .6rem .9rem; background: var(--surface); border-bottom: 1px solid var(--border); }
 .graph-tools > div:first-child { min-width: 0; }
-.graph-tools h2 { font-size: var(--text-control); }
+.graph-tools h2 { display: inline; font-size: var(--text-control); }
+.graph-tools .graph-scale { display: inline; margin-left: .55rem; font: var(--text-caption) var(--mono); color: var(--link); }
 .graph-tools span { display: block; margin-top: .18rem; color: var(--muted); font-size: var(--text-caption); }
 .camera-tools { display: flex; flex-wrap: wrap; gap: .3rem; }
 .graph-key { display: flex; flex: none; flex-wrap: wrap; gap: .15rem .7rem; align-items: center; padding: .15rem .65rem; color: var(--muted); background: var(--surface); font-size: var(--text-caption); line-height: 1.2; }
 .graph-key-item { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; }
 .graph-canvas { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
-.graph-key-line { display: block; flex: none; width: 1.75rem; height: 2px; background: var(--border); }
-.graph-key-line.key-candidate { background: repeating-linear-gradient(to right, var(--border) 0 8px, transparent 8px 11px, var(--border) 11px 13px, transparent 13px 16px); }
-.graph-key-line.key-unresolved { background: repeating-linear-gradient(to right, var(--border) 0 2px, transparent 2px 6px); }
-.graph-key-line.key-recorded { background: repeating-linear-gradient(to right, var(--border) 0 8px, transparent 8px 11px); }
+.graph-key-line { display: block; flex: none; width: 1.75rem; height: 2px; background: var(--edge); }
+.graph-key-line.key-candidate { background: repeating-linear-gradient(to right, var(--edge) 0 8px, transparent 8px 11px, var(--edge) 11px 13px, transparent 13px 16px); }
+.graph-key-line.key-unresolved { background: repeating-linear-gradient(to right, var(--edge) 0 2px, transparent 2px 6px); }
+.graph-key-line.key-recorded { background: repeating-linear-gradient(to right, var(--edge) 0 8px, transparent 8px 11px); }
 .graph-call-chooser { position: absolute; z-index: 5; inset: auto .5rem 2.4rem auto; width: min(22rem, calc(100% - 1rem)); max-height: min(22rem, 75%); overflow: auto; overscroll-behavior: contain; padding: .6rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--surface); color: var(--ink); box-shadow: 0 4px 18px var(--shadow); }
 .graph-call-chooser[hidden] { display: none; }
 .graph-call-chooser-head, .graph-call-chooser-pages { display: flex; justify-content: space-between; align-items: center; gap: .4rem; }
@@ -23,7 +24,10 @@
 .map-filters { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: .8rem; padding: .4rem .9rem; background: var(--surface); border-bottom: 1px solid var(--border); }
 .map-filters label { color: var(--muted); font-size: .68rem; white-space: nowrap; }
 .map-filters input { vertical-align: middle; accent-color: var(--accent); }
-.graph-viewport { flex: 1; min-width: 0; min-height: 0; overflow: auto; cursor: grab; background-color: var(--canvas); background-image: radial-gradient(var(--grid-dot) .8px, transparent .8px); background-size: 18px 18px; }
+.graph-viewport { flex: 1; min-width: 0; min-height: 0; overflow: auto; cursor: grab; overflow-anchor: none; }
+.camera-tools button { min-width: 1.85rem; }
+.camera-tools button .icon { margin: 0; }
+.graph-tools .graph-key-hint { display: inline; margin-left: .7rem; }
 .graph-viewport svg { display: block; max-width: none; }
 /* Keep touch panning available outside the draggable heading */
 .node-select > :is(.node-heading, .node-title, .language-badge, .strip-c, .strip-rust, .node-role) { touch-action: none; }
@@ -32,8 +36,18 @@
 .graph-count { color: var(--muted); }
 .node-box { fill: var(--surface); stroke: var(--graph-border); stroke-width: 1.2; }
 .node-heading { fill: var(--surface-raised); stroke: none; }
-.node-external .node-heading, .node-unresolved .node-heading { fill: var(--surface-raised); }
 .node-title { fill: var(--ink); font: 700 14px ui-monospace, monospace; }
+.node-title.wrapped { font-size: 12px; }
+.node-summary { display: none; fill: var(--ink); font: 700 24px var(--mono); cursor: grab; touch-action: none; }
+/* Keep ports and actions reachable even when their captions would be too small */
+[data-detail="overview"] .node-summary { display: inline; }
+[data-detail="overview"] :is(.node-title, .row-rule),
+[data-detail="overview"] .graph-port:not(:hover, :focus-visible, .selected) .node-row,
+:is([data-detail="overview"], [data-detail="compact"]) .graph-node .node-detail { display: none; }
+[data-detail="compact"] .node-title.short { font-size: 19px; transform: translateY(2px); }
+:is([data-detail="overview"], [data-detail="compact"]) .language-badge { font-size: 15px; }
+:is([data-detail="overview"], [data-detail="compact"]) :is(.selected, .current-call, .path-node) .node-box { vector-effect: non-scaling-stroke; }
+[data-detail="overview"] .language-strip { height: 6px; }
 .node-row, .node-detail { fill: var(--ink); font: 13px ui-monospace, monospace; }
 .language-badge { fill: var(--language-c); font: 800 11px ui-sans-serif, sans-serif; }
 .badge-rust { fill: var(--language-rust); }
@@ -45,20 +59,22 @@
 .node-build-unconfirmed, .edge-build-unconfirmed { fill: var(--warning); font: 700 11px ui-sans-serif, sans-serif; }
 .edge-build-unconfirmed { stroke: var(--surface); stroke-width: 4px; paint-order: stroke; }
 .pin-control { cursor: pointer; }
-.pin-control rect { fill: var(--surface); stroke: var(--border); }
-.pin-control[aria-pressed="true"] rect { fill: var(--selection-bg); stroke: var(--pinned); stroke-width: 2; }
-.pin-label { fill: var(--ink); font: 700 11px ui-sans-serif, sans-serif; text-anchor: middle; }
-.lock-label { fill: var(--ink); font: 700 11px ui-sans-serif, sans-serif; text-anchor: middle; }
-.position-lock { cursor: pointer; }
-.position-lock rect { fill: var(--surface); stroke: var(--border); }
-.position-lock[aria-pressed="true"] rect { fill: var(--surface-raised); stroke-width: 2; }
+.action-hit { fill: transparent; stroke: none; }
+.action-face { fill: transparent; stroke: transparent; pointer-events: none; }
+.action-icon { fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.pin-control:hover .action-face { fill: var(--hover); stroke: var(--graph-border); }
+.pin-control:hover .action-icon { stroke: var(--ink); }
+.pin-control[aria-pressed="true"] .action-face { fill: var(--selection-bg); stroke: var(--accent); }
+.pin-control[aria-pressed="true"] .action-icon { stroke: var(--accent); }
+.focus-pin[aria-pressed="true"] .action-face, .focus-pin[aria-pressed="true"] .action-icon { stroke: var(--pinned); }
+.pin-control:active .action-face { fill: var(--selection-bg); }
 .node-heading, .node-title { cursor: grab; }
 .recorded-thread-label { fill: var(--thread-ink, var(--ink)); stroke: var(--surface); stroke-width: 3px; paint-order: stroke; font: 800 12px ui-sans-serif, sans-serif; text-anchor: middle; pointer-events: none; }
 .transfer-token rect { fill: var(--thread-ink, var(--ink)); stroke: var(--surface); stroke-width: 2; }
 .transfer-token text { fill: var(--thread-token-text); text-anchor: middle; font: 700 11px ui-monospace, monospace; }
 .row-rule { stroke: var(--graph-border); }
-.row-dot { fill: var(--surface); stroke: var(--border); stroke-width: 1.4; }
-.edge-line { fill: none; stroke: var(--border); stroke-width: 1.5; }
+.row-dot { fill: var(--surface); stroke: var(--edge); stroke-width: 1.4; }
+.edge-line { fill: none; stroke: var(--edge); stroke-width: 1.5; }
 .edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; }
 .status-candidate .edge-line { stroke-dasharray: 8 3 2 3; }
 .status-unresolved .edge-line { stroke-dasharray: 2 4; }
@@ -66,7 +82,19 @@
 .edge-recorded-call .edge-line { stroke: var(--thread-ink, var(--border)); stroke-width: 2; stroke-dasharray: 8 3; }
 .source-arrow { fill: var(--ink); }
 .recorded-arrow { fill: context-stroke; }
-.graph-edge, .node-select, .graph-port { cursor: pointer; }
-.graph-edge.selected .edge-line { stroke: var(--accent); stroke-width: 3; }
-.node-select.selected .node-box { stroke: var(--selected); stroke-width: 2; }
-.graph-port.selected .row-dot { fill: var(--accent); stroke: var(--accent); }
+:is(.graph-edge, .node-select, .graph-port)[role="button"] { cursor: pointer; }
+/* SVG groups include connector dots in their bounds, so focus follows the painted shape */
+:is(.node-select, .graph-port, .graph-edge, .pin-control):focus { outline: none; }
+.node-select:hover .node-box { stroke: var(--link); }
+.node-select.path-node .node-box { stroke: var(--link); stroke-width: 2; }
+.node-select:is(.selected, .current-call) .node-box { stroke: var(--selected); stroke-width: 2; }
+.node-select:is(.selected, .current-call) .node-heading { fill: var(--selection-bg); }
+.node-select:focus-visible .node-box { stroke: var(--link); stroke-width: 3; }
+.graph-edge:is(:hover, .selected, :focus-visible) .edge-line { stroke: var(--accent); stroke-width: 3; }
+.edge-recorded-call.execution-path .edge-line { stroke: var(--accent); stroke-width: 3; }
+.graph-port rect { fill: transparent; }
+.graph-port:where([role]):hover rect { fill: var(--hover); }
+.graph-port.selected rect, .graph-port:focus-visible rect { fill: var(--selection-bg); }
+.graph-port.selected .node-row { fill: var(--link); }
+.graph-port:is(.selected, [role]:hover) .row-dot { fill: var(--accent); stroke: var(--accent); }
+.graph-port:focus-visible rect, .pin-control:focus-visible .action-face { stroke: var(--accent); stroke-width: 2; }

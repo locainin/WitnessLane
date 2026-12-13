@@ -129,18 +129,24 @@ export class ReplayView {
   });
   private readonly events = new ReplayEventPanels({
     changed: () => this.render(),
+    nextMatching: () => this.navigateMatching(),
     threadChanged: (thread) => {
       if (thread) this.filter.threadId = thread; else delete this.filter.threadId;
       this.render();
     },
     followResource: () => this.followResource(),
     followInteraction: () => this.followInteraction(),
-    clear: () => { this.filter = {}; this.events.filters.reset(); this.events.thread.value = ""; this.render(); },
+    clear: () => { this.filter = {}; this.events.filters.reset(); this.render(); },
     resetWorkspace: () => this.layout.reset(),
     fitTimeline: (height) => this.layout.fit("replay-timeline", height),
     select: (event) => this.selectEvent(event),
   });
   private readonly details: ReplayDetails;
+
+  // The timeline also changes size when a neighbor opens or a compact view becomes visible
+  private readonly timelineResize = new ResizeObserver(() => {
+    this.events.revealTimeline(this.trace, this.selectedId, this.cursor, this.toolbar.follow.checked);
+  });
 
   constructor(container: HTMLElement, openRecording: () => void,
     private readonly onPlaybackChange: (phase: "playing" | "paused" | "ended") => void = () => {}) {
@@ -179,7 +185,7 @@ export class ReplayView {
       isCurrent: (trace) => this.trace === trace,
     });
     this.findingPresentation = new FindingPresentation({
-      timelineTitle: this.events.title, replayLanes: this.events.lanes, evidenceHead: this.events.head,
+      replayLanes: this.events.lanes, evidenceHead: this.events.head,
       filters: this.events.filters.host, rows: this.events.rows, rangeStatus: this.events.rangeStatus, scrub: this.toolbar.scrub,
     }, {
       trace: () => this.trace,
@@ -264,9 +270,9 @@ export class ReplayView {
       findingPresentation: this.findingPresentation, inspector: this.inspector, details: this.details,
       detectorReports: this.detectorReports, findingReview: this.findingReview, valueChanges: this.valueChanges,
       graph: this.graph, layout: this.layout, compact: this.compact, toolbar: this.toolbar,
-      onExpandTimeline: () => this.events.revealTimeline(this.trace, this.selectedId, this.cursor, this.toolbar.follow.checked),
       onExpandEvents: () => this.events.revealEvents(this.trace, this.selectedId, this.toolbar.follow.checked || this.forceFindingReveal),
     });
+    this.timelineResize.observe(this.events.lanes);
     this.render();
   }
 
@@ -292,7 +298,7 @@ export class ReplayView {
     this.findingReview.prepare(trace, evidence, checks, companion);
     this.compact.open();
     this.empty.hidden = true;
-    this.toolbar.scrub.max = String(trace.orderedEvents.length);
+    this.toolbar.open(trace.orderedEvents.length);
     this.cursor = 0;
     this.toolbar.scrub.value = "0";
     this.selectedId = null;
@@ -324,7 +330,7 @@ export class ReplayView {
     return active?.kind === "event" && active.position === this.cursor ? timelineFindingLoop(trace, this.cursor) : null;
   }
 
-  dispose(): void { this.trace = null; this.inspector.dispose(); this.compact.dispose(); this.toolbar.dispose(); this.loopControls.dispose(); this.details.sources.clear(); this.detectorReports.dispose(); this.findingReview.dispose(); this.metadata.dispose(); this.flow.dispose(); this.playback.dispose(); this.frameSeek.cancel(); this.graph.dispose(); }
+  dispose(): void { this.timelineResize.disconnect(); this.trace = null; this.inspector.dispose(); this.compact.dispose(); this.toolbar.dispose(); this.loopControls.dispose(); this.details.sources.clear(); this.detectorReports.dispose(); this.findingReview.dispose(); this.metadata.dispose(); this.flow.dispose(); this.playback.dispose(); this.frameSeek.cancel(); this.graph.dispose(); }
 
   private selectGraphEvidence(trace: ValidatedTrace, selection: GraphSelection): void {
     if (this.trace !== trace) return;
@@ -340,7 +346,7 @@ export class ReplayView {
   }
 
   private playbackChanged(): void {
-    this.toolbar.play.textContent = this.playback.playing ? "Pause" : "Play";
+    this.toolbar.setPlaying(this.playback.playing);
     if (!this.playback.playing && this.trace && this.graph.view) {
       const event = this.selectedId ? traceIndex(this.trace).eventsById.get(this.selectedId) : undefined;
       this.graph.view.setReplayState({ trace: this.trace, focus: this.focus, event, motionKey: this.motionKey, cadence: null, seeking: false });
@@ -431,7 +437,6 @@ export class ReplayView {
     this.focus = null;
     this.filter = { memorySpan: range };
     this.events.filters.reset();
-    this.events.thread.value = "";
     this.flow.showEvent();
     this.seek(change.afterCursor);
     if (intent === "compare") this.flow.report(valueChangePicture(trace, change, (event) => this.selectEvent(event)));
@@ -520,7 +525,6 @@ export class ReplayView {
     // Reveal the finding even when a prior filter or manual window hid its event
     this.filter = {};
     this.events.filters.reset();
-    this.events.thread.value = "";
     this.findingPresentation.revealEvent();
     this.forceFindingReveal = true;
     try { this.seek(position, true); } finally { this.forceFindingReveal = false; }
@@ -537,10 +541,9 @@ export class ReplayView {
   private updateControls(state: ReplayState | null): void {
     this.updateNavigation(state);
     this.toolbar.speed.disabled = !state || state.trace.orderedEvents.length === 0;
-    this.toolbar.scrub.disabled = !state || state.trace.orderedEvents.length === 0;
     this.toolbar.nextMatching.disabled = !state;
     this.events.updateControls(state, this.filter);
-    this.toolbar.follow.disabled = !state;
+    this.toolbar.follow.disabled = this.toolbar.pauseAtFinding.disabled = !state;
   }
 
   private followRange(range?: AddressSpan): void {
@@ -553,7 +556,6 @@ export class ReplayView {
   private replaceFilters(filter: ReplayFilter): void {
     this.filter = filter;
     this.events.filters.reset();
-    this.events.thread.value = "";
     this.render();
   }
 
@@ -567,7 +569,9 @@ export class ReplayView {
       this.valueChanges.render(state.trace, this.cursor);
     } else this.valueChanges.host.hidden = true;
     this.graph.render(state, selected);
-    this.toolbar.position.textContent = state.trace.orderedEvents.length ? `${this.cursor} / ${state.trace.orderedEvents.length} events` : "No recorded events";
+    const total = state.trace.orderedEvents.length;
+    this.toolbar.position.textContent = total ? `${this.cursor} / ${total} events` : "No recorded events";
+    this.toolbar.scrub.setAttribute("aria-valuetext", this.toolbar.position.textContent);
     this.metadata.render(state);
     const follow = this.toolbar.follow.checked || this.forceFindingReveal;
     this.toolbar.nextMatching.disabled = this.events.render(state, selected, this.selectedId, this.filter, this.focus,

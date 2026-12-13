@@ -1,14 +1,29 @@
 /* Thread hues keep their identity across the graph, timeline, and ledger */
+.thread-0 { --thread-ink: #a8ddff; --thread-fill: #193b50; }
+.thread-1 { --thread-ink: #e0bcff; --thread-fill: #352947; }
+.thread-2 { --thread-ink: #ffd297; --thread-fill: #463421; }
+.thread-3 { --thread-ink: #ffbecd; --thread-fill: #472d37; }
+.thread-4 { --thread-ink: #f3e5a1; --thread-fill: #3c3722; }
+.thread-5 { --thread-ink: #c6d1ff; --thread-fill: #303956; }
+.thread-unknown { --thread-ink: #c2cbd5; --thread-fill: #303b44; }
+.detector-thread-0 { --thread-ink: #f2d66d; --thread-fill: #453c1b; }
+.detector-thread-1 { --thread-ink: #f1be92; --thread-fill: #473326; }
+.detector-thread-2 { --thread-ink: #bfd6ff; --thread-fill: #28364d; }
+.detector-thread-3 { --thread-ink: #ecacd6; --thread-fill: #472b3d; }
+.detector-thread-4 { --thread-ink: #ffaeaf; --thread-fill: #46292c; }
+.detector-thread-5 { --thread-ink: #d2b8f0; --thread-fill: #392f46; }
+.detector-thread-unknown { --thread-ink: var(--unknown); --thread-fill: var(--surface); }
+
 :root[data-theme="light"] .thread-0 { --thread-ink: #19567e; --thread-fill: #e8f2f9; }
 :root[data-theme="light"] .thread-1 { --thread-ink: #644083; --thread-fill: #f1eafa; }
 :root[data-theme="light"] .thread-2 { --thread-ink: #825019; --thread-fill: #fbf0df; }
-:root[data-theme="light"] .thread-3 { --thread-ink: #236259; --thread-fill: #e5f4ef; }
-:root[data-theme="light"] .thread-4 { --thread-ink: #864458; --thread-fill: #f9eaf0; }
+:root[data-theme="light"] .thread-3 { --thread-ink: #864458; --thread-fill: #f9eaf0; }
+:root[data-theme="light"] .thread-4 { --thread-ink: #6b5616; --thread-fill: #faf2d7; }
 :root[data-theme="light"] .thread-5 { --thread-ink: #485b91; --thread-fill: #edf0fc; }
 :root[data-theme="light"] .thread-unknown { --thread-ink: #4f5f6d; --thread-fill: #eef1f4; }
 :root[data-theme="light"] .detector-thread-0 { --thread-ink: #786000; --thread-fill: #f9f3d9; }
 :root[data-theme="light"] .detector-thread-1 { --thread-ink: #79502e; --thread-fill: #f8ece3; }
-:root[data-theme="light"] .detector-thread-2 { --thread-ink: #4c6a23; --thread-fill: #eff6e3; }
+:root[data-theme="light"] .detector-thread-2 { --thread-ink: #345486; --thread-fill: #e8effc; }
 :root[data-theme="light"] .detector-thread-3 { --thread-ink: #7b3868; --thread-fill: #f8eaf3; }
-:root[data-theme="light"] .detector-thread-4 { --thread-ink: #316266; --thread-fill: #e6f3f2; }
+:root[data-theme="light"] .detector-thread-4 { --thread-ink: #8e3c3f; --thread-fill: #fce9ea; }
 :root[data-theme="light"] .detector-thread-5 { --thread-ink: #694d86; --thread-fill: #f0ebf8; }

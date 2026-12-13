@@ -41,7 +41,7 @@ export class LoopControls {
     const label = element("label", "Loop "); label.append(this.mode);
     panel.append(label, this.range, this.message);
     this.host.append(this.summary, panel);
-    this.popover = bindDismissibleDetails(this.host, this.summary, { panel, align: "right" });
+    this.popover = bindDismissibleDetails(this.host, this.summary, panel);
   }
 
   get ready(): boolean { return this.valid; }

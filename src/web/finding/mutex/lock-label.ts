@@ -57,18 +57,13 @@ export function siteLineLabel(trace: ValidatedTrace, siteId: string): { short: s
   };
 }
 
-export function uniqueThreadMap(trace: ValidatedTrace): ReadonlyMap<string, string | null> {
+export function nativeThreadLookup(trace: ValidatedTrace) {
   const threads = new Map<string, string | null>();
-  // Reused native IDs cannot identify one recorded thread color
+  // Reused native IDs cannot identify a single replay thread
   for (const thread of trace.bundle.threads) {
     threads.set(thread.nativeId, threads.has(thread.nativeId) ? null : thread.id);
   }
-  return threads;
-}
-
-export function threadClassForNativeId(trace: ValidatedTrace, threads: ReadonlyMap<string, string | null>, tid: string | number): string {
-  const threadId = threads.get(String(tid));
-  return threadId ? threadToken(trace, threadId).className : "thread-unknown";
+  return (tid: string | number) => threadToken(trace, threads.get(String(tid)));
 }
 
 function bindSvgActivation(node: SVGElement, label: string, activate: () => void): void {

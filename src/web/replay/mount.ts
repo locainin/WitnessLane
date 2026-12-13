@@ -1,5 +1,6 @@
 // Mounts the replay workspace DOM panes, splitters, empty state, and inspector views
 
+import { icon } from "../icons";
 import { element } from "../display";
 import { action as button } from "../event-display";
 import type { DetectorReports } from "../finding/detector/report";
@@ -36,7 +37,6 @@ interface ReplayMountTargets {
   readonly layout: WorkspaceLayout;
   readonly compact: CompactReplayViews;
   readonly toolbar: ReplayToolbar;
-  readonly onExpandTimeline: () => void;
   readonly onExpandEvents: () => void;
 }
 
@@ -53,12 +53,14 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
   views.className = "replay-view-bar";
   targets.flow.toolbar.hidden = true;
   // Keep the evidence scope visible beside the replay views
-  views.append(targets.flow.toolbar, evidenceStatus, targets.metadata.host);
+  views.append(targets.investigation.host, targets.flow.toolbar, evidenceStatus, targets.metadata.host);
   empty.className = "replay-empty";
+  const open = button("Import recording", targets.openRecording);
+  open.className = "primary";
+  open.prepend(icon("import"));
   empty.append(
-    element("h2", "No execution recording loaded"),
-    button("Import recording", targets.openRecording),
-    element("p", "Capture supported source or import an existing recording to browse its evidence."),
+    icon("replay"), element("h2", "No execution recording loaded"),
+    element("p", "Import a WitnessLane JSON recording to inspect threads, events and findings."), open,
   );
   const upper = element("div");
   upper.className = "replay-upper";
@@ -66,23 +68,21 @@ export function mountReplayWorkspace(targets: ReplayMountTargets): void {
   primary.className = "replay-primary";
   events.attachFinding(targets.findingPresentation.lanes, targets.findingPresentation.events);
   // The selected evidence and recording-wide review keep their own scroll positions
-  inspector.selected.append(details.detail, details.history, details.sourceHost);
+  inspector.selected.append(details.detail, details.history);
   inspector.review.append(detectorReports.scene, findingReview.automatic.host, detectorReports.coverage, valueChanges.host, detectorReports.host);
   primary.append(graph.host, events.timeline);
   upper.append(primary, inspector.host);
   layout.split(primary, graph.host, events.timeline, {
     key: "replay-timeline", label: "Timeline", orientation: "horizontal", initial: 21, min: 15, max: 75,
-    onExpand: targets.onExpandTimeline,
   });
   layout.split(upper, primary, inspector.host, {
     key: "replay-inspector", label: "Inspector", orientation: "vertical", initial: 23, min: 15, max: 70,
   });
   container.replaceChildren(
-    targets.compact.host, targets.toolbar.host, targets.investigation.host,
-    targets.findingPresentation.context, views, empty, upper, events.evidence,
+    targets.compact.host, targets.toolbar.host, views, targets.findingPresentation.context, empty, upper, events.evidence,
   );
   layout.split(container, upper, events.evidence, {
-    key: "replay-events", label: "Events", orientation: "horizontal", initial: 21, min: 15, max: 75, initiallyCollapsed: true,
+    key: "replay-events", label: "Events", orientation: "horizontal", initial: 28, min: 15, max: 75, initiallyCollapsed: true,
     onExpand: targets.onExpandEvents,
   });
 }

@@ -123,6 +123,8 @@ test.describe("GUI workflow", () => {
     await openAppWithEvents(page);
     await uploadSource(page, "int visible(void) { return 7; }");
     await expect(page.getByRole("status")).toContainText(/does not match|different source|identity/i);
+    await expect(page.getByRole("heading", { name: "Explore a program" })).toBeHidden();
+    await expect(page.locator("#source-drawer")).toBeVisible();
     await expect(page.getByRole("button", { name: "Analyze & Record", exact: true })).toBeDisabled();
     await expect(page.getByRole("region", { name: "Relationship map" })).toHaveCount(0);
   });

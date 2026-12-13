@@ -8,43 +8,53 @@ import { accessLockContexts } from "../../core/evidence/native-access-context";
 import type { TraceBundle, TraceEvent } from "../../core/trace";
 import type { NativeRecordingBundle } from "../../core/recording/native";
 import { traceIndex, type TraceIndex } from "../../core/trace/indexing";
-import { boundedText, element, formatHexAddress, language, threadNativeIdMap } from "../display";
+import { boundedText, element, formatHexAddress, language } from "../display";
 import { action, eventName } from "../event-display";
 import { isPredicateCheck, predicateValue, renderCheckHistory } from "../history/check";
 import { recordedCallContext } from "./call-context";
 import { threadToken } from "../visual-encoding";
 import type { ReplaySourceInspector } from "../replay/source-inspector";
+import { copyControl } from "../source/copy";
 
 type Site = TraceBundle["siteMap"][number];
 
-function field(list: HTMLDListElement, name: string, value: string): void {
-  list.append(element("dt", name), element("dd", boundedText(value, 512)));
+function field(list: HTMLDListElement, name: string, value: string, copy = false): void {
+  const displayed = boundedText(value, 512);
+  const item = element("dd");
+  const text = element("span", displayed);
+  item.append(text);
+  // Offer copying only when the displayed value is the complete value
+  if (copy && displayed === value) item.append(copyControl(name[0]!.toLowerCase() + name.slice(1), () => value, text).host);
+  list.append(element("dt", name), item);
 }
 
 function observedResource(fields: HTMLDListElement, index: TraceIndex, event: TraceEvent): void {
   const instance = index.instancesById.get(event.resourceInstanceId ?? "");
   if (!instance) return;
   const resource = index.resourcesById.get(instance.resourceId)!;
-  const address = instance.address ? ` · address ${instance.address}` : "";
-  field(fields, "Observed object claim", `${resource.name || resource.id} · ${instance.id}${address}`);
+  field(fields, "Observed object claim", resource.name || resource.id);
+  field(fields, "Object ID", instance.id, true);
+  if (instance.address) field(fields, "Object address", formatHexAddress(instance.address), true);
 }
 
 function addResources(fields: HTMLDListElement, index: TraceIndex, event: TraceEvent, site: Site | undefined): void {
   const declared = index.resourcesById.get(site?.resourceId ?? "");
-  if (declared) field(fields, "Source resource", declared.name || declared.id);
+  if (declared) {
+    field(fields, "Source resource", declared.name || declared.id);
+    if (declared.id !== declared.name) field(fields, "Resource ID", declared.id, true);
+  }
   observedResource(fields, index, event);
 }
 
-function observationText(index: TraceIndex, threads: ReadonlyMap<string, string>, event: TraceEvent): string {
+function observationText(index: TraceIndex, event: TraceEvent): string {
   const site = index.sitesById.get(event.siteId ?? "");
-  const thread = threads.get(event.threadId) ?? event.threadId;
-  return `${threadToken(index.trace, event.threadId).label} · Thread ${boundedText(thread, 25)}: ${boundedText(site?.label ?? eventName(event), 64)} ${event.value ?? "unknown"}`;
+  const thread = threadToken(index.trace, event.threadId);
+  return `${thread.label} · Thread ${boundedText(thread.nativeId, 25)}: ${boundedText(site?.label ?? eventName(event), 64)} ${event.value ?? "unknown"}`;
 }
 
 function addObservations(detail: HTMLElement, state: ReplayState, event: TraceEvent, select: (event: TraceEvent) => void): void {
   if (!event.resourceInstanceId) return;
   const index = traceIndex(state.trace);
-  const threads = threadNativeIdMap(state.trace);
   const shown: TraceEvent[] = [];
   let total = 0;
   for (let i = state.observations.length - 1; i >= 0; i--) {
@@ -59,7 +69,7 @@ function addObservations(detail: HTMLElement, state: ReplayState, event: TraceEv
   const list = element("ul"); list.className = "observation-list";
   for (const item of shown) {
     const entry = element("li");
-    entry.append(action(observationText(index, threads, item), () => select(item)));
+    entry.append(action(observationText(index, item), () => select(item)));
     list.append(entry);
   }
   detail.append(element("h3", title), list, element("p", "Recorded observations do not establish a global memory order."));
@@ -67,12 +77,12 @@ function addObservations(detail: HTMLElement, state: ReplayState, event: TraceEv
 
 function addHeapFields(fields: HTMLDListElement, heap: NonNullable<TraceEvent["heap"]>): void {
   if ("attemptId" in heap) {
-    field(fields, "Completed release attempt", heap.attemptId);
+    field(fields, "Completed release attempt", heap.attemptId, true);
     if (heap.released !== undefined) field(fields, "Released", heap.released ? "Yes" : "No");
     return;
   }
-  field(fields, "Allocation generation", heap.allocationId ?? "Unresolved");
-  field(fields, "Heap address", formatHexAddress(heap.address));
+  field(fields, "Allocation generation", heap.allocationId ?? "Unresolved", heap.allocationId !== null);
+  field(fields, "Heap address", formatHexAddress(heap.address), true);
   if ("allocator" in heap) field(fields, "Allocator model", heap.allocator ?? "Unresolved");
   if ("layout" in heap && heap.layout) field(fields, "Layout", `${heap.layout.size} bytes · align ${heap.layout.alignment}`);
   if ("provenance" in heap && heap.provenance) field(fields, "Pointer provenance", heap.provenance);
@@ -94,7 +104,7 @@ function addProvenanceFields(fields: HTMLDListElement, item: NonNullable<TraceEv
     `${reference(value)} · address ${address(value.address)} · offset ${value.offset} · ${value.size} bytes`;
   switch (item.phase) {
     case "storage-begin":
-      field(fields, "Storage base", address(item.address));
+      field(fields, "Storage base", address(item.address), true);
       field(fields, "Storage size", `${item.size} bytes`);
       break;
     case "storage-end": field(fields, "Storage identity", reference(item.storage)); break;
@@ -110,7 +120,7 @@ function addProvenanceFields(fields: HTMLDListElement, item: NonNullable<TraceEv
     }
     case "effect":
       field(fields, "Attempt sequence", item.attemptSequence);
-      field(fields, "Pointer bits", item.bits === undefined ? "Not recorded" : address(item.bits));
+      field(fields, "Pointer bits", item.bits === undefined ? "Not recorded" : address(item.bits), item.bits !== undefined);
       break;
     case "completion": field(fields, "Attempt sequence", item.attemptSequence); break;
     case "error":
@@ -133,13 +143,13 @@ function addValues(fields: HTMLDListElement, event: TraceEvent, predicate: boole
   }
   if (event.heap) addHeapFields(fields, event.heap);
   if (event.indirectCall) {
-    field(fields, "Target address bits", formatHexAddress(event.indirectCall.target));
+    field(fields, "Target address bits", formatHexAddress(event.indirectCall.target), true);
     field(fields, "Target identity", "Module identity and target execution unknown");
   }
   const memory = memoryObservation(event);
   const compilerBits = compilerSite && !!event.memory;
   if (memory?.kind === "pointer") {
-    field(fields, "Observed pointer", memory.address === "0x0" ? "Null" : memory.address ?? "Unknown");
+    field(fields, "Observed pointer", memory.address === "0x0" ? "Null" : memory.address ?? "Unknown", !!memory.address && memory.address !== "0x0");
     if (memory.address !== "0x0" && memory.instanceId === null) field(fields, "Target", "Unresolved object lifetime");
   } else if (event.value !== null) field(fields, predicate ? "Predicate result" : event.kind === "check" ? "Actual" : compilerBits ? "Observed bits (unsigned)" : "Observed value",
     predicate ? predicateValue(event.value) : event.value);
@@ -167,7 +177,7 @@ function addValues(fields: HTMLDListElement, event: TraceEvent, predicate: boole
     field(fields, "Result", event.comparison.result ? "True" : "False");
   }
   if (event.barrier) {
-    field(fields, "Barrier address", formatHexAddress(event.barrier.address));
+    field(fields, "Barrier address", formatHexAddress(event.barrier.address), true);
     if (event.barrier.participants !== null) field(fields, "Participants", event.barrier.participants);
     if (event.barrier.status !== null) field(fields, "Barrier return code", event.barrier.status);
     field(fields, "Barrier identity", "Lifetime and generation unresolved");
@@ -264,7 +274,7 @@ function addCallContext(fields: HTMLDListElement, state: ReplayState, event: Tra
     if (event.scopeContext) field(fields, "Call context", "Unknown after missing scope evidence");
     return;
   }
-  field(fields, "Call instance", context.id);
+  field(fields, "Call instance", context.id, true);
   if (context.executing) field(fields, "Executing callable", `${language(context.executing.language)} ${context.executing.name}`);
   const parent = context.parent ? `${language(context.parent.language)} ${context.parent.name}`
     : context.parentUnknown ? "Unknown in this prefix" : "No parent recorded";
@@ -281,14 +291,27 @@ export function renderRecordedDetail(detail: HTMLElement, state: ReplayState, ev
   const trace = state.trace.bundle;
   const index = traceIndex(state.trace);
   const site = index.sitesById.get(event.siteId ?? "");
-  const thread = trace.threads.find((item) => item.id === event.threadId);
-  const meta = element("p", `Thread ${boundedText(thread?.nativeId ?? event.threadId, 25)} · ${threadToken(state.trace, event.threadId).label} · sequence ${event.sequence}`);
+  const thread = threadToken(state.trace, event.threadId);
+  const meta = element("p", `Thread ${boundedText(thread.nativeId, 25)} · ${thread.label} · sequence ${event.sequence}`);
   meta.className = "detail-meta";
   const fields = element("dl"); fields.className = "detail-fields";
   if (site) field(fields, "Site", site.label);
+  field(fields, "Event ID", event.id, true);
+  if (site) {
+    field(fields, "Site ID", site.id, true);
+    field(fields, "Source ID", site.sourceId, true);
+  }
   if (state.evidenceQualified) {
     addCallContext(fields, state, event);
     addResources(fields, index, event, site);
+  } else {
+    const instance = index.instancesById.get(event.resourceInstanceId ?? "");
+    if (instance) {
+      // Keep retained object claims visibly separate from qualified evidence
+      field(fields, "Object evidence", "Retained object claim · unverified");
+      field(fields, "Retained object ID", instance.id, true);
+      if (instance.address) field(fields, "Retained object address", formatHexAddress(instance.address), true);
+    }
   }
   const predicate = event.kind === "check" && isPredicateCheck(trace, site);
   addValues(fields, event, predicate, compilerSite, state.evidenceQualified);

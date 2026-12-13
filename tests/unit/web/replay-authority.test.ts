@@ -106,6 +106,7 @@ test("Keeps event selection across review and resumes from cursor if removed", a
     .getByRole("button", { name: `Recorded failed check · process-unproved · Event ${pos10}` })
     .evaluate((b: HTMLButtonElement) => b.click());
   await page.evaluate((items) => window.replayAuthorityHarness.release(1, items), [check("e5")]);
+  await page.getByText("More navigation", { exact: true }).click();
   await page.getByRole("button", { name: "Previous finding", exact: true }).click();
   expect(await page.getByLabel("Replay position").inputValue()).toBe(String(pos5));
 });

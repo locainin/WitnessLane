@@ -3,15 +3,33 @@
 // Expected: Every scenario matches its documented contract and produces deterministic, verified results.
 
 import { describe, expect, test } from "bun:test";
-import type { GraphEdge, GraphProjection, ObservedCall } from "../../../src/core/graph/index";
+import { projectObservedCalls, projectTraceGraph, type GraphEdge, type GraphProjection, type ObservedCall } from "../../../src/core/graph/index";
 import { readRecording } from "../../../src/core/recording/index";
 import { traceIndex } from "../../../src/core/trace/indexing";
 import { GraphCamera, type GraphCameraState } from "../../../src/web/graph/camera";
 import type { GraphDrawing } from "../../../src/web/graph/drawing";
 import { type GraphLayout, fitGraphLayout, layoutGraph, observedRoute, routeRecordedEdges } from "../../../src/web/graph/layout";
 import { GraphMotion } from "../../../src/web/graph/motion";
+import { recordedPath } from "../../../src/web/graph/recorded-path";
 import { cueDuration } from "../../../src/web/replay/cue-duration";
 import { contextRecording } from "../../fixtures/core/native";
+import { fixture, open } from "../../fixtures/core/trace";
+
+describe("Recorded graph path", () => {
+  test("Uses observed parents within the replay prefix", async () => {
+    const trace = await open(await fixture());
+    const graph = projectTraceGraph(trace, { mode: "all" });
+    const cursor = trace.orderedEvents.findIndex((event) => event.id === "e6") + 1;
+    const visible = projectObservedCalls(trace, cursor, graph, "c2").calls;
+    expect(recordedPath(visible, "c2").map((call) => call.callId)).toEqual(["c2", "c1"]);
+    expect(recordedPath(visible, "c1").map((call) => call.callId)).toEqual(["c1"]);
+
+    const withoutParent = visible.filter((call) => call.callId !== "c1");
+    expect(recordedPath(withoutParent, "c2").map((call) => call.callId)).toEqual(["c2"]);
+    const beforeEntry = projectObservedCalls(trace, cursor - 1, graph, "c2").calls;
+    expect(recordedPath(beforeEntry, "c2")).toEqual([]);
+  });
+});
 
 describe("Graph camera", () => {
   const observedCall: ObservedCall = { id: "call", callId: "child", parentCallId: "parent", fromNodeId: "a", toNodeId: "b",
@@ -41,7 +59,8 @@ describe("Graph camera", () => {
       ["window", Object.getOwnPropertyDescriptor(globalThis, "window")],
       ["Element", Object.getOwnPropertyDescriptor(globalThis, "Element")],
     ] as const;
-    const doc = Object.assign(new EventTarget(), { createElement: () => new ElementStub(), hidden: false });
+    const createElement = () => new ElementStub();
+    const doc = Object.assign(new EventTarget(), { createElement, createElementNS: createElement, hidden: false });
     const win = Object.assign(new EventTarget(), { requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} });
     Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
     Object.defineProperty(globalThis, "window", { configurable: true, value: win });

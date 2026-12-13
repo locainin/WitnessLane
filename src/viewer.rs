@@ -34,16 +34,11 @@ const MAX_CACHED_VIEWERS: usize = 32;
 /// invalid, or the output cannot be created and written
 pub fn write_viewer(recording: &Path, output: &Path) -> io::Result<()> {
     let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
-    write_viewer_bytes(recording, bytes, output, None, false)
+    let script = recording_script(recording, bytes, false)?;
+    write_html(output, None, &script)
 }
 
-fn write_viewer_bytes(
-    recording: &Path,
-    bytes: Vec<u8>,
-    output: &Path,
-    title: Option<&str>,
-    supervised: bool,
-) -> io::Result<()> {
+fn recording_script(recording: &Path, bytes: Vec<u8>, supervised: bool) -> io::Result<String> {
     let input = crate::recording::json::from_slice(&bytes).map_err(io::Error::other)?;
     // Exported companions contain two recordings that the viewer validates separately
     if bytes.len() > usize::try_from(MAX_RECORDING).unwrap_or(usize::MAX)
@@ -70,45 +65,55 @@ fn write_viewer_bytes(
     } else {
         String::new()
     };
+    // Encode directly into the script to avoid a second copy of large recordings
+    let mut script = format!(
+        "<script id=\"embedded-recording\" type=\"application/octet-stream\"{provenance_attrs}>"
+    );
+    STANDARD.encode_string(bytes, &mut script);
+    script.push_str("</script>");
+    Ok(script)
+}
+
+// Both entry points need the analysis worker so a later import works offline
+fn write_html(output: &Path, title: Option<&str>, recording: &str) -> io::Result<()> {
     let replacements = [
         (
-            "<script src=\"/theme-init.js\"></script>".to_owned(),
+            "<script src=\"/theme-init.js\"></script>",
             format!(
                 "<script src=\"data:text/javascript;base64,{}\"></script>",
                 STANDARD.encode(THEME)
             ),
         ),
         (
-            "<link rel=\"stylesheet\" href=\"/styles.css\">".to_owned(),
+            "<link rel=\"stylesheet\" href=\"/styles.css\">",
             format!(
                 "<link rel=\"stylesheet\" href=\"data:text/css;base64,{}\">",
                 STANDARD.encode(STYLES)
             ),
         ),
         (
-            "<script type=\"module\" src=\"/app.js\"></script>".to_owned(),
+            "<script type=\"module\" src=\"/app.js\"></script>",
             format!(
                 "<script defer src=\"data:text/javascript;base64,{}\"></script>",
                 STANDARD.encode(VIEWER)
             ),
         ),
         (
-            "</body>".to_owned(),
+            "</body>",
             format!(
-                "<script id=\"embedded-recording\" type=\"application/octet-stream\"{provenance_attrs}>{}</script><script id=\"embedded-analysis-worker\" type=\"application/octet-stream\">{}</script></body>",
-                STANDARD.encode(bytes),
+                "{recording}<script id=\"embedded-analysis-worker\" type=\"application/octet-stream\">{}</script></body>",
                 STANDARD.encode(ANALYSIS_WORKER)
             ),
         ),
     ];
     let mut html = INDEX.to_owned();
     for (from, to) in replacements {
-        if html.matches(&from).count() != 1 {
+        if html.matches(from).count() != 1 {
             return Err(io::Error::other(
                 "Viewer template does not match the packaged assets",
             ));
         }
-        html = html.replacen(&from, &to, 1);
+        html = html.replacen(from, &to, 1);
     }
     if let Some(title) = title {
         let original = "<title>WitnessLane · Boundary Explorer</title>";
@@ -133,7 +138,7 @@ fn write_viewer_bytes(
 /// Returns an error if the cache or viewer cannot be created or resolved
 pub fn open(recording: &Path) -> io::Result<PathBuf> {
     let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
-    open_bytes_with_provenance(recording, bytes, false)
+    open_cached(&recording_script(recording, bytes, false)?)
 }
 
 /// Creates and opens a cached standalone viewer for a locally supervised recording,
@@ -153,17 +158,29 @@ pub fn open_supervised(recording: &Path) -> io::Result<PathBuf> {
 /// Returns an error if the cache or viewer cannot be created or resolved
 pub fn open_verified(recording: &Path) -> io::Result<PathBuf> {
     let bytes = crate::private::read_bounded_regular(recording, MAX_VIEWER_DOCUMENT)?;
-    let supervised = matches!(verify_recording(recording, &bytes), ProvenanceMacStatus::Verified);
-    open_bytes_with_provenance(recording, bytes, supervised)
+    let supervised = matches!(
+        verify_recording(recording, &bytes),
+        ProvenanceMacStatus::Verified
+    );
+    open_cached(&recording_script(recording, bytes, supervised)?)
 }
 
-fn open_bytes_with_provenance(recording: &Path, bytes: Vec<u8>, supervised: bool) -> io::Result<PathBuf> {
+/// Opens the offline recording picker without consulting capture history
+///
+/// # Errors
+///
+/// Returns an error if the viewer cannot be written to the cache
+pub fn open_welcome() -> io::Result<PathBuf> {
+    open_cached("")
+}
+
+fn open_cached(recording: &str) -> io::Result<PathBuf> {
     let cache = crate::private::cache_root()?.join("witnesslane/viewers");
     crate::private::create_private_directory(&cache)?;
     let id = uuid::Uuid::new_v4();
     let html = cache.join(format!("viewer-{id}.html"));
     let title = format!("WitnessLane · Boundary Explorer · {id}");
-    write_viewer_bytes(recording, bytes, &html, Some(&title), supervised)?;
+    write_html(&html, Some(&title), recording)?;
     // Keep the newly written viewer and remove only older cached HTML files
     prune_cached_viewers(&cache, &html);
     let html = html.canonicalize()?;

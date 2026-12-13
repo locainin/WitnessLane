@@ -29,7 +29,7 @@ export class ReplayMetadata {
     details.append(this.description, this.identity.host, this.targetInputs, this.captureInfo, this.archive.host);
     const summary = element("summary", "Recording details");
     this.host.append(summary, details);
-    this.popover = bindDismissibleDetails(this.host, summary, { panel: details, align: "right" });
+    this.popover = bindDismissibleDetails(this.host, summary, details);
   }
 
   open(trace: ValidatedTrace, name: string, provenance: "imported" | "captured",

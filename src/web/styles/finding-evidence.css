@@ -15,16 +15,16 @@
 .race-thread-box { min-width: 0; border: 1px solid var(--border); border-left: 4px solid var(--thread-ink, var(--link)); border-radius: .45rem; background: var(--canvas); overflow: hidden; transition: border-color .15s ease, box-shadow .15s ease; }
 .race-thread-box:hover { border-color: var(--thread-ink, var(--accent)); }
 .race-thread-box[data-active] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.race-thread-btn { display: grid; grid-template-columns: minmax(6.2rem, .34fr) minmax(0, 1fr); align-items: stretch; width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); text-align: left; white-space: normal; }
+.race-thread-btn { display: grid; grid-template-columns: minmax(5.5rem, .28fr) minmax(0, 1fr); align-items: stretch; width: 100%; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); text-align: left; white-space: normal; }
 .race-thread-btn:hover { background: transparent; }
 .race-thread-btn[aria-current="step"] .race-thread-body { background: var(--selection-bg); }
-.race-thread-identity { display: flex; flex-direction: column; justify-content: center; gap: .2rem; min-width: 0; padding: .65rem .7rem; border-right: 1px solid var(--graph-border); background: var(--thread-fill, var(--surface-raised)); }
+.race-thread-identity { display: flex; flex-direction: column; justify-content: center; gap: .2rem; min-width: 0; padding: .5rem; border-right: 1px solid var(--graph-border); background: var(--thread-fill, var(--surface-raised)); }
 .race-actor-top { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
 .race-actor-top strong { font-size: .88rem; color: var(--thread-ink, var(--ink)); }
 .race-thread-identity small { font-size: .68rem; color: var(--muted); font-family: ui-monospace, monospace; }
 
-.race-thread-body { display: grid; gap: .38rem; min-width: 0; padding: .65rem .75rem; background: var(--surface); transition: background .14s ease; }
-.race-thread-btn:hover .race-thread-body { background: var(--surface-raised); }
+.race-thread-body { display: grid; gap: .3rem; min-width: 0; padding: .5rem .6rem; background: var(--surface); transition: background .14s ease; }
+.race-thread-btn:hover:not([aria-current]) .race-thread-body { background: var(--surface-raised); }
 .race-op-top { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem; font-size: .76rem; }
 .race-op-top small { margin-left: auto; color: var(--muted); font-size: .7rem; }
 .race-op-call { font-size: .74rem; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
@@ -71,11 +71,14 @@
 .race-follow-btn { width: 100%; min-height: 1.9rem; margin-top: .1rem; padding: .3rem .6rem; border: 1px solid var(--border); border-radius: .35rem; background: var(--surface); color: var(--ink); font-size: .75rem; font-weight: 650; transition: border-color .14s ease, background .14s ease; }
 .race-follow-btn:hover { border-color: var(--link); background: var(--selection-bg); }
 
+/* Put the identity above its access when a side column would squeeze the code */
+@container (max-width: 40rem) {
+  .race-thread-btn { grid-template-columns: minmax(0, 1fr); }
+  .race-thread-identity { flex-direction: row; align-items: center; justify-content: space-between; border-right: 0; border-bottom: 1px solid var(--graph-border); padding: .3rem .6rem; }
+}
 @container (max-width: 34rem) {
   .race-flow-stage { grid-template-columns: minmax(0, 1fr); row-gap: .75rem; }
   .race-wires-svg { display: none; }
-  .race-thread-btn { grid-template-columns: minmax(0, 1fr); }
-  .race-thread-identity { flex-direction: row; align-items: center; justify-content: space-between; border-right: 0; border-bottom: 1px solid var(--graph-border); padding: .45rem .65rem; }
 }
 
 .race-finding-view details { margin-top: 0; padding: .5rem .7rem; border: 1px solid var(--border); border-radius: .4rem; background: var(--surface); color: var(--ink); font-size: .77rem; }
@@ -141,23 +144,24 @@
 .mutex-thread-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); gap: .55rem; }
 .mutex-thread-card { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .45rem; padding: .55rem .65rem; border: 1px solid var(--border); border-left: 4px solid var(--thread-ink, var(--link)); border-radius: .45rem; background: var(--surface); }
 .mutex-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem .6rem; }
-.mutex-card-head strong { font-size: .82rem; color: var(--ink); }
+.mutex-card-head strong { font-size: .82rem; color: var(--thread-ink); }
 .mutex-card-head small { font-size: .72rem; color: var(--muted); }
 .mutex-card-ops { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .38rem; }
 .mutex-op-button, .mutex-step-card { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: .24rem; width: 100%; padding: .42rem .55rem; border: 1px solid var(--border); border-left-width: 3px; border-radius: .35rem; background: var(--surface-raised); color: var(--ink); text-align: left; }
 .mutex-op-request { border-left-color: var(--warning); }
 .mutex-op-acquisition { border-left-color: var(--link); }
 .mutex-op-button:hover, .mutex-step-card:hover { background: var(--selection-bg); }
-.mutex-op-button[aria-current="step"], .mutex-step-card[aria-current="step"] { border-color: var(--accent); background: var(--selection-bg); }
-.mutex-op-top { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .45rem; font-size: .74rem; }
+.mutex-op-button[aria-current="step"], .mutex-step-card[aria-current="step"] { box-shadow: inset 0 0 0 1px var(--selected); background: var(--selection-bg); }
+.mutex-op-top { color: var(--ink); display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .45rem; font-size: .74rem; }
 .mutex-op-top strong { font-weight: 650; }
 .mutex-op-top small { margin-left: auto; color: var(--muted); font-size: .69rem; }
 .mutex-op-lock { padding: .08rem .38rem; border: 1px solid var(--graph-border); border-radius: .25rem; background: var(--canvas); color: var(--link); font: 700 .7rem ui-monospace, monospace; }
-.mutex-op-button code, .mutex-step-card code { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .72rem; color: var(--muted); }
+.mutex-op-button code, .mutex-step-card code { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 500 var(--text-caption)/1.45 var(--mono); color: var(--ink); }
 .mutex-lifecycle-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13.5rem, 100%), 1fr)); gap: .45rem; }
 .mutex-step-create { border-left-color: var(--muted); }
 .mutex-step-hold { border-left-color: var(--link); }
-.mutex-step-violation { border-left-color: var(--error); }
+.mutex-step-card.mutex-step-violation { border-left-color: var(--error); background: var(--error-bg); }
+.mutex-step-violation strong { color: var(--error); }
 .mutex-step-release { border-left-color: var(--link); }
 .mutex-step-actor { font-size: .71rem; color: var(--muted); }
 .mutex-finding-note { margin: 0; font-size: .74rem; line-height: 1.45; color: var(--muted); }

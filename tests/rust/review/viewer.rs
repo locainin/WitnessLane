@@ -271,7 +271,7 @@ fn marks_supervised_provenance_only_for_supervised_viewers() {
         fs::read_to_string(saved_viewer(&explicit_output)).expect("read file as UTF-8");
     assert!(!explicit_html.contains("data-provenance=\"supervised\""));
 
-    // Retained local capture opened via `wl` (no path) gets supervised provenance
+    // Only a verified local recording can receive supervised provenance from `wl view`
     let valid_trace = fs::read("tests/fixtures/recordings/c-host.json").expect("read file");
     let parsed: serde_json::Value = serde_json::from_slice(&valid_trace).expect("parse JSON");
     let run_id = parsed["timeline"]["runId"]
@@ -301,22 +301,20 @@ fn marks_supervised_provenance_only_for_supervised_viewers() {
     )
     .expect("write file");
 
-    // Unsigned retained capture in history must NOT receive supervised provenance
-    let mut unsigned_recent = Command::new(env!("CARGO_BIN_EXE_wl"));
-    unsigned_recent
+    let mut recent = Command::new(env!("CARGO_BIN_EXE_wl"));
+    recent
+        .arg("view")
         .env("XDG_STATE_HOME", root.path().join("state"))
         .env("XDG_CACHE_HOME", root.path().join("cache"))
         .env("PATH", &bin)
         .env_remove("WL_BROWSER")
         .env_remove("BROWSER");
-    let unsigned_output = unsigned_recent.output().expect("run command");
-    assert!(
-        unsigned_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&unsigned_output.stderr)
-    );
-    let unsigned_html =
-        fs::read_to_string(saved_viewer(&unsigned_output)).expect("read file as UTF-8");
+    let mut open_recent = || {
+        let output = recent.output().expect("open retained recording");
+        fs::read_to_string(saved_viewer(&output)).expect("read retained viewer")
+    };
+    let unsigned_html = open_recent();
+    assert!(unsigned_html.contains("id=\"embedded-recording\""));
     assert!(!unsigned_html.contains("data-provenance=\"supervised\""));
 
     // Signing the retained recording with this installation's provenance key grants supervised provenance
@@ -342,20 +340,7 @@ fn marks_supervised_provenance_only_for_supervised_viewers() {
     fs::write(&mac_file, mac_hex.as_bytes()).expect("write provenance mac");
     fs::set_permissions(&mac_file, fs::Permissions::from_mode(0o600)).expect("chmod mac");
 
-    let mut recent = Command::new(env!("CARGO_BIN_EXE_wl"));
-    recent
-        .env("XDG_STATE_HOME", root.path().join("state"))
-        .env("XDG_CACHE_HOME", root.path().join("cache"))
-        .env("PATH", &bin)
-        .env_remove("WL_BROWSER")
-        .env_remove("BROWSER");
-    let recent_output = recent.output().expect("run command");
-    assert!(
-        recent_output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&recent_output.stderr)
-    );
-    let recent_html = fs::read_to_string(saved_viewer(&recent_output)).expect("read file as UTF-8");
+    let recent_html = open_recent();
     assert!(recent_html.contains("data-provenance=\"supervised\""));
     assert!(recent_html.contains("data-provenance-sha256=\""));
 }

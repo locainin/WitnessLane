@@ -29,14 +29,14 @@ function validSavedSize(value: unknown, options: SplitOptions): value is PaneSiz
   return (value.size === 0 || withinBounds(value.size, options)) && withinBounds(value.expanded, options);
 }
 
-function savedSize(key: string, options: SplitOptions): PaneSize {
+function savedSize(key: string, options: SplitOptions): PaneSize | null {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
     if (validSavedSize(raw, options)) return { size: raw.size, expanded: raw.expanded };
   } catch {
     // An unavailable or stale preference falls back to the default
   }
-  return { size: options.initiallyCollapsed ? 0 : options.initial, expanded: options.initial };
+  return null;
 }
 
 class PaneSplitter {
@@ -51,7 +51,9 @@ class PaneSplitter {
   constructor(container: HTMLElement, private readonly first: HTMLElement, private readonly pane: HTMLElement, private readonly options: SplitOptions) {
     this.storageKey = `witnesslane.workspace.${options.key}`;
     const saved = savedSize(this.storageKey, options);
-    this.size = saved.size; this.expanded = saved.expanded;
+    this.size = saved?.size ?? (options.initiallyCollapsed ? 0 : options.initial);
+    this.expanded = saved?.expanded ?? options.initial;
+    if (options.key === "replay-timeline") pane.toggleAttribute("data-auto-lanes", !saved);
     this.splitter.className = `workspace-splitter ${options.orientation}`;
     this.splitter.tabIndex = 0;
     this.splitter.setAttribute("role", "separator");
@@ -104,6 +106,7 @@ class PaneSplitter {
   }
 
   private set(value: number): void {
+    this.pane.removeAttribute("data-auto-lanes");
     const wasCollapsed = this.size === 0;
     this.size = value === 0 ? 0 : Math.max(this.options.min, Math.min(this.options.max, value));
     if (this.size) this.expanded = this.size;
@@ -201,6 +204,7 @@ class PaneSplitter {
   reset(): void {
     this.endDrag(false);
     this.expanded = this.options.initial; this.set(this.options.initiallyCollapsed ? 0 : this.options.initial);
+    if (this.options.key === "replay-timeline") this.pane.setAttribute("data-auto-lanes", "");
     try { localStorage.removeItem(this.storageKey); } catch {
       // The in-memory layout still returns to its default
     }

@@ -14,17 +14,12 @@ mod cli;
 
 fn help() {
     println!(
-        "WitnessLane — local C/Rust concurrency evidence\n\n  wl <source.c|source.rs> [--env WL_NAME=value ...] [--tsan | --tsan-companion | --no-tsan]\n       [--deadline SECONDS] [--archive-mib MIB] [--no-open] [--verbose]\n       [--focus-atomic | --focus-lines LINE,LINE,...]\n  wl doctor\n  wl setup                 Prepare the ThreadSanitizer companion\n  wl                       Open the latest retained recording\n  wl view [recording.json]\n\nThe source command compiles and executes the selected program locally.\nIts recording opens in the viewer and is saved locally (use --no-open to skip launching a browser, --verbose for per-check coverage details).\nBy default, one native execution runs all six WitnessLane checks. --tsan instruments that execution. --tsan-companion requests a second, isolated execution of the same source for comparison.\nTarget inputs are supplied through --env. Target arguments and stdin are unavailable."
+        "WitnessLane — local C/Rust concurrency evidence\n\n  wl <source.c|source.rs> [--env WL_NAME=value ...] [--tsan | --tsan-companion | --no-tsan]\n       [--deadline SECONDS] [--archive-mib MIB] [--no-open] [--verbose]\n       [--focus-atomic | --focus-lines LINE,LINE,...]\n  wl doctor\n  wl setup                 Prepare the ThreadSanitizer companion\n  wl                       Open the welcome screen\n  wl view [recording.json] Open a saved recording or the latest local run\n\nThe source command compiles and executes the selected program locally.\nIts recording opens in the viewer and is saved locally (use --no-open to skip launching a browser, --verbose for per-check coverage details).\nBy default, one native execution runs all six WitnessLane checks. --tsan instruments that execution. --tsan-companion requests a second, isolated execution of the same source for comparison.\nTarget inputs are supplied through --env. Target arguments and stdin are unavailable."
     );
 }
 
-fn view_recording(path: &Path, supervised: bool) -> io::Result<()> {
-    let open = if supervised {
-        viewer::open_supervised
-    } else {
-        viewer::open_verified
-    };
-    let html = open(path).map_err(|error| {
+fn view_recording(path: &Path) -> io::Result<()> {
+    let html = viewer::open_verified(path).map_err(|error| {
         if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
             && matches!(path.try_exists(), Ok(false) | Err(_))
         {
@@ -37,24 +32,22 @@ fn view_recording(path: &Path, supervised: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn view_recent(first_launch: bool) -> io::Result<()> {
-    if let Some(path) = recordings::most_recent()? {
-        eprintln!("Opening retained recording \"{}\"", path.display());
-        return view_recording(&path, true);
-    }
-    let message = "No retained recording yet. Capture a source file with wl <source.c|source.rs> or open a saved recording with wl view <recording.json>.";
-    if first_launch {
-        println!("{message}");
-        Ok(())
-    } else {
-        Err(io::Error::new(io::ErrorKind::NotFound, message))
-    }
+fn view_recent() -> io::Result<()> {
+    let path = recordings::most_recent()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "No retained recording yet. Capture a source file with wl <source.c|source.rs> or open a saved recording with wl view <recording.json>.",
+        )
+    })?;
+    eprintln!("Opening retained recording \"{}\"", path.display());
+    view_recording(&path)
 }
 
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let Some(first) = args.next() else {
-        return view_recent(true);
+        println!("{}", viewer::open_welcome()?.display());
+        return Ok(());
     };
     if first == "--help" || first == "-h" {
         help();
@@ -83,12 +76,12 @@ fn run() -> io::Result<()> {
     }
     if first == "view" {
         let Some(path) = args.next() else {
-            return view_recent(false);
+            return view_recent();
         };
         if args.next().is_some() {
             return Err(io::Error::other("wl view accepts one recording path"));
         }
-        return view_recording(Path::new(&path), false);
+        return view_recording(Path::new(&path));
     }
     let mut source: Option<std::ffi::OsString> = None;
     let mut flag_args = Vec::new();

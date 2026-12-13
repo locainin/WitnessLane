@@ -215,6 +215,7 @@ test.describe("Replay start", () => {
     await page.getByRole("tab", { name: "Source", exact: true }).click();
     await page.getByRole("tab", { name: "Replay", exact: true }).click();
     await expect(page.locator(".replay-position")).toHaveText("No recorded events");
+    await expect(page.getByRole("button", { name: "Go to event" })).toBeDisabled();
     await expect(page.getByRole("button", { name: "Play", exact: true })).toBeDisabled();
     expect(runs).toHaveLength(0);
   });

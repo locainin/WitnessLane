@@ -148,6 +148,8 @@ test.describe("Review pending", () => {
     await expect(review).toContainText("Reviewing recorded evidence");
     await expect(jump).toBeDisabled();
     await expect(jump).toHaveAccessibleDescription("Review in progress");
+    const triangle = jump.locator("svg");
+    await expect(triangle).toHaveCSS("color", await jump.evaluate(el => getComputedStyle(el).color));
     await slider.fill("5");
     await page.getByRole("tab", { name: "Review", exact: true }).click();
     await review.getByRole("button", { name: `Recorded failed check · process-unproved · Event ${position}` }).click();
@@ -158,6 +160,9 @@ test.describe("Review pending", () => {
     await settleReview(page, "release");
     await expect(jump).toBeEnabled();
     await expect(jump).not.toHaveAccessibleDescription("Review in progress");
+    // Only an actionable finding gets a red triangle
+    const [red, green, blue] = await triangle.evaluate(el => getComputedStyle(el).color.match(/\d+/g)!.map(Number));
+    expect(red).toBeGreaterThan(Math.max(green!, blue!));
     await slider.fill("1");
     await jump.click();
     await expect(slider).toHaveValue(String(bundle.timeline.events.length));
@@ -202,6 +207,9 @@ test.describe("Detector report", () => {
     await expect(lanes).toHaveCount(2);
     await expect(lanes.nth(0)).toHaveClass(/detector-thread-/);
     await expect(lanes.nth(1)).toHaveClass(/detector-thread-/);
+    // T1 and main previously hashed to the same color
+    const colors = await lanes.evaluateAll((rows) => rows.map((row) => getComputedStyle(row).getPropertyValue("--thread-ink")));
+    expect(new Set(colors).size).toBe(2);
     await expect(lanes.nth(0)).toContainText("NON-ATOMIC WRITE");
     await expect(canvas).toContainText("Detector thread colors are separate from native threads");
 

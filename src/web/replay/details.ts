@@ -40,7 +40,7 @@ interface DetailSelection {
 export class ReplayDetails {
   readonly detail = element("section");
   readonly history = element("section");
-  readonly sourceHost = element("div");
+  private readonly sourceHost = element("div");
   readonly sources: ReplaySourceInspector;
 
   constructor(private readonly actions: DetailActions) {
@@ -55,55 +55,69 @@ export class ReplayDetails {
 
   render({ state, selected, index, siteId, focus, memorySpan, inFinding, evidence }: DetailSelection): void {
     this.detail.toggleAttribute("data-source-selected", siteId !== null);
+    const content = element("div");
     if (siteId) {
       const selectedSite = index.sitesById.get(siteId);
-      this.detail.replaceChildren(element("h2", selectedSite ? "Recorded site" : "Recorded item"),
+      content.append(element("h2", selectedSite ? "Recorded site" : "Recorded item"),
         element("p", `Selected independently of replay at Event ${state.cursor}.`));
-      if (selectedSite) this.detail.append(...this.sources.show(selectedSite, state.trace.bundle,
+      if (selectedSite) content.append(...this.sources.show(selectedSite, state.trace.bundle,
         this.sources.isCompilerSite(selectedSite.id) ? { originalFunction: null } : undefined));
       else this.sources.clear();
-      renderSubjectChoices(this.detail, index, siteId, this.actions.pin);
+      renderSubjectChoices(content, index, siteId, this.actions.pin);
     } else {
-      renderRecordedDetail(this.detail, state, selected, this.sources, this.actions.selectEvent, evidence,
+      renderRecordedDetail(content, state, selected, this.sources, this.actions.selectEvent, evidence,
         this.sources.isCompilerSite(selected?.siteId ?? ""));
       if (selected && state.evidenceQualified) {
-        renderEventFocusActions(this.detail, selected, focus, this.actions.pin);
-        this.addMemoryFocus(selected, index);
+        renderEventFocusActions(content, selected, focus, this.actions.pin);
+        this.addMemoryFocus(content, selected, index);
         if (selected.kind === "check" && selected.passed === false) {
-          this.detail.append(button("Show evidence context", () => this.actions.replaceFilters({})));
+          content.append(button("Show evidence context", () => this.actions.replaceFilters({})));
         }
       }
     }
+    // Keep the existing source pane mounted while the surrounding details change
+    const introduction = content.querySelector(".detail-meta") ?? content.firstElementChild;
+    if (this.sourceHost.parentElement !== this.detail) this.detail.prepend(this.sourceHost);
+    for (const child of [...this.detail.childNodes]) if (child !== this.sourceHost) child.remove();
+    let beforeSource = true;
+    for (const child of [...content.childNodes]) {
+      if (beforeSource) this.sourceHost.before(child); else this.detail.append(child);
+      if (child === introduction) beforeSource = false;
+    }
     const inspector = this.history.parentElement!;
+    const activeHistory = document.activeElement instanceof HTMLElement && this.history.contains(document.activeElement)
+      ? document.activeElement : null;
     // A pin leads the inspector unless a byte range or finding is active
     if (focus && !memorySpan && !inFinding) {
       if (inspector.firstElementChild !== this.history) {
         inspector.prepend(this.history);
         inspector.scrollTop = 0;
       }
-    } else if (this.history.nextElementSibling !== this.sourceHost) {
-      this.sourceHost.before(this.history);
+    } else if (inspector.lastElementChild !== this.history) {
+      inspector.append(this.history);
     }
+    // Moving a focused history panel must not lose its active control
+    if (activeHistory && activeHistory !== document.activeElement) activeHistory.focus({ preventScroll: true });
     renderResourceHistory(this.history, state, focus, selected, index, {
       currentCursor: this.actions.currentCursor,
       move: this.actions.seek, select: this.actions.selectEvent, unpin: () => this.actions.pin(null),
     });
   }
 
-  private addMemoryFocus(event: TraceEvent, index: TraceIndex): void {
+  private addMemoryFocus(detail: HTMLElement, event: TraceEvent, index: TraceIndex): void {
     const allocationId = recordedHeapGeneration(event, index.eventsById);
     if (allocationId !== null && index.eventsById.get(allocationId)?.kind === "heapallocate") {
-      this.detail.append(button("Follow allocation generation", () => {
+      detail.append(button("Follow allocation generation", () => {
         if (this.actions.isCurrent(index.trace)) this.actions.replaceFilters({ allocationId });
       }));
     }
     const memorySpan = addressRangeForObservation(event);
     if (event.kind === "pointervalue" && event.siteId !== null) {
       const siteId = event.siteId;
-      this.detail.append(button("Follow pointer site", () => this.actions.replaceFilters({ siteId })));
-      if (memorySpan) this.detail.append(button("Follow pointer address", () => this.actions.followRange(memorySpan)));
+      detail.append(button("Follow pointer site", () => this.actions.replaceFilters({ siteId })));
+      if (memorySpan) detail.append(button("Follow pointer address", () => this.actions.followRange(memorySpan)));
     } else if (memorySpan) {
-      this.detail.append(button("Follow recorded byte range", () => this.actions.followRange(memorySpan)));
+      detail.append(button("Follow recorded byte range", () => this.actions.followRange(memorySpan)));
     }
   }
 }

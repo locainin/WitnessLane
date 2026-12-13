@@ -5,10 +5,13 @@ import { projectObservedCalls, projectTraceGraph, type GraphProjection, type Gra
 import type { ReplayState } from "../../core/replay";
 import type { Focus } from "../../core/replay/focus";
 import type { TraceEvent, ValidatedTrace } from "../../core/trace";
+import { traceIndex } from "../../core/trace/indexing";
 import { element } from "../display";
 import { createGraphView } from "../graph/view";
+import { recordedPath } from "../graph/recorded-path";
 import type { InteractionCanvas } from "../interaction/canvas";
 import { relatedEvidence } from "../recorded/selection";
+import { threadToken } from "../visual-encoding";
 
 type GraphView = ReturnType<typeof createGraphView>;
 export type ReplayCamera = ReturnType<GraphView["snapshotCamera"]>;
@@ -30,7 +33,7 @@ interface GraphActions {
 }
 
 const STAGE_SPLIT_KEY = "witnesslane.workspace.stage-split";
-const DEFAULT_STAGE_SPLIT = 38;
+const DEFAULT_STAGE_SPLIT = 44;
 const MIN_STAGE_SPLIT = 20;
 const MAX_STAGE_SPLIT = 72;
 
@@ -113,8 +116,12 @@ export class ReplayGraph {
 
   open(trace: ValidatedTrace, flow: InteractionCanvas, history: Parameters<InteractionCanvas["install"]>[1]): void {
     this.projection = projectTraceGraph(trace, { mode: "all" });
+    const index = traceIndex(trace);
+    // Callable pins and resources with several instances need a choice first
+    const choosePinIds = new Set([...trace.bundle.callables.map((callable) => callable.id),
+      ...trace.bundle.resources.filter((resource) => (index.instancesByResource.get(resource.id)?.length ?? 0) > 1).map((resource) => resource.id)]);
     this.view = createGraphView(this.projection, (selection) => this.actions.select(trace, selection), true,
-      (id) => this.actions.pin(trace, id), trace, undefined, true);
+      (id) => this.actions.pin(trace, id), trace, undefined, true, choosePinIds);
     const stage = element("div");
     stage.className = "replay-stage";
     const splitter = attachStageSplitter(stage);
@@ -133,7 +140,13 @@ export class ReplayGraph {
     const sourceId = selectedSite ?? (snapshotSites.length ? null : selected?.siteId);
     this.view.select(sourceId ? { kind: "source", id: sourceId } : null,
       snapshotSites.length ? snapshotSites : state.evidenceQualified ? relatedEvidence(state.trace, selected) : []);
+    // Only visible, observed parent links belong to the selected event's path
+    const call = state.evidenceQualified && !snapshotSites.length && selected?.callId
+      ? traceIndex(state.trace).callsById.get(selected.callId) : undefined;
+    const path = call ? recordedPath(observed?.calls ?? [], call.id) : [];
     this.view.setReplayState({ trace: state.trace, focus, event: selected, motionKey, cadence, seeking });
+    this.view.setExecutionPath(path, call && selected ? threadToken(state.trace, selected.threadId).label : null,
+      call ? `trace-callable:${call.callableId}` : null);
   }
 
   dispose(): void {

@@ -29,6 +29,28 @@ python3 -B -m pytest tests/scripts -q # Python tooling & worker tests
 bun run release:check --list      # Full release gate step list
 ```
 
+## Optional model checks
+
+Run the seven bounded checks from the repository root with Bun, Node and npm. The [runner](models/run.ts) invokes [TLA-ts](https://www.tla-ts.com/blog) 0.0.22 through npx with installation scripts disabled.
+
+```bash
+bun tests/models/run.ts
+```
+
+| Model | States | Property |
+| --- | ---: | --- |
+| [Race candidates](models/core/race/pairs.tla.ts) | 240 | Two-byte accesses must share a lifetime and overlap in either argument order to qualify |
+| [Check outcomes](models/core/review/check-outcome.tla.ts) | 12 | Incomplete coverage must remain visible alongside retained findings |
+| [Mutex ownership](models/core/journal/ownership.tla.ts) | 682 | With two threads and up to four try-locks or unlocks, recursive and error-checking mutexes keep the correct owner and depth |
+| [Vector clocks](models/core/race/clocks.tla.ts) | 256 | For two events on each of two threads, clocks must match graph reachability and reject cyclic histories |
+| [Heap lifetime](models/core/heap/Lifetime.tla) | 56 | Reusing an address must preserve the distinction between stale and current pointers. A failed realloc keeps the original allocation live |
+| [Deadlock](models/core/wait/Deadlock.tla) | 128 | Historical lock-order reversals, current blocking requests and confirmed wait cycles require different evidence |
+| [Race evidence](models/core/race/Evidence.tla) | 256 | Two writes on opposite sides of a barrier are ordered. Missing coverage or a missing departure must yield an incomplete assessment |
+
+The first four models import production TypeScript directly. For the remaining three, TLA-ts enumerates input states from TLA+ and Bun checks each one against the [heap analyzer](models/core/heap/lifetime.ts), [wait analyzer](models/core/wait/deadlock.ts) or [reference race analyzer](models/core/race/evidence.ts). This keeps the larger dependency graphs outside the TypeScript translator.
+
+The runner rejects skipped functions and unexpected state counts. Review any changed bounds before updating the counts. These checks cover synthetic histories and specific properties. They do not exercise the LLVM pass or native capture.
+
 ## Conventions
 
 - Keep tests explicit and behavior-focused inside domain files with `describe(...)` sections; avoid single-test micro-files, >800-line monoliths, dead legacy harnesses, and tautological assertions.

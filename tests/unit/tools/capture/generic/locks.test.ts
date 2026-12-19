@@ -80,6 +80,7 @@ fn main() { let _g = M.lock().unwrap(); std::thread::scope(|s| { let s = Inline;
     for (const units of [
       { c: "int __witnesslane_scope_0;", rust: "" },
       { c: "void witness_mutex_lock(void) {}", rust: "" },
+      { c: "", rust: "fn __wl_rust_barrier_arrive() {}" },
       { c: "", rust: "fn f() { let r#__witnesslane_lock_wait_0 = 0; }" },
     ]) {
       await expect(planGenericLocks(units)).rejects.toThrow("Reserved instrumentation identifier");

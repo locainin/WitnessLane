@@ -50,6 +50,7 @@ export function analyzeRuntimeDataRaces(
   // Stay strictly conservative whenever unmodeled synchronization primitives were skipped by the compiler
   if (inventory?.skipped.some((site) =>
       site.operation === "atomic-fence" ||
+      site.operation === "rust-barrier-wait" ||
       site.operation === "rust-condvar-wait" ||
       site.reason === "unsupported-order" ||
       (site.reason !== "not-selected" &&

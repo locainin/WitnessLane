@@ -582,13 +582,76 @@ void instrumentComparisonCallsiteAndAssert(Module &module, Function &function, I
 }
 
 // Invokes publish observations only along the normal return edge
-Instruction *afterAtomicOperation(Instruction *instruction) {
+Instruction *afterNormalReturn(Instruction *instruction) {
   Instruction *insertion = instruction->getNextNode();
   if (auto *invoke = dyn_cast<InvokeInst>(instruction)) {
     BasicBlock *edge = SplitEdge(invoke->getParent(), invoke->getNormalDest());
     insertion = edge ? edge->getTerminator() : nullptr;
   }
   return insertion;
+}
+
+// A barrier can move after construction. Read only its immutable participant count
+// at the live borrow, using the qualified compiler's description of std::sync::Barrier
+static std::optional<uint64_t> rustBarrierCountOffset(Module &module) {
+  DebugInfoFinder debug;
+  debug.processModule(module);
+  for (const DIType *type : debug.types()) {
+    const auto *barrier = dyn_cast<DICompositeType>(type);
+    if (!barrier || barrier->getName() != "Barrier") continue;
+    const auto *ns = dyn_cast_or_null<DINamespace>(barrier->getScope());
+    const auto *sync = ns ? dyn_cast_or_null<DINamespace>(ns->getScope()) : nullptr;
+    const auto *standard = sync ? dyn_cast_or_null<DINamespace>(sync->getScope()) : nullptr;
+    if (!standard || standard->getName() != "std" || sync->getName() != "sync" || ns->getName() != "barrier") continue;
+    for (const DINode *item : barrier->getElements()) {
+      const auto *field = dyn_cast<DIDerivedType>(item);
+      if (field && field->getTag() == dwarf::DW_TAG_member && field->getName() == "num_threads" &&
+          field->getBaseType() && field->getBaseType()->getName() == "usize" && field->getSizeInBits() == 64 &&
+          field->getOffsetInBits() % 64 == 0 && barrier->getSizeInBits() >= 64 &&
+          field->getOffsetInBits() <= barrier->getSizeInBits() - 64) return field->getOffsetInBits() / 8;
+    }
+  }
+  return std::nullopt;
+}
+
+static void observeRustBarriers(Module &module, const ObserverConfig &config, ObserverEmitter &emitter) {
+  for (Function &wait : module) {
+    // The wait body lives in precompiled std, so the declaration has no DISubprogram
+    if (!wait.isDeclaration() || !wait.getName().ends_with("7Barrier4wait") ||
+        demangle(wait.getName().str()) != "<std::sync::barrier::Barrier>::wait") continue;
+    auto offset = rustBarrierCountOffset(module);
+    for (User *user : wait.users()) {
+      auto *call = dyn_cast<CallBase>(user);
+      const auto *location = call ? call->getDebugLoc().get() : nullptr;
+      if (!call || call->getCalledFunction() != &wait || !location || !config.sourceMatches(location->getFile()) ||
+          (!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call->isMustTailCall() ||
+          !offset || call->arg_size() != 1 || !call->getArgOperand(0)->getType()->isPointerTy() ||
+          call->getParamAlign(0).valueOrOne() < Align(8) || !call->getType()->isIntegerTy(1) ||
+          !call->hasRetAttr(Attribute::ZExt)) {
+        emitter.skip(wait, 0, 0, "rust-barrier-wait", "unsupported-operation");
+        continue;
+      }
+      auto *after = afterNormalReturn(call);
+      if (!after) {
+        emitter.skip(*call->getFunction(), location->getLine(), location->getColumn(), "rust-barrier-wait", "unsupported-control-flow");
+        continue;
+      }
+      unsigned id = emitter.site("rust-barrier", *call->getFunction(), location->getLine(), location->getColumn(),
+                                 -1, false, false, 0, "", "", "rust-barrier-wait");
+      IRBuilder<> before(call);
+      auto *address = call->getArgOperand(0);
+      auto *site = before.CreateGlobalString("g-r-rust-barrier-" + std::to_string(id));
+      auto *count = before.CreateLoad(before.getInt64Ty(), before.CreateConstGEP1_64(before.getInt8Ty(), address, *offset));
+      auto arrive = module.getOrInsertFunction("__wl_rust_barrier_arrive", before.getVoidTy(),
+                                               before.getPtrTy(), before.getPtrTy(), before.getInt64Ty());
+      auto leave = module.getOrInsertFunction("__wl_rust_barrier_leave", before.getVoidTy(),
+                                              before.getPtrTy(), before.getPtrTy(), before.getInt32Ty());
+      before.CreateCall(arrive, {site, address, count});
+      IRBuilder<> returned(after);
+      // Preserve the user's BarrierWaitResult and map the unique leader to the serial return
+      returned.CreateCall(leave, {site, address, returned.CreateSExt(call, returned.getInt32Ty())});
+    }
+  }
 }
 
 void instrumentRustAtomicCall(const Module &module, const Function &function, Instruction *instruction, CallBase *call,
@@ -685,7 +748,7 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
     emitter.skip(function, location->getLine(), location->getColumn(), operation, "unsupported-pointer");
     return;
   }
-  Instruction *insertion = afterAtomicOperation(instruction);
+  Instruction *insertion = afterNormalReturn(instruction);
   if (!insertion) {
     emitter.skip(function, location->getLine(), location->getColumn(), rustRmw ? "atomic-rmw" : rustLoad ? "load" : "store", "unsupported-control-flow");
     return;
@@ -774,7 +837,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
                call->arg_size() == 1 && call->getArgOperand(0)->getType()->isIntegerTy(8)) {
       order = rustOrder(call->getArgOperand(0));
     }
-    Instruction *insertion = order > 0 ? afterAtomicOperation(instruction) : nullptr;
+    Instruction *insertion = order > 0 ? afterNormalReturn(instruction) : nullptr;
     if (!insertion) {
       emitter.skip(function, location->getLine(), location->getColumn(), "atomic-fence",
         order > 0 ? "unsupported-control-flow" : "unsupported-operation");

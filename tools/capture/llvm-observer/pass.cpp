@@ -29,6 +29,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/Path.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -389,6 +390,7 @@ struct ObserverPass : PassInfoMixin<ObserverPass> {
       instrumentAuthoredFunction(module, function, subprogram, config, hooks, heapState,
         closedDecisions, pthreadWork, emitter, observedGlobals);
     }
+    if (config.isRust) observeRustBarriers(module, config, emitter);
     instrumentGlobalAtomicInitializers(module, config, hooks, emitter, observedGlobals);
     instrumentRustGlobalAllocatorCalls(module, config, hooks, heapState.rustAllocator);
     lowerBoundedCInlineMemory(module, config);

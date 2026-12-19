@@ -311,7 +311,7 @@ function planRust(root: SyntaxNode, plan: LockPlan): void {
 
 function isReservedIdentifier(node: SyntaxNode, language: Language): boolean {
   if (!["identifier", "field_identifier", "type_identifier"].includes(node.type)) return false;
-  if (/^(?:r#)?(?:__witnesslane_|__wl_rust_mutex_)/.test(node.text)) return true;
+  if (/^(?:r#)?(?:__witnesslane_|__wl_rust_(?:mutex|barrier)_)/.test(node.text)) return true;
   return language === "c" && cRuntimeNames.has(node.text);
 }
 

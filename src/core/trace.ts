@@ -58,7 +58,7 @@ export const BarrierObservationSchema = z.strictObject({
   status: integer.refine((value) => integerPattern.test(value) && BigInt(value) >= -2147483648n && BigInt(value) <= 2147483647n).nullable(),
   lifetime: decimal.refine((value) => value !== "0").optional(),
   ordinal: decimal.refine((value) => value !== "0").optional(),
-}).refine((value) => (value.lifetime === undefined) === (value.ordinal === undefined));
+}).refine((value) => value.lifetime === undefined || value.ordinal !== undefined);
 const memoryAccess = z.strictObject({
   address: decimal,
   widthBytes: z.literal([1, 2, 4, 8]),

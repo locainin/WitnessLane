@@ -187,7 +187,7 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
     if (kind === "threadstart" || kind === "threadend" || kind === "status") continue;
     // Mutex API observations belong to the native journal
     if (site.kind === "pthread" || site.kind === "rust-mutex") throw new TraceError("Invalid compiler mutex timeline observation");
-    if (site.kind === "pthread-barrier") {
+    if (site.kind === "pthread-barrier" || site.kind === "rust-barrier") {
       const expected = site.operation === "pthread_barrier_init" ? ["barrierinit"] :
         site.operation === "pthread_barrier_destroy" ? ["barrierdestroy"] : ["barrierarrive", "barrierleave"];
       if (!barrier || !expected.includes(kind) || memory || heap || atomic || rmw || comparison) {

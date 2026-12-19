@@ -267,7 +267,12 @@ int main(void) { if (atexit(late_callback)) return 1; witness_event(WITNESS_THRE
       stdoutTruncated: false, stderrTruncated: false, rawTruncated: false, controlledStop: false,
     }, { expectedParticipants: null }).reason).toContain("recorder reported dropped records");
 
-    runFixture("hook-errno.c", ["-Dsyscall=mock_syscall", "-Dpthread_key_delete=mock_pthread_key_delete"]);
+    const hooks = runFixture("hook-errno.c", ["-Dsyscall=mock_syscall", "-Dpthread_key_delete=mock_pthread_key_delete",
+      "native/generic/locks.c", "native/generic/lock-threads.c", "native/generic/lock-barriers.c"]);
+    expect(hooks.filter(({ site }) => site === "rust-wait")).toMatchObject([
+      { kind: "barrierarrive", barrier: { participants: "1", status: null } },
+      { kind: "barrierleave", barrier: { participants: null, status: "-1" } },
+    ]);
 
     const limitEvents = runFixture("record-limit.c");
     expect(Math.max(...limitEvents.map((event) => Buffer.byteLength(JSON.stringify(event)) + 1))).toBeLessThanOrEqual(1024);

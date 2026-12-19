@@ -19,11 +19,18 @@ function validateBarrierPayload(event: TraceEvent): void {
   if (event.barrier) {
     // An unresolved barrier cannot claim an instance or generation
     if (event.resourceInstanceId !== null || event.value !== null) reject("Unresolved barrier has a claimed identity");
+    const rustWait = /^g-r-rust-barrier-[0-9]+$/.test(event.siteId ?? "");
+    if (rustWait) {
+      // No fabricated pthread lifetime for a Rust borrow
+      if (event.barrier.lifetime || !event.barrier.ordinal || event.barrier.address === "0" ||
+          (event.kind !== "barrierarrive" && event.kind !== "barrierleave") ||
+          (event.kind === "barrierleave" && !["0", "-1"].includes(event.barrier.status ?? ""))) reject("Invalid Rust barrier wait");
+    } else if (event.barrier.ordinal && !event.barrier.lifetime) reject("Missing pthread barrier lifetime");
     if (event.kind === "barrierinit") {
       if (event.barrier.participants === null || event.barrier.status === null ||
           (event.barrier.status === "0" && event.barrier.participants === "0")) reject("Invalid barrier initialization");
     } else if (event.kind === "barrierarrive") {
-      if (event.barrier.participants !== null || event.barrier.status !== null) reject("Invalid barrier arrival");
+      if ((event.barrier.participants !== null) !== rustWait || event.barrier.status !== null) reject("Invalid barrier arrival");
     } else if (event.kind === "barrierleave" || event.kind === "barrierdestroy") {
       if (event.barrier.participants !== null || event.barrier.status === null) reject("Invalid barrier completion");
     } else reject("Unexpected barrier observation");
@@ -152,7 +159,8 @@ function validateEventReferences(event: TraceEvent, indexes: Indexes): void {
     if (!site) reject("Unknown event site");
     if (event.barrier) {
       const label = event.kind === "barrierinit" ? "barrier-init" : event.kind === "barrierdestroy" ? "barrier-destroy" : "barrier-wait";
-      if ((site.language !== "c" && !(site.language === "rust" && /^g-r-pthread-barrier-[0-9]+$/.test(site.id))) ||
+      const rustSite = /^g-r-(pthread|rust)-barrier-[0-9]+$/.test(site.id);
+      if (site.language !== (rustSite ? "rust" : "c") ||
           site.label !== label) reject("Invalid barrier source site");
     }
     if (site.checkUnsupported) reject("Unsupported check cannot produce a recorded event");

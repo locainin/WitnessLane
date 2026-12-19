@@ -28,6 +28,20 @@ static uint64_t next_barrier_ordinal(void) {
     }
 }
 
+// Rust provides a live borrow for the wait, not an observable init/destroy lifetime
+void __wl_rust_barrier_arrive(const char *site, const void *address, uint64_t count) {
+    if (!witness_probe_enter()) return;
+    unsigned participants = count > UINT32_MAX ? UINT32_MAX : (unsigned)count;
+    witness_barrier_marked(WITNESS_BARRIER_ARRIVE, site, address, participants, 0, 0, next_barrier_ordinal());
+    witness_probe_leave();
+}
+
+void __wl_rust_barrier_leave(const char *site, const void *address, int status) {
+    if (!witness_probe_enter()) return;
+    witness_barrier_marked(WITNESS_BARRIER_LEAVE, site, address, 0, status, 0, next_barrier_ordinal());
+    witness_probe_leave();
+}
+
 static unsigned barrier_lookup(const pthread_barrier_t *barrier) {
     unsigned count = atomic_load_explicit(&barrier_count, memory_order_relaxed);
     for (unsigned index = count; index > 0; index--) {

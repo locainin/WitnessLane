@@ -390,3 +390,45 @@ fn mixed_fences() {
     assert!(!review.contains("0 access pairs evaluated"), "{review}");
     assert!(!review.contains("results withheld"), "{review}");
 }
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn rust_barrier_rounds() {
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/mixed/barrier.rs",
+            "--no-tsan",
+            "--no-open",
+            "--verbose",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("run Rust barrier");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    assert!(review.contains("target exited with status 0"), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
+        .expect("parse recording");
+    let waits: Vec<_> = trace["timeline"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event.get("barrier").is_some())
+        .collect();
+    assert_eq!(waits.len(), 8, "{review}");
+    let count = |field, value: &str| {
+        waits
+            .iter()
+            .filter(|event| event["barrier"][field] == value)
+            .count()
+    };
+    assert_eq!(count("participants", "2"), 4);
+    assert_eq!(count("status", "-1"), 2);
+    assert_eq!(count("status", "0"), 2);
+    // A withheld verdict would also hide the false alarm
+    assert!(review.contains("Data race: incomplete"), "{review}");
+    assert!(!review.contains("0 access pairs evaluated"), "{review}");
+    assert!(!review.contains("results withheld"), "{review}");
+}

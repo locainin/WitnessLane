@@ -33,14 +33,15 @@ export function raceCoverageCandidateGap(trace: ValidatedTrace, inventory: Compi
   }
   // Authored barrier probes and non-closed mutex operations stay outside the certified profile
   const hasUnsupportedPthread = inventory.sites.some((site) => {
-    if (site.kind === "pthread-barrier") return true;
+    if (site.kind === "pthread-barrier" || site.kind === "rust-barrier") return true;
     if (site.kind !== "pthread") return false;
     if (profile !== "closed-c") return true;
     return !(site.closedLockSite || site.closedUnlockSite);
   });
   if (trace.bundle.events.some((event) => event.kind.startsWith("barrier")) ||
       hasUnsupportedPthread ||
-      inventory.skipped.some((site) => isPthreadOperation(site.operation) || isPthreadBarrierOperation(site.operation))) {
+      inventory.skipped.some((site) => isPthreadOperation(site.operation) || isPthreadBarrierOperation(site.operation) ||
+        site.operation === "rust-barrier-wait")) {
     return "Mutex or barrier synchronization is outside the compiler-certified thread-only profile.";
   }
   if (inventory.sites.some((site) => site.kind === "module-load")) {

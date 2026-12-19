@@ -36,6 +36,7 @@ static const char *kind_name(enum witness_kind kind) {
         case WITNESS_BARRIER_INIT: return "barrierinit";
         case WITNESS_BARRIER_DESTROY: return "barrierdestroy";
         case WITNESS_COMPARISON: return "comparison";
+        case WITNESS_ATOMIC_FENCE: return "atomicfence";
         case WITNESS_CALLSITE: return "callsite";
         case WITNESS_HEAP_ALLOCATE: return "heapallocate";
         case WITNESS_HEAP_FREE_ATTEMPT: return "heapfreeattempt";

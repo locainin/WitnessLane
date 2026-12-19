@@ -581,6 +581,16 @@ void instrumentComparisonCallsiteAndAssert(Module &module, Function &function, I
   }
 }
 
+// Invokes publish observations only along the normal return edge
+Instruction *afterAtomicOperation(Instruction *instruction) {
+  Instruction *insertion = instruction->getNextNode();
+  if (auto *invoke = dyn_cast<InvokeInst>(instruction)) {
+    BasicBlock *edge = SplitEdge(invoke->getParent(), invoke->getNormalDest());
+    insertion = edge ? edge->getTerminator() : nullptr;
+  }
+  return insertion;
+}
+
 void instrumentRustAtomicCall(const Module &module, const Function &function, Instruction *instruction, CallBase *call,
                               const DILocation *location, StringRef rustMethod, bool rustBoolean, bool rustPointer,
                               bool rustCompare, bool rustLoad, bool rustStore, bool rustRmw,
@@ -675,11 +685,7 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
     emitter.skip(function, location->getLine(), location->getColumn(), operation, "unsupported-pointer");
     return;
   }
-  Instruction *insertion = instruction->getNextNode();
-  if (auto *invoke = dyn_cast<InvokeInst>(instruction)) {
-    BasicBlock *edge = SplitEdge(invoke->getParent(), invoke->getNormalDest());
-    insertion = edge ? edge->getTerminator() : nullptr;
-  }
+  Instruction *insertion = afterAtomicOperation(instruction);
   if (!insertion) {
     emitter.skip(function, location->getLine(), location->getColumn(), rustRmw ? "atomic-rmw" : rustLoad ? "load" : "store", "unsupported-control-flow");
     return;
@@ -760,7 +766,23 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     return;
   }
   if (fenceOperation) {
-    emitter.skip(function, location->getLine(), location->getColumn(), "atomic-fence", "unsupported-operation");
+    // Single-thread and compiler-only fences cannot publish between threads
+    int order = -1;
+    if (auto *fence = dyn_cast<FenceInst>(instruction)) {
+      if (fence->getSyncScopeID() == SyncScope::System) order = orderCode(fence->getOrdering());
+    } else if (call->getCalledFunction()->getSubprogram()->getName() == "fence" &&
+               call->arg_size() == 1 && call->getArgOperand(0)->getType()->isIntegerTy(8)) {
+      order = rustOrder(call->getArgOperand(0));
+    }
+    Instruction *insertion = order > 0 ? afterAtomicOperation(instruction) : nullptr;
+    if (!insertion) {
+      emitter.skip(function, location->getLine(), location->getColumn(), "atomic-fence",
+        order > 0 ? "unsupported-control-flow" : "unsupported-operation");
+      return;
+    }
+    unsigned id = emitter.site("atomicfence", function, location->getLine(), location->getColumn(),
+      -1, true, false, 0, orderName(static_cast<unsigned>(order)));
+    IRBuilder<>(insertion).CreateCall(hooks.fence, {ConstantInt::get(u32, id)});
     return;
   }
   if (rustAtomic && !rustSupported && (rustCompare || rustRmw || rustUnknownRmw || rustLoad || rustStore)) {

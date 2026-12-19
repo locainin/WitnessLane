@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { assessLocalWitnessAuthority } from "../../../src/core/coverage/process-boundary";
+import { candidateOrderingGraph } from "../../../src/core/ordering/candidates";
 import { analyzeHeapEvidence } from "../../../src/core/heap/analyze";
 import type { HeapEvidence } from "../../../src/core/heap/evidence";
 import { clockPrecedes } from "../../../src/core/race/native/coherence";
@@ -26,7 +27,7 @@ async function atomicTrace(events: ReturnType<typeof event>[]) {
   bundle.relations = [];
   bundle.resources = [];
   bundle.resourceInstances = [];
-  bundle.coverage.eventKinds = ["threadstart", "threadend", "valuewrite", "valueread", "atomicrmw", "atomiccompareexchange"];
+  bundle.coverage.eventKinds = ["threadstart", "threadend", "valuewrite", "valueread", "atomicrmw", "atomiccompareexchange", "atomicfence"];
   bundle.threads.push({ id: "t3", nativeId: "300" });
   bundle.events = events;
   return open(bundle);
@@ -75,6 +76,65 @@ describe("Authority and raw-row soundness locks", () => {
 });
 
 describe("Atomic fixpoint convergence and C11/C++20 release-sequence soundness", () => {
+  test("Uses fence endpoints without ordering intervening operations", async () => {
+    const loc = { address: "4096", widthBytes: 4, phase: "after", atomicity: "atomic" } as const;
+    for (const release of [true, false]) for (const acquire of [true, false]) {
+      const trace = await atomicTrace([
+        event("init", "t1", "1", "1", "valuewrite", "s1", null, { value: "0", memory: { ...loc, order: "relaxed" } }),
+        event("publish", "t1", "2", "2", "atomicfence", "s1", null, { fenceOrder: "release" }),
+        event("store", "t1", "3", "3", "valuewrite", "s1", null, { value: "1", memory: { ...loc, order: release ? "release" : "relaxed" } }),
+        event("load", "t2", "1", "4", "valueread", "s1", null, { value: "1", memory: { ...loc, order: acquire ? "acquire" : "relaxed" } }),
+        event("consume", "t2", "2", "5", "atomicfence", "s1", null, { fenceOrder: "acquire" }),
+      ]);
+      const g = makeGraphFromTrace(trace);
+      const before = computeClocks(g.nodes, g.threadIndex, g.edges)!;
+      // The flag might already have held 1 before observation
+      expect(inferAtomicSyncEdges(trace, before, false)).toBeNull();
+      addEdge(g.edges, "init", "load");
+      const result = runAtomicSyncFixpoint(trace, g.nodes, g.threadIndex, g.edges, false);
+      if (result.kind !== "converged") throw new Error(result.kind);
+      expect(result.edges).toEqual([[release ? "store" : "publish", acquire ? "load" : "consume"]]);
+      expect(clockPrecedes(result.clocks.get("store")!, result.clocks.get("load")!)).toBe(release && acquire);
+    }
+  });
+
+  test("Rejects competing fence publications and ignores a fence after the write", async () => {
+    const loc = { address: "4096", widthBytes: 4, phase: "after", atomicity: "atomic" } as const;
+    const write = { value: "5", memory: { ...loc, order: "relaxed" } } as const;
+    const entries = [
+      event("init", "t1", "1", "1", "valuewrite", "s1", null, { ...write, value: "0" }),
+      event("store", "t1", "2", "2", "valuewrite", "s1", null, write),
+      event("late", "t1", "3", "3", "atomicfence", "s1", null, { fenceOrder: "seq-cst" }),
+      event("load", "t2", "1", "4", "valueread", "s1", null, { value: "5", memory: { ...loc, order: "acquire" } }),
+    ];
+    for (const competing of [false, true]) {
+      const trace = await atomicTrace(competing ? [...entries,
+        event("early", "t3", "1", "5", "atomicfence", "s1", null, { fenceOrder: "acq-rel" }),
+        event("other", "t3", "2", "6", "valuewrite", "s1", null, write),
+      ] : entries);
+      const g = makeGraphFromTrace(trace);
+      addEdge(g.edges, "init", "load");
+      const clocks = computeClocks(g.nodes, g.threadIndex, g.edges)!;
+      expect(inferAtomicSyncEdges(trace, clocks, false)).toEqual(competing ? null : []);
+      expect(inferAtomicSyncEdges(trace, clocks, true)).toBeNull();
+    }
+  });
+
+  test("Replay follows a relaxed read to the consuming fence", async () => {
+    const memory = { address: "8192", widthBytes: 4, phase: "after", atomicity: "atomic", order: "relaxed" } as const;
+    const trace = await atomicTrace([
+      event("init", "t2", "1", "1", "valuewrite", "s1", null, { value: "0", memory }),
+      event("release", "t1", "1", "2", "atomicfence", "s1", null, { fenceOrder: "release" }),
+      event("send", "t1", "2", "3", "valuewrite", "s1", null, { value: "7", memory }),
+      event("read", "t2", "2", "4", "valueread", "s1", null, { value: "7", memory }),
+      event("acquire", "t2", "3", "5", "atomicfence", "s1", null, { fenceOrder: "acquire" }),
+    ]);
+    const clean = { text: "", truncated: false };
+    const raw = { events: clean, native: clean, failedChecks: clean };
+    const graph = candidateOrderingGraph(trace, raw, undefined, { includeAtomics: true });
+    expect(graph.edges.get("release")).toContainEqual({ kind: "atomic-sync", to: "acquire" });
+  });
+
   test("Distinguishes exact fixpoint convergence from round-budget exhaustion", async () => {
     const loc = { address: "4096", widthBytes: 4 as const, phase: "after" as const, atomicity: "atomic" as const };
     const trace = await atomicTrace([

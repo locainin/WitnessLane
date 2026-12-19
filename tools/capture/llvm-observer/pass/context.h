@@ -104,6 +104,7 @@ ObserverConfig parseObserverConfig() {
 struct ObserverHooks {
   IntegerType *u32 = nullptr;
   IntegerType *u64 = nullptr;
+  FunctionCallee fence;
   FunctionCallee memory;
   FunctionCallee memRange;
   FunctionCallee compare;
@@ -147,6 +148,7 @@ ObserverHooks declareObserverCoreHooks(Module &module) {
   auto *voidTy = Type::getVoidTy(context);
   auto *u32 = hooks.u32;
   auto *u64 = hooks.u64;
+  hooks.fence = module.getOrInsertFunction("__wl_record_fence", voidTy, u32);
   hooks.memory = module.getOrInsertFunction("__wl_record_memory", voidTy, u32, u32, u32, u64, u64);
   hooks.memRange = module.getOrInsertFunction("__wl_record_memrange", voidTy, u32, u32, u32, u64, u64);
   hooks.compare = module.getOrInsertFunction("__wl_record_compare_exchange", voidTy,

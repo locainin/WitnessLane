@@ -23,7 +23,7 @@ export function raceCoverageCandidateGap(trace: ValidatedTrace, inventory: Compi
     return "Rust or mixed compilation needs a separate complete thread and synchronization certificate; the available certificate covers a single C unit.";
   }
   if (inventory.skipped.some((site) => site.operation === "atomic-fence")) {
-    return "Atomic fence ordering is not modeled; execution of the compiler candidate is unknown.";
+    return "A skipped atomic fence is not modeled. Its execution is unknown.";
   }
   if (inventory.skipped.some((site) => site.operation === "atomic-rmw" || site.operation === "compare-exchange" ||
       site.operation === "atomic-pointer-provenance" || ((site.operation === "load" || site.operation === "store") &&

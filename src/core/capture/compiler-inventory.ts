@@ -66,6 +66,8 @@ const CompilerSiteSchema = z.union([
   z.strictObject({ ...baseSite, kind: z.literal("callsite"), atomic: z.literal(false), volatile: z.literal(false),
     callee: z.string().min(1).max(512), calleeLine: z.number().int().positive(),
     widthBytes: z.literal([1, 2, 4, 8]).optional() }),
+  z.strictObject({ ...baseSite, kind: z.literal("atomicfence"), atomic: z.literal(true), volatile: z.literal(false),
+    order: z.enum(["acquire", "release", "acq_rel", "seq_cst"]), widthBytes: z.never().optional() }),
   z.strictObject({ ...commonSite, kind: z.literal("comparison"), atomic: z.literal(false),
     volatile: z.literal(false), predicate: ComparisonPredicateSchema }),
   z.strictObject({ ...memorySite, kind: z.enum(["valueread", "valuewrite"]), atomic: z.literal(false) }),
@@ -158,6 +160,7 @@ export function compilerSiteId(site: Pick<CompilerSite, "id" | "kind" | "languag
   if (site.kind === "module-load") return `g-${site.language === "c" ? "c" : "r"}-module-load-${site.id}`;
   if (site.kind === "indirect-call") return `g-${site.language === "c" ? "c" : "r"}-indirect-call-${site.id}`;
   if (site.kind === "callsite") return `g-${site.language === "c" ? "c" : "r"}-callsite-${site.id}`;
+  if (site.kind === "atomicfence") return `g-${site.language === "c" ? "c" : "r"}-fence-${site.id}`;
   if (site.kind === "comparison") return `g-${site.language === "c" ? "c" : "r"}-comparison-${site.id}`;
   const direction = site.kind === "valueread" ? "read" : site.kind === "valuewrite" ? "write"
     : site.kind === "atomicrmw" ? "rmw" : "cas";
@@ -175,6 +178,7 @@ export function compilerSiteLabel(site: CompilerSite): string {
   if (site.kind === "heapaccess") return `heap ${site.operation} attempt`;
   if (site.kind === "module-load") return "dynamic module load";
   if (site.kind === "indirect-call") return "indirect call attempt";
+  if (site.kind === "atomicfence") return `${compilerMemoryOrder(site.order)} fence`;
   return site.kind === "callsite" ? "function call" : site.kind === "comparison" ? "comparison" : site.kind === "valueread" ? `${site.atomic ? "atomic" : "scalar"} read`
     : site.kind === "valuewrite" ? `${site.atomic ? "atomic" : "scalar"} write`
       : site.kind === "atomicrmw" ? `atomic ${site.operation}` : "atomic compare-exchange";
@@ -197,7 +201,7 @@ export function isCompilerSiteId(value: string): boolean {
   if (!Number.isInteger(id) || String(id) !== suffix) return false;
   for (const language of ["c", "rust"] as const) {
     if (!validCompilerSiteId({ id, language })) continue;
-    for (const kind of ["valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "comparison", "callsite", "module-load", "indirect-call", "heapallocate", "heapfree", "heapaccess", "pthread", "pthread-barrier", "rust-mutex"] as const) {
+    for (const kind of ["valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "atomicfence", "comparison", "callsite", "module-load", "indirect-call", "heapallocate", "heapfree", "heapaccess", "pthread", "pthread-barrier", "rust-mutex"] as const) {
       for (const widthBytes of [1, 2, 4, 8] as const) {
         if (compilerSiteId({ id, language, kind, widthBytes }) === value) return true;
       }

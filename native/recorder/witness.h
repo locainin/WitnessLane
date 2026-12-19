@@ -29,7 +29,8 @@ enum witness_kind {
     WITNESS_HEAP_FREE_ATTEMPT,
     WITNESS_HEAP_FREE_COMPLETE,
     WITNESS_HEAP_ACCESS,
-    WITNESS_PROVENANCE
+    WITNESS_PROVENANCE,
+    WITNESS_ATOMIC_FENCE
 };
 
 // Sites are reviewed ASCII identifiers from the linked specimen

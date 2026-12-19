@@ -215,10 +215,10 @@ export function analyzeRecordedDataRaces(trace: ValidatedTrace, evidence?: Nativ
       : "shared storage lifetimes and complete synchronization remain unqualified.";
     const mutexNote = ordered.mutexOrdered ? " Qualified mutex handoffs ordered at least one of these pairs." : "";
     return { ...result, evaluatedOccurrences: count, occurrenceKind: "ordered-address-pairs", status: "incomplete",
-      reason: `Qualified synchronization paths ordered ${count} overlapping address ${count === 1 ? "pair" : "pairs"}; ${storageNote}${mutexNote}${ordered.exhausted ? " The bounded pair search was exhausted." : ""}${fence ? " Atomic fence ordering is not modeled; execution of the compiler candidate is unknown." : ""}${barrierNote}` };
+      reason: `Qualified synchronization paths ordered ${count} overlapping address ${count === 1 ? "pair" : "pairs"}; ${storageNote}${mutexNote}${ordered.exhausted ? " The bounded pair search was exhausted." : ""}${fence ? " A skipped atomic fence is not modeled. Its execution is unknown." : ""}${barrierNote}` };
   }
   if (fence) {
-    return { ...result, status: "incomplete", reason: "Atomic fence ordering is not modeled; execution of the compiler candidate is unknown." };
+    return { ...result, status: "incomplete", reason: "A skipped atomic fence is not modeled. Its execution is unknown." };
   }
   const staticAccesses = staticStorage.size;
   if (staticAccesses) {

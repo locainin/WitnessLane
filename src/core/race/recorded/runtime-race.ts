@@ -1,5 +1,5 @@
 // Evaluates recorded memory accesses across C, Rust, and mixed executions using a unified runtime vector-clock graph
-// Models thread create/join, C pthread and Rust std::sync::Mutex handoffs, barriers, and release/acquire atomics
+// Models thread create/join, mutex handoffs, barriers, atomic operations and fences
 // Separates heap allocation generations so address reuse cannot produce false-positive race findings
 
 import { decodeNativeChannel } from "../../journal/records";

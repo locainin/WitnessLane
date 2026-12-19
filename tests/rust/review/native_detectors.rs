@@ -356,3 +356,37 @@ fn mixed_operations() {
     }
     assert!(!review.contains("no-counterexample"), "{review}");
 }
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn mixed_fences() {
+    // The event must survive the LLVM pass, native transport and validated replay
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/mixed/fences.c",
+            "--no-tsan",
+            "--no-open",
+            "--verbose",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("run mixed fences");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
+        .expect("parse recording");
+    let mut orders: Vec<_> = trace["timeline"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event["kind"] == "atomicfence")
+        .map(|event| event["fenceOrder"].as_str().expect("fence order"))
+        .collect();
+    orders.sort_unstable();
+    assert_eq!(orders, ["acquire", "release"], "{review}");
+    assert!(review.contains("Data race: incomplete"), "{review}");
+    assert!(!review.contains("0 access pairs evaluated"), "{review}");
+    assert!(!review.contains("results withheld"), "{review}");
+}

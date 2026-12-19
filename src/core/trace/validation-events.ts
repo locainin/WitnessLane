@@ -40,6 +40,7 @@ function validateValuePayload(event: TraceEvent): void {
   if (event.kind === "pointervalue" && (event.value === null || event.value.startsWith("-"))) reject("Invalid pointer value");
   validateCompareExchange(event);
   validateAtomicRmw(event);
+  if ((event.kind === "atomicfence") !== (event.fenceOrder !== undefined)) reject("Invalid fence observation");
   if ((event.kind === "comparison") !== (event.comparison !== undefined)) reject("Invalid comparison observation");
   if (event.moduleLoad && event.kind !== "callsite") reject("Invalid module load observation");
   if (event.indirectCall && (event.kind !== "callsite" || event.moduleLoad)) reject("Invalid indirect call observation");

@@ -28,6 +28,7 @@ extern void __wl_record_compare_exchange(uint32_t, uint32_t, uint64_t, uint64_t,
                                          uint32_t, uint32_t, uint32_t, uint32_t);
 extern void __wl_record_atomic_rmw(uint32_t, uint32_t, uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint32_t);
 extern void __wl_record_comparison(uint32_t, uint32_t, uint32_t, uint64_t, uint64_t, uint32_t);
+extern void __wl_record_fence(uint32_t);
 extern void __wl_record_callsite(uint32_t);
 extern void __wl_record_module_load(uint32_t, uint32_t, uint64_t);
 extern void __wl_record_indirect_call(uint32_t, uint64_t);
@@ -98,6 +99,7 @@ static int check_hooks(void) {
     CHECK_ERRNO(__wl_record_compare_exchange(1, 1, 1, 1, 1, 1, 1, 0, 0, 0));
     CHECK_ERRNO(__wl_record_atomic_rmw(1, 1, 0, 1, 1, 1, 1, 0));
     CHECK_ERRNO(__wl_record_comparison(1, 1, 0, 1, 1, 1));
+    CHECK_ERRNO(__wl_record_fence(1));
     CHECK_ERRNO(__wl_record_callsite(1));
     CHECK_ERRNO(__wl_record_module_load(1, 0, 0));
     CHECK_ERRNO(__wl_record_indirect_call(1, 1));

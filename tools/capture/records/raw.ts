@@ -8,7 +8,7 @@ import { ProvenanceWireRawRecordSchema, type ProvenanceWireRecord } from "../../
 import { duplicateObjectKeys } from "../../../src/core/recording/input";
 import type { State } from "./index";
 
-export const supported: TraceEvent["kind"][] = ["threadstart", "threadend", "scopeenter", "scopeexit", "scopeabort", "valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "comparison", "callsite", "heapallocate", "heapfreeattempt", "heapfreecomplete", "heapaccess", "pointervalue", "barrierinit", "barrierarrive", "barrierleave", "barrierdestroy", "check", "joincomplete", "status", "provenance"];
+export const supported: TraceEvent["kind"][] = ["threadstart", "threadend", "scopeenter", "scopeexit", "scopeabort", "valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "atomicfence", "comparison", "callsite", "heapallocate", "heapfreeattempt", "heapfreecomplete", "heapaccess", "pointervalue", "barrierinit", "barrierarrive", "barrierleave", "barrierdestroy", "check", "joincomplete", "status", "provenance"];
 const kinds = new Set<string>(supported);
 const compareFields = CompareExchangePayloadSchema.omit({ operation: true, observedOld: true });
 

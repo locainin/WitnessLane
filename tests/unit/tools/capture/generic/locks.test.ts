@@ -58,6 +58,18 @@ void f(pthread_barrier_t *b, pthread_t *t, void *(*w)(void *)) {
     expect(rustPlan.edits.rust.some((e) => e.text.includes(".before_join()"))).toBe(true);
   });
 
+  test("Condition waits leave signal ordering unproved", async () => {
+    const c = `void wait(pthread_cond_t *c, pthread_mutex_t *m, struct timespec *limit) {
+  pthread_cond_wait(c, m);
+  pthread_cond_timedwait(c, m, limit);
+  pthread_cond_clockwait(c, m, CLOCK_MONOTONIC, limit);
+}`;
+    const plan = await planGenericLocks({ c, rust: "" });
+    for (const name of ["pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_clockwait"]) {
+      expect(plan.limitations).toContain(`${name} does not establish signal ordering`);
+    }
+  });
+
   test("Flags unsupported/indirect operations, partial coverage, and shadowed scopes", async () => {
     const c = `#include <pthread.h>
 #define TAKE(m) pthread_mutex_lock(m)

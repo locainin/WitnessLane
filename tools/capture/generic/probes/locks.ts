@@ -97,7 +97,9 @@ function isDefaultCCall(fn: SyntaxNode, args: SyntaxNode, defaults: Set<string>)
 function noteUnsupportedCCall(fn: SyntaxNode, args: SyntaxNode, plan: LockPlan): void {
   if (fn.text.startsWith("pthread_mutex_") && !fn.text.startsWith("pthread_mutexattr_")) {
     plan.limitations.push(`Unsupported ${fn.text} synchronization`);
-  } else if (["pthread_cond_wait", "pthread_cond_timedwait", "pthread_cancel",
+  } else if (["pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_clockwait"].includes(fn.text)) {
+    plan.limitations.push(`${fn.text} does not establish signal ordering`);
+  } else if (["pthread_cancel",
     "pthread_barrier_init", "pthread_barrier_wait", "pthread_barrier_destroy", "fork", "vfork"].includes(fn.text)) {
     plan.limitations.push(`Unsupported ${fn.text} synchronization`);
   } else if (fn.text === "pthread_mutexattr_settype" && args.namedChildren[1]?.text !== "PTHREAD_MUTEX_NORMAL") {

@@ -113,6 +113,44 @@ describe("Mutex handoff", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 
+  test("Restores mutex ownership on timeout and cancellation", async () => {
+    const source = await readFile("tests/fixtures/native/mutex/condition-waits.c", "utf8");
+    const { recording } = await captureObserved(source);
+    const journal = recording.native!.envelope.rawChannels!.native;
+    const sites = new Set(recording.timeline!.bundle.siteMap.map(({ id }) => id));
+    const handoffs = nativeMutexHandoffs(journal, sites, journal.truncated);
+    expect(handoffs.status, handoffs.reason ?? "").toBe("qualified");
+    // Each timeout releases and reacquires the same lock on the parent
+    const edges = handoffs.edges;
+    expect(edges.slice(0, 2).map(({ token, owner, acquire }) => [token, owner.tid === acquire.tid]))
+      .toEqual([["1", true], ["2", true]]);
+    // The worker must regain ownership before its user cleanup unlocks
+    const transfers = edges.filter(({ owner, acquire }) => owner.tid !== acquire.tid);
+    expect(transfers).toHaveLength(3);
+    expect(transfers[2]!.acquire.tid).toBe(transfers[0]!.acquire.tid);
+  }, 120_000);
+
+  test("A rejected deadline cannot confirm a mutex handoff", async () => {
+    const { recording } = await captureObserved(`#include <errno.h>
+#include <pthread.h>
+#include <time.h>
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+int main(void) {
+    const struct timespec invalid = {0, 1000000000L};
+    if (pthread_mutex_lock(&gate)) return 1;
+    if (pthread_cond_timedwait(&changed, &gate, &invalid) != EINVAL) return 2;
+    return pthread_mutex_unlock(&gate);
+}
+`);
+    const journal = recording.native!.envelope.rawChannels!.native;
+    const sites = new Set(recording.timeline!.bundle.siteMap.map(({ id }) => id));
+    expect(journal.text).toContain('"kind":"lock-coverage-lost"');
+    expect(journal.text).not.toContain('"predecessorToken":"1"');
+    expect(nativeMutexHandoffs(journal, sites, journal.truncated))
+      .toMatchObject({ status: "incomplete", edges: [] });
+  }, 120_000);
+
   test("Scopes mutex modes", () => {
     const dir = mkdtempSync(join(tmpdir(), "witness-mutex-modes-"));
     try {

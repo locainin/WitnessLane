@@ -507,12 +507,16 @@ done_without_shard:
     return entry;
 }
 
+static void invalidate_handoff(struct lock_entry *entry, const char *site) {
+    atomic_store_explicit(&entry->handoff_supported, 0U, memory_order_relaxed);
+    record("lock-coverage-lost", site, entry->id, entry->address, entry->size, 1, NULL);
+}
+
 // A syntax-selected mutex is not qualified until the compiler checks every use
 static void lose_mutex_coverage(const pthread_mutex_t *mutex, const char *site) {
     struct lock_entry *entry = lock_identity(mutex, sizeof(*mutex), site, "pthread-unknown", 0, 0, 0);
     if (entry == NULL) return;
-    atomic_store_explicit(&entry->handoff_supported, 0U, memory_order_relaxed);
-    record("lock-coverage-lost", site, entry->id, mutex, sizeof(*mutex), 1, NULL);
+    invalidate_handoff(entry, site);
     release_lock_entry(entry);
 }
 
@@ -707,7 +711,7 @@ int witness_mutex_destroy(pthread_mutex_t *mutex, const char *site) {
     return mutex_destroy(mutex, site, 0);
 }
 
-static struct lock_entry *peek_destroyed_lock(const void *address, size_t size, const char *site) {
+static struct lock_entry *peek_lock(const void *address, size_t size, const char *site, int destroyed) {
     int saved_errno = errno;
     witness_register_thread(site);
     struct lock_entry *entry = NULL;
@@ -715,7 +719,7 @@ static struct lock_entry *peek_destroyed_lock(const void *address, size_t size, 
     pthread_mutex_t *shard = bucket_mutex(bucket);
     if (lock_registry_mutex(shard)) {
         struct lock_entry *found = *find_lock(bucket, address);
-        if (found != NULL && found->destroyed && found->size == size &&
+        if (found != NULL && found->destroyed == destroyed && found->size == size &&
             atomic_load_explicit(&found->references, memory_order_relaxed) != UINT_MAX) {
             atomic_fetch_add_explicit(&found->references, 1U, memory_order_relaxed);
             entry = found;
@@ -726,10 +730,20 @@ static struct lock_entry *peek_destroyed_lock(const void *address, size_t size, 
     return entry;
 }
 
+// Both an explicit lock and a returning condition wait own the mutex at this point
+static void mutex_acquired(struct lock_entry *entry, const char *site) {
+    atomic_store_explicit(&entry->handoff_owner, witness_thread_id(), memory_order_relaxed);
+    held_lock_push(entry->address, entry->size, entry->id, site, 1);
+    if (atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed)) {
+        record_field("lock-acquired", site, entry->id, entry->address, entry->size, 0, NULL,
+                     "predecessorToken", atomic_load_explicit(&entry->handoff_sequence, memory_order_relaxed), 0);
+    } else witness_lock_result(entry->id, entry->address, entry->size, site, 1, 0);
+}
+
 static int mutex_acquire(pthread_mutex_t *mutex, const char *site, const char *mode, int handoff, int blocking, int closed) {
     if (!witness_recording_allowed()) return blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     if (!closed) {
-        struct lock_entry *tombstone = peek_destroyed_lock(mutex, sizeof(*mutex), site);
+        struct lock_entry *tombstone = peek_lock(mutex, sizeof(*mutex), site, 1);
         if (tombstone != NULL) {
             int result = blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
             if (result == EINVAL) {
@@ -782,22 +796,31 @@ static int mutex_acquire(pthread_mutex_t *mutex, const char *site, const char *m
     record(blocking ? "lock-request" : "lock-try-request", site, id, mutex, sizeof(*mutex), 0, NULL);
     int result = blocking ? WL_REAL_PTHREAD_MUTEX_LOCK(mutex) : WL_REAL_PTHREAD_MUTEX_TRYLOCK(mutex);
     // A robust mutex is owned even when its previous owner died
-    if (result == 0) {
-        atomic_store_explicit(&entry->handoff_owner, witness_thread_id(), memory_order_relaxed);
-        held_lock_push(mutex, sizeof(*mutex), id, site, 1);
-    }
-    if (result == 0 && atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed) != 0) {
-        record_field("lock-acquired", site, id, mutex, sizeof(*mutex), 0, NULL,
-                     "predecessorToken", atomic_load_explicit(&entry->handoff_sequence, memory_order_relaxed), 0);
-    } else witness_lock_result(id, mutex, sizeof(*mutex), site, result == 0 || result == EOWNERDEAD, result);
+    if (result == 0) mutex_acquired(entry, site);
+    else witness_lock_result(id, mutex, sizeof(*mutex), site, result == EOWNERDEAD, result);
     release_lock_entry(entry);
     return result;
+}
+
+// Reserve the token while the caller still owns the application mutex
+static uint64_t begin_handoff(struct lock_entry *entry, const char *site) {
+    uint64_t previous = atomic_load_explicit(&entry->handoff_sequence, memory_order_relaxed);
+    if (previous == UINT64_MAX) return 0;
+    uint64_t token = previous + 1;
+    atomic_store_explicit(&entry->handoff_sequence, token, memory_order_relaxed);
+    record_field("lock-release-start", site, entry->id, entry->address, entry->size, 0, NULL, "releaseToken", token, 0);
+    return token;
+}
+
+static void finish_handoff(const struct lock_entry *entry, const char *site, uint64_t token, int result) {
+    record_field(result ? "lock-release-failed" : "lock-released", site, entry->id,
+                 entry->address, entry->size, result, NULL, "releaseToken", token, 0);
 }
 
 static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mode, int handoff, int closed) {
     if (!witness_recording_allowed()) return WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     if (!closed) {
-        struct lock_entry *tombstone = peek_destroyed_lock(mutex, sizeof(*mutex), site);
+        struct lock_entry *tombstone = peek_lock(mutex, sizeof(*mutex), site, 1);
         if (tombstone != NULL) {
             int result = WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
             if (result == EINVAL) {
@@ -832,17 +855,11 @@ static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mo
         release_lock_entry(entry);
         return result;
     }
-    uint64_t token = 0;
     uint64_t caller = witness_thread_id();
     int owned = atomic_load_explicit(&entry->handoff_owner, memory_order_relaxed) == caller;
     int tracked = atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed) != 0;
-    uint64_t predecessor = atomic_load_explicit(&entry->handoff_sequence, memory_order_relaxed);
-    if (owned && tracked && predecessor != UINT64_MAX) {
-        // The application mutex protects this per-lifetime counter
-        token = predecessor + 1;
-        atomic_store_explicit(&entry->handoff_sequence, token, memory_order_relaxed);
-        record_field("lock-release-start", site, id, mutex, sizeof(*mutex), 0, NULL, "releaseToken", token, 0);
-    } else {
+    uint64_t token = owned && tracked ? begin_handoff(entry, site) : 0;
+    if (!token) {
         atomic_store_explicit(&entry->handoff_supported, 0U, memory_order_relaxed);
         // Closed storage has no unobserved mutator, so the caller's missing ownership is evidence
         if (!owned && tracked && closed) {
@@ -853,8 +870,7 @@ static int mutex_unlock(pthread_mutex_t *mutex, const char *site, const char *mo
     if (owned) atomic_store_explicit(&entry->handoff_owner, 0, memory_order_relaxed);
     int result = WL_REAL_PTHREAD_MUTEX_UNLOCK(mutex);
     if (result != 0) atomic_store_explicit(&entry->handoff_supported, 0U, memory_order_relaxed);
-    if (token) record_field(result != 0 ? "lock-release-failed" : "lock-released", site, id, mutex,
-                            sizeof(*mutex), result, NULL, "releaseToken", token, 0);
+    if (token) finish_handoff(entry, site, token, result);
     else if (result != 0) record("lock-release-failed", site, id, mutex, sizeof(*mutex), result, NULL);
     else witness_lock_released(id, mutex, sizeof(*mutex), site);
     release_lock_entry(entry);
@@ -1130,4 +1146,93 @@ int __wrap_pthread_mutex_destroy(pthread_mutex_t *mutex) {
 }
 #endif
 
-// pthread_cleanup_push requires a void pointer callback parameter
+#ifdef WL_LINK_WRAP_PTHREAD
+enum wait_call { WAIT, TIMED_WAIT, CLOCK_WAIT };
+
+// Check each wait provider independently since a replacement may keep the mutex
+static int qualified_wait(enum wait_call call) {
+    static _Atomic unsigned checked[3];
+    unsigned result = atomic_load_explicit(&checked[call], memory_order_relaxed);
+    if (!result) {
+        const void *libc = witness_glibc_provider();
+#define PROVIDER(symbol) witness_function_provider(&(__typeof__(symbol) *){symbol}, sizeof(&(symbol)))
+        const void *provider = call == WAIT ? PROVIDER(__real_pthread_cond_wait) :
+            call == TIMED_WAIT ? PROVIDER(__real_pthread_cond_timedwait) : PROVIDER(__real_pthread_cond_clockwait);
+#undef PROVIDER
+        result = libc && provider == libc && compiled_pthread_profile() ? 1U : 2U;
+        atomic_store_explicit(&checked[call], result, memory_order_relaxed);
+    }
+    return result == 1U;
+}
+
+struct wait_handoff {
+    struct lock_entry *entry;
+    uint64_t token;
+};
+
+static struct wait_handoff begin_wait(enum wait_call call, const pthread_mutex_t *mutex) {
+    const char *site = "wl-wrap-mutex-unlock";
+    // Pin the existing generation without creating ownership for an unseen lock
+    struct lock_entry *entry = peek_lock(mutex, sizeof(*mutex), site, 0);
+    if (!entry) return (struct wait_handoff){0};
+    witness_locks_flush_held();
+    int emitted;
+    if (qualified_wait(call) && atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed) &&
+        atomic_load_explicit(&entry->handoff_owner, memory_order_relaxed) == witness_thread_id() &&
+        held_lock_pop(mutex, entry->id, &emitted) && emitted) {
+        uint64_t token = begin_handoff(entry, site);
+        if (token) {
+            atomic_store_explicit(&entry->handoff_owner, 0, memory_order_relaxed);
+            return (struct wait_handoff){entry, token};
+        }
+    }
+    invalidate_handoff(entry, site);
+    release_lock_entry(entry);
+    return (struct wait_handoff){0};
+}
+
+static void wait_reacquired(void *argument) {
+    struct wait_handoff *wait = argument;
+    struct lock_entry *entry = wait->entry;
+    if (!entry) return;
+    finish_handoff(entry, "wl-wrap-mutex-unlock", wait->token, 0);
+    // Report the request only on return so a sleeping waiter cannot form a
+    // spurious cycle. The current predecessor includes all intervening owners
+    record("lock-request", "wl-wrap-mutex-lock", entry->id, entry->address, entry->size, 0, NULL);
+    mutex_acquired(entry, "wl-wrap-mutex-lock");
+    release_lock_entry(entry);
+}
+
+static int condition_wait(enum wait_call call, pthread_cond_t *cond, pthread_mutex_t *mutex,
+                          clockid_t clock, const struct timespec *deadline) {
+    struct wait_handoff wait = {0};
+    if (!wl_mutex_wrap_depth && witness_recording_allowed()) wait = begin_wait(call, mutex);
+    int result;
+    // libc reacquires the mutex before deferred cancellation runs user cleanup
+    pthread_cleanup_push(wait_reacquired, &wait);
+    if (call == WAIT) result = __real_pthread_cond_wait(cond, mutex);
+    else if (call == TIMED_WAIT) result = __real_pthread_cond_timedwait(cond, mutex, deadline);
+    else result = __real_pthread_cond_clockwait(cond, mutex, clock, deadline);
+    pthread_cleanup_pop(0);
+    if (result == 0 || result == ETIMEDOUT) wait_reacquired(&wait);
+    else if (wait.entry) {
+        // Other failures do not prove a release or a subsequent acquisition
+        invalidate_handoff(wait.entry, "wl-wrap-mutex-unlock");
+        release_lock_entry(wait.entry);
+    }
+    return result;
+}
+
+int __wrap_pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex) {
+    return condition_wait(WAIT, cond, mutex, 0, NULL);
+}
+
+int __wrap_pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *deadline) {
+    return condition_wait(TIMED_WAIT, cond, mutex, 0, deadline);
+}
+
+int __wrap_pthread_cond_clockwait(pthread_cond_t *cond, pthread_mutex_t *mutex, clockid_t clock,
+                                  const struct timespec *deadline) {
+    return condition_wait(CLOCK_WAIT, cond, mutex, clock, deadline);
+}
+#endif

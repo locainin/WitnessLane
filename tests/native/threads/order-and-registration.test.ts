@@ -87,6 +87,11 @@ fn main() {
       expect(orderingPath(graph, before!.id, after!.id, { remaining: 10_000 })?.some((step) => step.kind === `thread-${handoff.kind}`)).toBe(true);
     }
 
+    // The original recording must exercise the protected accesses before we damage its evidence
+    const intact = analyzeRecordedDataRaces(trace, envelope);
+    expect(intact.status).toBe("incomplete");
+    expect(intact.findings).toEqual([]);
+    expect(intact.evaluatedOccurrences).toBeGreaterThan(0);
     const forged = structuredClone(channels);
     const records = forged.native.text.trimEnd().split("\n").map((line) => nativeObservationSchema.parse(JSON.parse(line)));
     const creation = records.find((record) => record.kind === "thread-create-start");
@@ -94,7 +99,8 @@ fn main() {
     creation.threadToken = "999999";
     forged.native.text = records.map((record) => JSON.stringify(record)).join("\n") + "\n";
     expect(nativeThreadOrdering(trace, forged).handoffs).toEqual([]);
-    expect(analyzeRecordedDataRaces(trace, envelope)).toMatchObject({ status: "incomplete", findings: [], evaluatedOccurrences: 0 });
+    expect(analyzeRecordedDataRaces(trace, { ...envelope, rawChannels: forged }))
+      .toMatchObject({ status: "incomplete", findings: [], evaluatedOccurrences: 0 });
 
     const wrongSource = structuredClone(envelope);
     wrongSource.compilerInventory!.cThreadCustody!.rustSourceSha256 = "0".repeat(64);

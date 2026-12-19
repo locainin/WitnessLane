@@ -370,12 +370,58 @@ fn ordered_recording(source: &str) -> Value {
     assert!(review.contains("target exited with status 0"), "{review}");
     assert!(review.contains("Data race: incomplete"), "{review}");
     assert!(
+        !review.contains("Invalid mutex operation: finding"),
+        "{review}"
+    );
+    assert!(
         !review.contains("Data race: incomplete, 0 access pairs"),
         "{review}"
     );
     assert!(!review.contains("results withheld"), "{review}");
     let path = String::from_utf8(output.stdout).expect("recording path");
     serde_json::from_slice(&fs::read(path.trim()).expect("recording")).expect("parse recording")
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn condition_handoff() {
+    let trace = ordered_recording("tests/fixtures/native/mixed/condition.c");
+    let journal = trace["rawChannels"]["native"]["text"]
+        .as_str()
+        .expect("native journal");
+    let mut owners = Vec::new();
+    let mut starts = 0;
+    let mut completed = Vec::new();
+    for line in journal.lines() {
+        let event: Value = serde_json::from_str(line).expect("journal entry");
+        assert!(event.get("unowned").is_none(), "{event}");
+        match event["kind"].as_str() {
+            Some("lock-acquired") => {
+                assert_eq!(event["predecessorToken"], owners.len().to_string());
+                owners.push(event["tid"].as_str().expect("owner").to_owned());
+            }
+            Some("lock-release-start") => {
+                starts += 1;
+                assert_eq!(event["releaseToken"], starts.to_string());
+            }
+            Some("lock-released") => completed.push(
+                event["releaseToken"]
+                    .as_str()
+                    .expect("release token")
+                    .parse::<usize>()
+                    .expect("numeric token"),
+            ),
+            _ => {}
+        }
+    }
+    // Spurious wakeups may add acquisitions before the worker takes the gate
+    assert!(owners.len() >= 3, "{owners:?}");
+    assert_eq!(owners.first(), owners.last());
+    assert!(owners.iter().any(|tid| tid != &owners[0]));
+    // Another thread may acquire and release the gate before the wait returns
+    assert_eq!(starts, owners.len());
+    completed.sort_unstable();
+    assert!(completed.into_iter().eq(1..=starts));
 }
 
 #[test]

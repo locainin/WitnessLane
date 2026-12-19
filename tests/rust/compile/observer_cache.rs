@@ -202,13 +202,13 @@ fn invalidates_changed_observer_sources() {
                 &serde_json::json!({}),
             )
             .expect("operation should succeed");
-    assert_eq!(
-        builder.commands.iter().any(|command| {
-            command[0].ends_with("clang++") && !command.iter().any(|arg| arg == "-E")
-        }),
-        expect_build,
-        "changed source {changed:?}"
-    );
+        assert_eq!(
+            builder.commands.iter().any(|command| {
+                command[0].ends_with("clang++") && !command.iter().any(|arg| arg == "-E")
+            }),
+            expect_build,
+            "changed source {changed:?}"
+        );
     }
 }
 

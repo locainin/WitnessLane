@@ -48,7 +48,9 @@ fn load_or_create_key() -> io::Result<[u8; KEY_BYTES]> {
     let second = uuid::Uuid::new_v4();
     key[..16].copy_from_slice(first.as_bytes());
     key[16..].copy_from_slice(second.as_bytes());
-    let mut temp = TempBuilder::new().prefix(".provenance.key.").tempfile_in(parent)?;
+    let mut temp = TempBuilder::new()
+        .prefix(".provenance.key.")
+        .tempfile_in(parent)?;
     temp.as_file()
         .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     temp.write_all(&key)?;
@@ -122,7 +124,9 @@ pub fn sign_recording(recording: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Recording MAC path has no parent directory"))?;
-    let mut temp = TempBuilder::new().prefix(".provenance.mac.").tempfile_in(parent)?;
+    let mut temp = TempBuilder::new()
+        .prefix(".provenance.mac.")
+        .tempfile_in(parent)?;
     temp.as_file()
         .set_permissions(std::fs::Permissions::from_mode(0o600))?;
     temp.write_all(mac.as_bytes())?;

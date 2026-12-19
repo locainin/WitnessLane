@@ -1,0 +1,117 @@
+//! One waiter needs the outer lock and a cycle depends on the inner lock
+
+use std::thread;
+
+unsafe extern "C" {
+    fn prepare_workers() -> i32;
+    fn worker_0();
+    fn worker_1();
+    fn worker_2();
+    fn finish_workers();
+    fn acquire_a();
+    fn acquire_b();
+    fn acquire_c();
+}
+
+/// # Safety
+/// Each worker calls back with its own index while the C mutexes are live
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn request_next(worker: i32) {
+    // SAFETY: each callback uses a static lock initialized before the barrier
+    match worker {
+        0 => unsafe { acquire_c() },
+        1 => unsafe { acquire_b() },
+        2 => unsafe { acquire_a() },
+        _ => std::process::abort(),
+    }
+}
+
+fn main() {
+    // SAFETY: initialize the C barrier once before any worker can enter it
+    assert_eq!(unsafe { prepare_workers() }, 0);
+    thread::scope(|scope| {
+        // SAFETY: each role runs once and the full group starts before any join
+        let handle_0 = scope.spawn(|| unsafe { worker_0() });
+        let handle_1 = scope.spawn(|| unsafe { worker_1() });
+        let handle_2 = scope.spawn(|| unsafe { worker_2() });
+
+        handle_0.join().expect("worker 0 failed");
+        handle_1.join().expect("worker 1 failed");
+        handle_2.join().expect("worker 2 failed");
+    });
+    // SAFETY: no worker can still be using the barrier or locks
+    unsafe { finish_workers() };
+}
+
+// C code
+/*
+#define _XOPEN_SOURCE 700
+#include <pthread.h>
+#include <stdlib.h>
+
+extern void request_next(int worker);
+static pthread_barrier_t ready;
+static pthread_mutex_t lock_a = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lock_b = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lock_c = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t lock_d = PTHREAD_MUTEX_INITIALIZER;
+
+static void require_success(int status) {
+    if (status != 0) abort();
+}
+
+static void rendezvous(void) {
+    int status = pthread_barrier_wait(&ready);
+    if (status != 0 && status != PTHREAD_BARRIER_SERIAL_THREAD) abort();
+}
+
+void acquire_a(void) {
+    require_success(pthread_mutex_lock(&lock_a));
+    require_success(pthread_mutex_unlock(&lock_a));
+}
+
+void acquire_b(void) {
+    require_success(pthread_mutex_lock(&lock_b));
+    require_success(pthread_mutex_unlock(&lock_b));
+}
+
+void acquire_c(void) {
+    require_success(pthread_mutex_lock(&lock_c));
+    require_success(pthread_mutex_unlock(&lock_c));
+}
+
+void worker_0(void) {
+    require_success(pthread_mutex_lock(&lock_a));
+    require_success(pthread_mutex_lock(&lock_b));
+    rendezvous();
+    request_next(0);
+    require_success(pthread_mutex_unlock(&lock_b));
+    require_success(pthread_mutex_unlock(&lock_a));
+}
+
+void worker_1(void) {
+    require_success(pthread_mutex_lock(&lock_c));
+    rendezvous();
+    request_next(1);
+    require_success(pthread_mutex_unlock(&lock_c));
+}
+
+void worker_2(void) {
+    require_success(pthread_mutex_lock(&lock_d));
+    rendezvous();
+    request_next(2);
+    require_success(pthread_mutex_unlock(&lock_d));
+}
+
+int prepare_workers(void) {
+    return pthread_barrier_init(&ready, NULL, 3);
+}
+
+void finish_workers(void) {
+    require_success(pthread_barrier_destroy(&ready));
+    require_success(pthread_mutex_destroy(&lock_a));
+    require_success(pthread_mutex_destroy(&lock_b));
+    require_success(pthread_mutex_destroy(&lock_c));
+    require_success(pthread_mutex_destroy(&lock_d));
+}
+*/

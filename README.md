@@ -15,7 +15,7 @@ A dynamic concurrency & memory-safety debugger, LLVM observer, and interactive r
 > *"Show me software with zero bugs, and I'll show you software with zero users."*
 > — **Lauren Tan**, SpaceX SI
 
-[Quick Start](#quick-start) · [See It In Action](#see-it-in-action) · [How It Works](#how-it-works) · [Compared to Other Tools](#compared-to-other-tools) · [Scope & Limitations](#scope--limitations)
+[Quick Start](#quick-start) · [See It In Action](#see-it-in-action) · [How It Works](#how-it-works) · [Compared to Other Tools](#compared-to-other-tools) · [Benchmarks](benchmarks/README.md) · [Scope & Limitations](#scope--limitations)
 
 </div>
 
@@ -109,6 +109,12 @@ From that recording, WitnessLane replays thread synchronization (`pthread`, `std
 
 - **vs. [Deloxide](https://github.com/Emivvvvv/deloxide):** Deloxide requires rewriting your code around its custom tracked-lock API, lacks `trylock` in its C bindings, and only checks deadlocks. WitnessLane runs on **unmodified `pthread_mutex_t` and `std::sync::Mutex`**, catches live deadlocks *alongside* cross-FFI heap lifetime, invalid mutex ops, and data races, and gives you a unified source-linked split-view replay GUI.
 - **vs. Clang ASan/TSan & Valgrind:** On stable Rust, Clang sanitizers only see the C half of the binary (full Rust TSan requires nightly `-Zbuild-std`). Meanwhile, TSan and Helgrind's lock-order graphs hang on real circular deadlocks, false-alarm on safe AB/BA lock reversals, and Helgrind triggers false positives on Rust's Linux futex primitives. WitnessLane covers both languages on **stable Rust** natively in one pass.
+
+---
+
+## Benchmarks
+
+We compared WitnessLane with ASan, TSan, Valgrind Memcheck, Valgrind Helgrind and Deloxide on 1,110 mixed C and Rust programs. The [benchmark report](benchmarks/README.md) covers detection, false positives, missed errors and runs where the tools lacked enough evidence to reach a verdict.
 
 ---
 

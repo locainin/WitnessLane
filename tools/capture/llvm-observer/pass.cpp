@@ -394,6 +394,9 @@ struct ObserverPass : PassInfoMixin<ObserverPass> {
         closedDecisions, pthreadWork, emitter, observedGlobals);
     }
     if (config.isRust) observeRustBarriers(module, config, emitter);
+    if (config.isRust) observeRustRwlocks(module, config, emitter);
+    if (config.isC && !config.focusedLines && !config.atomicOnly && !containsInlineAssembly(module))
+      for (GlobalVariable &object : module.globals()) observeStaticSync(object, config, emitter);
     instrumentGlobalAtomicInitializers(module, config, hooks, emitter, observedGlobals);
     instrumentRustGlobalAllocatorCalls(module, config, hooks, heapState.rustAllocator);
     lowerBoundedCInlineMemory(module, config);

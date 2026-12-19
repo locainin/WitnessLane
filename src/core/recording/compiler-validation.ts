@@ -187,6 +187,12 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
     if (kind === "threadstart" || kind === "threadend" || kind === "status") continue;
     // Mutex API observations belong to the native journal
     if (site.kind === "pthread" || site.kind === "rust-mutex") throw new TraceError("Invalid compiler mutex timeline observation");
+    if (site.kind === "sync") {
+      // An unsuccessful pthread call records zero instead of a live address
+      if (kind !== "pointervalue" || !value || (value === "0" && (site.language === "rust" ||
+          site.operation === "unlock" || site.operation === "publish"))) throw new TraceError("Invalid synchronization address");
+      continue;
+    }
     if (site.kind === "mutex-borrow") {
       if (kind !== "pointervalue" || !value || value === "0") throw new TraceError("Invalid scoped Rust mutex address");
       continue;

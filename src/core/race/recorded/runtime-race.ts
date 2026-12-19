@@ -14,6 +14,7 @@ import { addEdge, buildRuntimeGraph, computeClocks, computePrefixCutoffNs } from
 import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges, rustHandoffs, scopedMutexBorrows } from "./runtime/sync-edges";
 import { runAtomicSyncFixpoint } from "./runtime/atomic-sync";
 import { collectRuntimeAccesses } from "./runtime/storage-access";
+import { recordedSyncSteps, syncHandoffs } from "./runtime/sync-history";
 
 const MAX_FINDINGS = 1024;
 
@@ -81,12 +82,17 @@ export function analyzeRuntimeDataRaces(
   if (!addBarrierSyncEdges(trace, channels, graph)) return null;
 
   // Prove borrow boundaries from thread and lock events before inferring any additional ordering
-  const hasBorrow = !eventsPrefixTruncated && !scopeDropsOnly && inventory?.sites.some((site) => site.kind === "mutex-borrow");
+  const hasBorrow = !eventsPrefixTruncated && !scopeDropsOnly && inventory?.sites.some((site) =>
+    site.kind === "mutex-borrow" || (site.kind === "sync" && site.operation === "borrow-begin"));
   const initial = hasBorrow ? computeClocks(graph.nodes, graph.threadIndex, graph.edges) : undefined;
   if (initial === null) return null;
   const insideBorrow = initial && inventory ? scopedMutexBorrows(trace.orderedEvents, inventory, initial) : undefined;
   const handoffs = rustHandoffs(journal.records, graph, insideBorrow);
   for (const [from, to] of handoffs.proven) addEdge(graph.edges, from, to);
+  if (!eventsPrefixTruncated && !scopeDropsOnly && inventory?.sites.some(site => site.kind === "sync")) {
+    const steps = recordedSyncSteps(trace, inventory, channels.events);
+    for (const [from, to] of syncHandoffs(steps, initial)) addEdge(graph.edges, from, to);
+  }
 
   // Compute vector clocks and iterate sound atomic release -> acquire inference to an explicit fixed point
   const fixpoint = runAtomicSyncFixpoint(trace, graph.nodes, graph.threadIndex, graph.edges, eventsPrefixTruncated);

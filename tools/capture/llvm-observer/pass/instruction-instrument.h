@@ -591,6 +591,83 @@ Instruction *afterNormalReturn(Instruction *instruction) {
   return insertion;
 }
 
+// These markers share the normal event pipe. They never replace a lock or a callback
+static void syncMarker(Instruction *point, Value *address, StringRef operation, const DILocation &location,
+                       ObserverEmitter &emitter) {
+  IRBuilder<> builder(point);
+  auto *module = point->getModule();
+  unsigned id = emitter.site("sync", *point->getFunction(), location.getLine(), location.getColumn(),
+                             -1, false, false, 0, "", "", operation);
+  const bool pthread = StringRef(emitter.language) == "c";
+  const char *prefix = pthread ? "g-c-sync-" : "g-r-sync-";
+  auto *site = builder.CreateGlobalString(prefix + std::to_string(id));
+  if (pthread) {
+    auto hook = module->getOrInsertFunction("__wl_pthread_sync", builder.getVoidTy(),
+                                            builder.getPtrTy(), builder.getPtrTy());
+    builder.CreateCall(hook, {site, address});
+    return;
+  }
+  auto event = module->getOrInsertFunction("witness_event", builder.getVoidTy(), builder.getInt32Ty(),
+    builder.getPtrTy(), builder.getInt64Ty(), builder.getInt64Ty());
+  builder.CreateCall(event, {builder.getInt32(13), site, builder.CreatePtrToInt(address, builder.getInt64Ty()),
+    builder.getInt64(0)});
+}
+
+// A private, statically initialized object with no escaping uses cannot be replaced
+// between acquisitions. Reject aliases and reinitialization before emitting any sites
+static void observeStaticSync(GlobalVariable &object, const ObserverConfig &config, ObserverEmitter &emitter) {
+  if (!object.hasLocalLinkage() || object.isThreadLocal() || object.isConstant() || !object.hasInitializer() ||
+      !object.getInitializer()->isNullValue() || object.use_empty()) return;
+  SmallVector<CallInst *, 8> calls;
+  Function *initializer = nullptr;
+  for (User *user : object.users()) {
+    auto *call = dyn_cast<CallInst>(user);
+    auto *target = call ? call->getCalledFunction() : nullptr;
+    auto *loc = call ? call->getDebugLoc().get() : nullptr;
+    if (!target || !target->isDeclaration() || !loc || !config.sourceMatches(loc->getFile()) ||
+        !supportedPthreadCall(*call, *target, target->getName()) || call->getArgOperand(0) != &object) return;
+    StringRef name = target->getName();
+    if (name == "pthread_once") {
+      auto *fn = dyn_cast<Function>(call->getArgOperand(1));
+      if (!fn || !fn->hasLocalLinkage() || !fn->getReturnType()->isVoidTy() || !fn->arg_empty() ||
+          fn->isVarArg() || fn->getCallingConv() != CallingConv::C || (initializer && fn != initializer)) return;
+      initializer = fn;
+    } else if (name != "pthread_rwlock_rdlock" && name != "pthread_rwlock_wrlock" &&
+               name != "pthread_rwlock_unlock" && name != "pthread_rwlock_destroy") return;
+    calls.push_back(call);
+  }
+  if (initializer) {
+    // The callback's normal return publishes the writes, even if another caller
+    // returns from pthread_once before the initializing thread resumes
+    if (llvm::any_of(calls, [](CallInst *call) { return call->getCalledFunction()->getName() != "pthread_once"; }) ||
+        llvm::any_of(initializer->users(), [&](const User *user) {
+          auto *call = dyn_cast<CallInst>(user);
+          return !call || call->getCalledFunction() != calls.front()->getCalledFunction() || call->getArgOperand(0) != &object;
+        })) return;
+    // No instruction may separate a musttail call from its return
+    for (BasicBlock &block : *initializer)
+      if (block.getTerminatingMustTailCall()) return;
+    for (BasicBlock &block : *initializer) {
+      auto *ret = dyn_cast<ReturnInst>(block.getTerminator());
+      if (ret) syncMarker(ret, &object, "publish", *calls.front()->getDebugLoc(), emitter);
+    }
+  }
+  for (auto *call : calls) {
+    StringRef name = call->getCalledFunction()->getName();
+    if (name == "pthread_rwlock_destroy") continue;
+    auto &location = *call->getDebugLoc();
+    // Release before the actual unlock, then confirm its status on the same thread
+    if (name == "pthread_rwlock_unlock") syncMarker(call, &object, "unlock", location, emitter);
+    auto *after = call->getNextNode();
+    IRBuilder<> builder(after);
+    auto *address = builder.CreateSelect(builder.CreateIsNull(call), &object,
+                                         ConstantPointerNull::get(object.getType()));
+    StringRef op = initializer ? "once" : name == "pthread_rwlock_rdlock" ? "read" :
+      name == "pthread_rwlock_wrlock" ? "write" : "unlock-end";
+    syncMarker(after, address, op, location, emitter);
+  }
+}
+
 static void observeMutexBorrow(CallBase &call, uint64_t offset, const DILocation &location, ObserverEmitter &emitter) {
   auto *after = afterNormalReturn(&call);
   if (!after) return;
@@ -1088,4 +1165,152 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   if (isAtomic) recordObservedGlobalAtomic(module, address, bits / 8, observedGlobals);
   if (isAtomic && value->getType()->isPointerTy())
     emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
+}
+
+// Only support layouts where &RwLock<T>, &inner and &inner.state identify the same
+// word. Both guard drops already carry that exact pointer to the release operation
+static const DICompositeType *rustRwlockBackend(const DICompositeType &lock) {
+  auto firstField = [](const DICompositeType &type, StringRef name, unsigned bits) -> const DICompositeType * {
+    for (const DINode *node : type.getElements()) {
+      const auto *field = dyn_cast_or_null<DIDerivedType>(node);
+      if (field && field->getTag() == dwarf::DW_TAG_member && field->getName() == name &&
+          field->getOffsetInBits() == 0 && field->getSizeInBits() == bits && type.getSizeInBits() >= bits)
+        return dyn_cast_or_null<DICompositeType>(field->getBaseType());
+    }
+    return nullptr;
+  };
+  const auto *inner = firstField(lock, "inner", 64);
+  const auto *state = inner ? firstField(*inner, "state", 32) : nullptr;
+  if (!isRustAtomicDIType(state) || state->getName() != "Atomic<u32>" || inner->getName() != "RwLock") return nullptr;
+  return inner;
+}
+
+static bool rustRwlockFutex(const DISubprogram *sub, const DICompositeType *inner, StringRef method) {
+  return sub && sub->getScope() == inner && sub->getName() == method &&
+    rustStdFile(sub->getFile(), "library/std/src/sys/sync/rwlock/futex.rs");
+}
+
+// The pinned backend reserves the low 30 bits for readers or the exclusive owner
+constexpr uint32_t rustRwlockWriter = (1U << 30) - 1;
+
+static bool rustRwlockAcquire(Function &method, const DICompositeType *inner, bool write) {
+  if (method.isDeclaration() || !method.hasLocalLinkage() || !method.getReturnType()->isVoidTy() ||
+      method.arg_size() != 2 || !method.hasStructRetAttr() || !method.getArg(1)->getType()->isPointerTy()) return false;
+  // The read helper blocks until ownership. The write fast path is inlined, and
+  // only the normal return of the enclosing method also covers contended writers
+  for (Instruction &instruction : method.getEntryBlock()) {
+    auto *call = dyn_cast<CallInst>(&instruction);
+    const auto *target = call ? call->getCalledFunction() : nullptr;
+    if (!target || target->isDeclaration() || call->arg_empty() || call->getArgOperand(0) != method.getArg(1)) continue;
+    if (!write && call->arg_size() == 1 && rustRwlockFutex(target->getSubprogram(), inner, "read")) return true;
+    if (!write || call->arg_size() != 5 || !target->getSubprogram() ||
+        target->getSubprogram()->getName() != "atomic_compare_exchange_weak<u32>" ||
+        !constantEquals(call->getArgOperand(1), 0) || !constantEquals(call->getArgOperand(2), rustRwlockWriter) ||
+        !constantEquals(call->getArgOperand(3), 2) || !constantEquals(call->getArgOperand(4), 0)) continue;
+    for (auto *loc = call->getDebugLoc().get(); loc; loc = loc->getInlinedAt())
+      if (rustRwlockFutex(loc->getScope()->getSubprogram(), inner, "write")) return true;
+  }
+  return false;
+}
+
+static AtomicRMWInst *rustRwlockRelease(Function &drop, const DICompositeType *inner, bool write) {
+  if (drop.isDeclaration() || !drop.hasLocalLinkage() || drop.arg_size() != 1) return nullptr;
+  AtomicRMWInst *release = nullptr;
+  for (Instruction &instruction : drop.getEntryBlock()) {
+    auto *rmw = dyn_cast<AtomicRMWInst>(&instruction);
+    if (!rmw) continue;
+    if (release || rmw->getOperation() != AtomicRMWInst::Sub || rmw->getOrdering() != AtomicOrdering::Release ||
+        rmw->getSyncScopeID() != SyncScope::System || !rmw->getValOperand()->getType()->isIntegerTy(32) ||
+        !constantEquals(rmw->getValOperand(), write ? rustRwlockWriter : 1)) return nullptr;
+    for (auto *loc = rmw->getDebugLoc().get(); loc; loc = loc->getInlinedAt())
+      if (rustRwlockFutex(loc->getScope()->getSubprogram(), inner, write ? "write_unlock" : "read_unlock"))
+        release = rmw;
+    if (!release) return nullptr;
+  }
+  return release;
+}
+
+static void observeRustRwlocks(Module &module, const ObserverConfig &config, ObserverEmitter &emitter) {
+  if (config.focusedLines || config.atomicOnly) return;
+  CallBase *scope = nullptr;
+  const DICompositeType *lock = nullptr;
+  // A single directly borrowed local supplies an authored location for the shared
+  // drop bodies. The trace must also match each event to this live borrow's address
+  for (Function &function : module) {
+    const auto *sub = function.getSubprogram();
+    if (!sub || !sub->getName().starts_with("scope<") || !rustStdFile(sub->getFile(), "library/std/src/thread/scoped.rs"))
+      continue;
+    // Source-installed sysroots use real paths without the commit in the filename
+    if (!sub->getUnit() || !sub->getUnit()->getProducer().contains(rustCompilerCommit.take_front(9))) return;
+    for (User *user : function.users()) {
+      auto *call = dyn_cast<CallBase>(user);
+      if (!call || call->getCalledFunction() != &function || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) ||
+          !call->getDebugLoc() || !config.sourceMatches(call->getDebugLoc()->getFile())) continue;
+      DenseMap<const Value *, const DIType *> locals;
+      collectLocalDITypes(*call->getFunction(), locals);
+      const auto *type = scopedRustLockType(*call, locals, "&std::sync::poison::rwlock::RwLock<");
+      if (!type) continue;
+      if (scope) return;
+      scope = call;
+      lock = type;
+    }
+  }
+  const auto *inner = lock ? rustRwlockBackend(*lock) : nullptr;
+  if (!inner || lock->getTemplateParams().size() != 1) return;
+
+  struct Mode {
+    SmallVector<std::pair<CallBase *, Instruction *>, 4> acquisitions;
+    AtomicRMWInst *release = nullptr;
+    bool complete() const { return release ? !acquisitions.empty() : acquisitions.empty(); }
+  } read, write;
+  for (Function &function : module) {
+    const auto *sub = function.getSubprogram();
+    if (!sub || !rustStdFile(sub->getFile(), "library/std/src/sync/poison/rwlock.rs") ||
+        sub->getRawTemplateParams() != lock->getRawTemplateParams()) continue;
+    StringRef name = sub->getName();
+    // Unobserved changes in guard mode or a second acquisition protocol could
+    // otherwise pair a successful call with a different guard's release
+    if (name.starts_with("downgrade<") || name.starts_with("try_read<") || name.starts_with("try_write<")) return;
+    if (sub->getScope() == lock && (name.starts_with("read<") || name.starts_with("write<"))) {
+      const bool exclusive = name.starts_with("write<");
+      if (!rustRwlockAcquire(function, inner, exclusive)) return;
+      for (User *user : function.users()) {
+        auto *call = dyn_cast<CallBase>(user);
+        if (!call || call->getCalledFunction() != &function || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) ||
+            call->arg_size() != 2 || !call->getArgOperand(1)->getType()->isPointerTy() ||
+            call->isMustTailCall() || !call->getDebugLoc() || !config.sourceMatches(call->getDebugLoc()->getFile())) return;
+        (exclusive ? write : read).acquisitions.emplace_back(call, nullptr);
+      }
+    } else if (name.starts_with("drop<") && sub->getType()) {
+      auto types = sub->getType()->getTypeArray();
+      const auto *ref = types.size() == 2 ? dyn_cast_or_null<DIDerivedType>(types[1]) : nullptr;
+      const auto *guard = ref ? dyn_cast_or_null<DICompositeType>(ref->getBaseType()) : nullptr;
+      if (!guard || guard->getScope() != lock->getScope()) return;
+      const bool exclusive = guard->getName().starts_with("RwLockWriteGuard<");
+      if (!exclusive && !guard->getName().starts_with("RwLockReadGuard<")) return;
+      auto &release = (exclusive ? write : read).release;
+      if (release) return;
+      release = rustRwlockRelease(function, inner, exclusive);
+      if (!release) return;
+    }
+  }
+  if ((!read.release && !write.release) || !read.complete() || !write.complete()) return;
+  // Prepare every normal edge before publishing any part of the protocol
+  auto *end = afterNormalReturn(scope);
+  if (!end) return;
+  for (Mode *mode : {&read, &write}) for (auto &[call, after] : mode->acquisitions) {
+    after = afterNormalReturn(call);
+    if (!after) return;
+  }
+  const auto &location = *scope->getDebugLoc().get();
+  syncMarker(scope, scope->getArgOperand(0), "borrow-begin", location, emitter);
+  syncMarker(end, scope->getArgOperand(0), "borrow-end", location, emitter);
+  for (const Mode *mode : {&read, &write}) {
+    if (!mode->release) continue;
+    // PoisonError also owns a live guard. An unwind before the method returns
+    // never supplies one, so no event belongs on the exceptional edge
+    for (const auto &[call, after] : mode->acquisitions)
+      syncMarker(after, call->getArgOperand(1), mode == &write ? "write" : "read", *call->getDebugLoc(), emitter);
+    syncMarker(mode->release, mode->release->getPointerOperand(), "unlock", location, emitter);
+  }
 }

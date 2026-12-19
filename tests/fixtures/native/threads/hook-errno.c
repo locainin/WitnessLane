@@ -73,6 +73,7 @@ static int check_hooks(void) {
     int barrier = 0;
     CHECK_ERRNO(__wl_rust_barrier_arrive("rust-wait", &barrier, 1));
     CHECK_ERRNO(__wl_rust_barrier_leave("rust-wait", &barrier, -1));
+    CHECK_ERRNO(__wl_pthread_sync("sync-address", &barrier));
     CHECK_ERRNO(witness_heap_allocate("site", 1, 1, 1));
     CHECK_ERRNO(witness_heap_allocate("site", 0, 1, 1));
     CHECK_ERRNO(witness_heap_free_attempt("site", 1, 1, 1, 0, WITNESS_FREE_ATTEMPT));

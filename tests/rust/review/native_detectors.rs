@@ -417,6 +417,21 @@ fn rust_barrier_rounds() {
 
 #[test]
 #[ignore = "requires the qualified local nightly and Clang"]
+fn synchronized_accesses() {
+    for fixture in ["initialize.c", "readers.c", "readers.rs"] {
+        let trace = ordered_recording(&format!("tests/fixtures/native/mixed/{fixture}"));
+        let events = trace["timeline"]["events"].as_array().expect("events");
+        assert!(
+            events.iter().any(|event| event["siteId"]
+                .as_str()
+                .is_some_and(|site| site.contains("-sync-"))),
+            "{fixture} did not record synchronization"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
 fn scoped_mutex_borrow() {
     let trace = ordered_recording("tests/fixtures/native/mixed/scoped-mutex.rs");
     let markers: Vec<_> = trace["timeline"]["events"]

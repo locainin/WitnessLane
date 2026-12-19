@@ -232,7 +232,8 @@ bool supportedPthreadCall(const CallBase &call, const Function &target, StringRe
   if ((!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call.hasOperandBundles() ||
       call.getCallingConv() != CallingConv::C || target.getCallingConv() != CallingConv::C ||
       call.getFunctionType()->isVarArg() || call.getFunctionType() != target.getFunctionType() ||
-      !call.getType()->isIntegerTy(32) || call.arg_size() != (name == "pthread_mutex_init" ? 2U : 1U)) return false;
+      !call.getType()->isIntegerTy(32) ||
+      call.arg_size() != (name == "pthread_mutex_init" || name == "pthread_once" ? 2U : 1U)) return false;
   for (unsigned index = 0; index < call.arg_size(); ++index)
     if (!pthreadPointerArgClean(call, index)) return false;
   return true;

@@ -189,6 +189,18 @@ describe("Thread registration and registry order", () => {
   interface Record { kind: string; tid: string; seq: string; site: string; value: string }
 
   const inlineFixtures: { [name: string]: string } = {
+    "replaced-lock.c": `#define _XOPEN_SOURCE 700
+#include "witness.h"
+#include <pthread.h>
+int __wrap_pthread_rwlock_rdlock(pthread_rwlock_t *lock) { (void)lock; return 0; }
+int main(void) {
+    pthread_rwlock_t lock = PTHREAD_RWLOCK_INITIALIZER;
+    witness_event(WITNESS_THREAD_START, "main", 0, 0);
+    __wl_pthread_sync("replaced", &lock);
+    witness_event(WITNESS_THREAD_END, "main", 0, 0);
+    return 0;
+}
+`,
     "guards.c": `#include "witness-generic.h"
 #include <stdint.h>
 extern void __wl_record_memory(uint32_t, uint32_t, uint32_t, uint64_t, uint64_t);
@@ -247,6 +259,12 @@ int main(void) { if (atexit(late_callback)) return 1; witness_event(WITNESS_THRE
     } finally { rmSync(work, { recursive: true, force: true }); }
   }
 
+  test("An interposed read lock cannot supply a handoff", () => {
+    const events = runFixture("replaced-lock.c", ["-Wl,--wrap=pthread_rwlock_rdlock"]);
+    expect(events.some(({ kind }) => kind === "threadstart")).toBe(true);
+    expect(events.some(({ site }) => site === "replaced")).toBe(false);
+  }, 30_000);
+
   test("Nested guards, first probes, errno, record limits, and loss reporting -O2", () => {
     const guards = runFixture("guards.c");
     expect(guards.filter(({ kind }) => kind === "threadstart")).toHaveLength(1);
@@ -269,6 +287,7 @@ int main(void) { if (atexit(late_callback)) return 1; witness_event(WITNESS_THRE
 
     const hooks = runFixture("hook-errno.c", ["-Dsyscall=mock_syscall", "-Dpthread_key_delete=mock_pthread_key_delete",
       "native/generic/locks.c", "native/generic/lock-threads.c", "native/generic/lock-barriers.c"]);
+    expect(hooks.filter(({ site }) => site === "sync-address")).toMatchObject([{ kind: "pointervalue" }]);
     expect(hooks.filter(({ site }) => site === "rust-wait")).toMatchObject([
       { kind: "barrierarrive", barrier: { participants: "1", status: null } },
       { kind: "barrierleave", barrier: { participants: null, status: "-1" } },

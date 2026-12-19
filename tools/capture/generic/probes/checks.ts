@@ -162,9 +162,15 @@ function rustCheck(node: SyntaxNode, state: Planning): void {
   const operands = assertionOperands(node, state.text);
   if (!operands) return;
   const id = mark(node, state, "equality check");
+  const tokens = assertionTree(node)!.children;
   for (const { start, end } of operands) {
-    state.edits.push({ start, end: start, text: "__witnesslane_check::Value::new(&( ", order: -2 });
-    state.edits.push({ start: end, end, text: ` ), c"${id}")`, order: 2 });
+    // Rust assigns a parenthesized call's debug span to the opening parenthesis.
+    // Borrow a bare call directly, retaining grouping for compound expressions
+    const parts = tokens.filter((part) => part.startIndex >= start && part.endIndex <= end);
+    const call = parts.length === 2 && parts[0]?.type === "identifier" &&
+      parts[1]?.type === "token_tree" && parts[1].text.startsWith("(");
+    state.edits.push({ start, end: start, text: `__witnesslane_check::Value::new(&${call ? "" : "( "}`, order: -2 });
+    state.edits.push({ start: end, end, text: `${call ? "" : " )"}, c"${id}")`, order: 2 });
   }
 }
 

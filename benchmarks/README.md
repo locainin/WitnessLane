@@ -145,6 +145,8 @@ Of the 174 use-after-free runs, 165 had at least one access where the compiler c
 
 We ran a separate [test of three workers](../tests/native/qualification/waits-matrix.test.ts) with both C and Rust entry points, three trials per mode. WitnessLane reported all six closed cycles. In six open chains it recorded two waits per run and reported no cycle. Both modes reached the same three-second deadline. The six normal completions also produced no cycle alarm. The open chains had incomplete verdicts and the normal completions had no wait snapshot. These 18 checks are separate from the benchmark totals.
 
+A separate [condition-wait regression](../tests/fixtures/native/mutex/sleeping-waiter.c) exposed a limit of the pinned build. One thread sleeps in `pthread_cond_wait` while two others deadlock on the released mutex and a second mutex. With a two-second deadline, `1d9d009` retained a snapshot but withheld a verdict in all three trials. The corrected build at `9e81557` reported the cycle in all three trials. This C-only regression is outside the mixed-language benchmark totals.
+
 WitnessLane assessed all 117 runs of the 39 condition-variable controls. It checked 8,067 access pairs and reported no false positives. We verified 366 waits across 85 runs. In the other 32 runs, the condition was already satisfied.
 
 TSan flagged six controls using atomic fences on every run. Helgrind flagged 77 race controls on all three runs, including 20 files using an atomic readiness mask. Its 153 unresolved runs had race reports outside the scoring criteria. Memcheck warned about the requested size in six failed allocation runs.

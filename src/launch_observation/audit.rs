@@ -238,15 +238,28 @@ pub(super) fn startup(
 // After preinit, any further open invalidates the snapshot, including loads later closed
 pub(super) fn finished(bytes: &[u8], pid: u32, count: usize) -> Result<(), Error> {
     let attempted = header(bytes)?;
-    if attempted <= count {
+    if attempted < count {
         return Err(bad());
+    }
+    // Immediate exits can skip the loader's shutdown callback even with exit code zero
+    let missing_end = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the program exited without a final loader record",
+        )
+    };
+    if attempted == count {
+        return Err(missing_end());
     }
     let mut open = HashSet::new();
     let mut main = None;
     for index in 0..attempted {
         let (record, kind, length) = record(bytes, index, pid)?;
-        if (index >= count && kind == 2) || (kind == 6) != (index + 1 == attempted) {
+        if (index >= count && kind == 2) || (kind == 6 && index + 1 != attempted) {
             return Err(bad());
+        }
+        if index + 1 == attempted && kind != 6 {
+            return Err(missing_end());
         }
         let cookie = u64_at(record, 8);
         let base = u64_at(record, 16);

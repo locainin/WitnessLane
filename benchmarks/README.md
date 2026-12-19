@@ -148,7 +148,28 @@ We tested WitnessLane at [commit `1d9d00960765f19a921142893a0a45daf13ace7b`][rev
 
 To list the programs without compiling them, run `python3 benchmarks/main.py --tool wl --suite synthetic --list` from the repository root with Python 3.11 or later. Replace `synthetic` with `examples` or `holdout` for the other sets.
 
-We ran [main.py](main.py) three times for each suite, passing the release binary via `--cli` with `--no-tsan --deadline 4`. Use `--tool wl` for WitnessLane alone. The specialist comparisons require the toolchains described above. The [compiler settings](runner/compiler.py) specify the expected layout for Clang, Rust nightly, the TSan standard library and Deloxide. The repository excludes these binaries and build caches.
+**Try Memcheck on a safe program**
+
+On Linux x86-64, put Bun, Clang, rustup and Valgrind on `PATH`. Run these commands from the repository root. The [runner](runner/compiler.py) uses rustup to find the same Rust nightly for every specialist, including Valgrind's unsanitized builds.
+
+```sh
+bun install --frozen-lockfile
+rustup toolchain install nightly-2026-08-01 --profile minimal
+valgrind --tool=memcheck /bin/true
+python3 benchmarks/main.py --tool memcheck --filter copied_value_control.c
+```
+
+The `/bin/true` check lets Valgrind load any missing debug symbols before the timed run, which disables network lookups. If Valgrind reports a startup redirection error, install the matching glibc debug symbols and repeat the check.
+
+The last command should print `memcheck CLEAN` and exit with status 0. Change `.c` to `.rs` to start the same example in Rust.
+
+**Other tools**
+
+- **Helgrind** comes with Valgrind. Try `--tool helgrind --filter data-race/ordered_race_control.c`.
+- **ASan and TSan** need Clang's sanitizer runtimes. For TSan, install `rust-src` with `rustup component add rust-src --toolchain nightly-2026-08-01`, then run `wl setup` with Clang 23.1.5 and `llvm-symbolizer` on `PATH`. The runner reads the instrumented standard library from the same user cache.
+- **Deloxide** needs the [1.1.0 source package](https://static.crates.io/crates/deloxide/deloxide-1.1.0.crate). Extract it with `tar -xzf deloxide-1.1.0.crate`. In the extracted directory, run `cargo +nightly-2026-08-01 build --locked` and `export DELOXIDE_DIR="$PWD"`, then return to the repository root.
+
+We ran [main.py](main.py) three times for each suite, passing the WitnessLane release binary via `--cli` with `--no-tsan --deadline 4`. Use `--tool wl` for WitnessLane alone.
 
 For one comparison, use `--against memcheck` or `--against helgrind`. With Helgrind, use `--filter "Data race"` or `--filter "Invalid mutex operation"` to reproduce the two rows separately.
 

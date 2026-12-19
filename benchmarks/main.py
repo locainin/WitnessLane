@@ -8,7 +8,7 @@ from pathlib import Path
 
 from runner.baselines import run_baseline, select
 from runner.cases import ROOT, Case, suite
-from runner.compiler import Tool
+from runner.compiler import Tool, toolchain
 from runner.execution import Result, run
 from runner.experiments import breadth, entry_points, false_negatives, false_positives, paired_alarms
 from runner.report import comparison, summary
@@ -154,17 +154,24 @@ def main() -> int:
     native: list[Result] = []
     try:
         tools, cases = plan(args)
-        if not args.list and PROFILE.is_dir():
+        if not args.list and (PROFILE / "rustup/toolchains").is_dir():
             local_environment()
+        scopes = {tool: scope(tool, cases, study) for tool in tools}
+        if not args.list:
+            # Check both sides before spending a full suite on the first tool
+            for tool, supported in scopes.items():
+                if tool and (supported or (corpus and tool != Tool.DELOXIDE)):
+                    toolchain(tool, PROFILE)
         local = ROOT.parents[1] / "target/debug/wl"
         cli = args.cli or (str(local) if local.is_file() else shutil.which("wl") or "wl")
         companion = bool(args.tsan)
         if None in tools and not args.list:
+            if not shutil.which(cli):
+                parser.error("Install WitnessLane or pass its executable with --cli")
             print(f"WitnessLane executable  {cli}")
         if study:
             print(f"Benchmark {study}  {args.jobs} job(s)")
-        for tool in tools:
-            supported = scope(tool, cases, study)
+        for tool, supported in scopes.items():
             selected = cases if corpus else supported
             name = tool or "WitnessLane"
             describe(tool, cases, supported, corpus)

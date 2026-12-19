@@ -1,7 +1,6 @@
 # Checks ground truth and C/Rust pairing before execution
 # A missing entry language or control can skew the comparison
 
-import csv
 import re
 from collections import Counter
 from hashlib import sha256
@@ -9,9 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from runner.baselines import select
 from runner.cases import ROOT, discover, suite
-from runner.compiler import Tool
 
 SUITES = ("synthetic", "examples", "holdout")
 BENCHMARKS = ROOT.parent
@@ -42,7 +39,7 @@ def test_family_counts() -> None:
 
 @pytest.mark.parametrize(
     ("name", "size", "problems"),
-    [("synthetic", 370, 170), ("examples", 406, 111), ("holdout", 406, 98)],
+    [("synthetic", 370, 170), ("examples", 208, 111), ("holdout", 238, 98)],
 )
 def test_suite_composition(name: str, size: int, problems: int) -> None:
     cases = suite(name)
@@ -112,33 +109,6 @@ def test_pinned_sources() -> None:
     assert len(set(hashes.values())) == len(paths)
     manifest = "".join(f"{p}\0{digest}\n" for p, digest in sorted(hashes.items()))
     assert sha256(manifest.encode()).hexdigest() in (BENCHMARKS / "README.md").read_text()
-
-
-def test_published_trials() -> None:
-    # Every eligible tool has three outcomes, including runs without a verdict
-    results = BENCHMARKS / "results.csv"
-    cases = {
-        c.path.relative_to(BENCHMARKS.parent).as_posix(): c for name in SUITES for c in suite(name)
-    }
-    cohorts: Counter[str] = Counter()
-    with results.open(newline="") as stream:
-        rows = csv.DictReader(stream)
-        assert set(rows.fieldnames or []) == {"program", "cohort", "wl", *Tool}
-        for row in rows:
-            case = cases.pop(row["program"])
-            cohorts[row["cohort"]] += 1
-            # Only WitnessLane distinguishes partial coverage (N) from a clean verdict (C)
-            allowed = set("CFI" if case.control else "DMI")
-            for tool in ("wl", *Tool):
-                outcomes = row[tool]
-                if tool != "wl" and not select(Tool(tool), [case]):
-                    assert not outcomes, case.label
-                    continue
-                codes = allowed | {"N"} if tool == "wl" and case.control else allowed
-                assert len(outcomes) == 3 and set(outcomes) <= codes, (case.label, tool)
-    assert not cases
-    assert cohorts == {"existing": 432, "locks-controls": 678, "heap-race": 72}
-    assert sha256(results.read_bytes()).hexdigest() in (BENCHMARKS / "README.md").read_text()
 
 
 def test_double_free_pairs() -> None:

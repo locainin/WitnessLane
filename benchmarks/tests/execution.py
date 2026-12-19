@@ -51,11 +51,11 @@ def test_separate_suites() -> None:
     examples = invoke("--list", "--suite", "examples")
     assert examples.returncode == 0
     for group in (
-        "wl 406 cases",
-        "asan 150 cases",
-        "tsan 138 cases",
-        "memcheck 150 cases",
-        "helgrind 177 cases",
+        "wl 208 cases",
+        "asan 60 cases",
+        "tsan 30 cases",
+        "memcheck 60 cases",
+        "helgrind 69 cases",
     ):
         assert group in examples.stdout
     assert "data-race/read_write_ffi.c" not in examples.stdout
@@ -65,11 +65,11 @@ def test_separate_suites() -> None:
     holdout = invoke("--list", "--suite", "holdout")
     assert holdout.returncode == 0
     for group in (
-        "wl 406 cases",
-        "asan 144 cases",
-        "tsan 132 cases",
-        "memcheck 144 cases",
-        "helgrind 182 cases",
+        "wl 238 cases",
+        "asan 72 cases",
+        "tsan 36 cases",
+        "memcheck 72 cases",
+        "helgrind 86 cases",
     ):
         assert group in holdout.stdout
 

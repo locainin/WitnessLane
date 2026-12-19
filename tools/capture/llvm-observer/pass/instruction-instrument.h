@@ -769,7 +769,7 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     // Single-thread and compiler-only fences cannot publish between threads
     int order = -1;
     if (auto *fence = dyn_cast<FenceInst>(instruction)) {
-      if (fence->getSyncScopeID() == SyncScope::System) order = orderCode(fence->getOrdering());
+      if (fence->getSyncScopeID() == SyncScope::System) order = static_cast<int>(orderCode(fence->getOrdering()));
     } else if (call->getCalledFunction()->getSubprogram()->getName() == "fence" &&
                call->arg_size() == 1 && call->getArgOperand(0)->getType()->isIntegerTy(8)) {
       order = rustOrder(call->getArgOperand(0));

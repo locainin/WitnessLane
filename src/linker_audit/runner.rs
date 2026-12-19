@@ -354,8 +354,9 @@ pub fn run(request: &Request<'_>) -> io::Result<Output> {
         .process_group(0);
     install_sandbox_pre_exec(&mut command, executable_fd, keep_fds, std::process::id());
     let started = Instant::now();
-    let (child, pidfd) = {
-        let bootstrap = identity::Bootstrap::install(&mut command, started, request.deadline)?;
+    let (child, pidfd, ()) = {
+        let bootstrap =
+            identity::Bootstrap::install(&mut command, started, request.deadline, |_| ())?;
         bootstrap.spawn(&mut command, started, request.deadline)?
     };
     collect_auditor_output(

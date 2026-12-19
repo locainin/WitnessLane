@@ -265,3 +265,42 @@ test("Worker builder retains C provider receipts", async () => {
     expect(await Bun.file(built.executable).exists()).toBe(true);
   } finally { await rm(work, { recursive: true, force: true }); }
 }, 120_000);
+
+test("Mixed passes certify independent units but retain a direct peer obligation", async () => {
+  const work = await mkdtemp(join(tmpdir(), "wl-mixed-boundaries-"));
+  try {
+    const tools = compilerTools();
+    const plugin = await cachedPlugin(tools);
+    const profile = join(work, "profile.json");
+    await copyFile(profilePath, profile);
+    const digest = async (path: string) => createHash("sha256").update(await readFile(path)).digest("hex");
+    const rust = join(work, "source.rs");
+    const c = join(work, "source.c");
+    const rustIr = join(work, "rust.ll");
+    const cIr = join(work, "c.ll");
+    await writeFile(rust, '#[unsafe(no_mangle)] pub extern "C" fn identity(n: u32) -> u32 { n }\n');
+    const built = spawnSync(process.env["RUSTC_NIGHTLY"] ?? "rustc", ["--edition=2024", "--crate-type=lib",
+      "--emit=llvm-ir", "-Ccodegen-units=1", "-g", rust, "-o", rustIr], { encoding: "utf8", timeout: 30_000 });
+    expect(built.status, built.stderr).toBe(0);
+    for (const peer of [false, true]) {
+      // The declaration alone introduces no call. Exercising it requires separate linker evidence
+      await writeFile(c, `extern unsigned identity(unsigned); int main(void) { return ${peer ? "identity(0)" : "0"}; }\n`);
+      const compiled = spawnSync(tools.clang, ["-g", "-O0", "-S", "-emit-llvm", c, "-o", cIr], { encoding: "utf8", timeout: 30_000 });
+      expect(compiled.status, compiled.stderr).toBe(0);
+      for (const [language, source, input, other] of [["c", c, cIr, rustIr], ["rust", rust, rustIr, cIr]] as const) {
+        const output = join(work, language + ".inventory");
+        const result = spawnSync(tools.opt, ["-load-pass-plugin", plugin, "-passes=wl-observe", "-verify-each", "-disable-output", input], {
+          encoding: "utf8", timeout: 30_000, env: { ...process.env, WL_OBSERVER_LANGUAGE: language, WL_OBSERVER_SOURCE: source,
+            WL_OBSERVER_MODE: "memory", WL_OBSERVER_INVENTORY: output, WL_PROCESS_MIXED: "1", WL_OBSERVER_PEER_IR: other,
+            WL_PROCESS_SUMMARY: profile, WL_PROCESS_SUMMARY_SHA256: await digest(profile),
+            WL_PROCESS_UNIT_IR_SHA256: await digest(input), WL_PROCESS_PEER_IR_SHA256: await digest(other) },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const inventory = await readFile(output, "utf8");
+        expect(inventory.includes("WL_PROCESS_PROVIDER_BOUNDARIES ")).toBe(!peer);
+        expect(inventory.includes("WL_PROCESS_PEER_OBLIGATION ")).toBe(peer && language === "c");
+        expect(inventory).toContain("WL_PROCESS_PROVIDER_SUMMARY ");
+      }
+    }
+  } finally { await rm(work, { recursive: true, force: true }); }
+}, 120_000);

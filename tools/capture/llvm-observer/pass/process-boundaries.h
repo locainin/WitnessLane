@@ -188,6 +188,12 @@ void markProcessBoundaries(Module &module, const ObserverConfig &config,
       before.CreateCall(checker, {callee});
     }
   }
+  // A paired profile requires explicit marker coverage from both passes. Neither
+  // unresolved library calls nor cross-object bindings can be discharged here
+  if (state.mixedAnalysis && state.mixedAnalysis->closed && !unmarkableProcessBoundary &&
+      state.mixedAnalysis->c.empty() && state.mixedAnalysis->rust.empty() &&
+      state.mixedAnalysis->cPeers.empty() && state.mixedAnalysis->rustPeers.empty())
+    config.inventory() << "WL_PROCESS_PROVIDER_BOUNDARIES {\"version\":1}\n";
   if (!config.mixedProcess && state.singleAnalysis.closed && !unmarkableProcessBoundary && state.obligations.empty())
     config.inventory() << "WL_PROCESS_BOUNDARY_PROFILE {\"version\":1}\n";
   if (!module.getModuleInlineAsm().empty())

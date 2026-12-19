@@ -8,6 +8,7 @@ import { detectorStatus } from "../../../src/core/coverage/detector";
 import { assessLocalWitnessAuthority, assessProcessBoundaryCoverage, processBoundaryCoverageGap, supervisedLaunchClosed } from "../../../src/core/coverage/process-boundary";
 import { recordedHeapQualification } from "../../fixtures/qualification/heap";
 import { closedRaceCoverageGap } from "../../../src/core/race/recorded/coverage";
+import { LaunchReceiptV2Schema } from "../../../src/core/recording/launch-receipt-v2";
 import { readRecording } from "../../../src/core/recording/index";
 import { replay } from "../../../src/core/replay/index";
 import { recordedFindings, reviewRecording, reviewSummary, reviewTimeline } from "../../../src/core/review/recording";
@@ -86,6 +87,13 @@ describe("Process boundary coverage and local witness authority", () => {
     safe.launchReceipt = { version: 2, runId: safe.timeline.runId, pid: safe.timeline.process.nativeId,
       executableSha256: safe.binarySha256!, objects: [executable, interpreter], channelSha256: "f".repeat(64),
       vdso: { sha256: "b".repeat(64), kernel: "6.1.0-test" }, complete: false };
+    // Only a bounded, unique thread history containing the launched process is admissible
+    const pid = safe.launchReceipt.pid;
+    const receipt = (threads: string[]) => ({ ...safe.launchReceipt, taskHistory: { version: 1, producer: "linux-perf", threads } });
+    expect(LaunchReceiptV2Schema.safeParse(receipt([pid])).success).toBe(true);
+    for (const invalid of [[], [pid, pid], ["0", pid], [String(Number(pid) + 1)]]) {
+      expect(LaunchReceiptV2Schema.safeParse(receipt(invalid)).success).toBe(false);
+    }
     const closed = await readRecording(JSON.stringify(safe), "supervised");
     expect(assessProcessBoundaryCoverage(closed.native!.envelope, closed.timeline!)).toEqual({ status: "complete", reasons: [] });
     expect(supervisedLaunchClosed(closed.native!.envelope, closed.timeline!)).toBe(true);

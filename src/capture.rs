@@ -171,6 +171,13 @@ fn capture_source(
     Ok(native.artifact)
 }
 
+fn explain_mixed_coverage(verbose: bool, reason: Option<&str>) {
+    // A symbol from authored code may contain terminal control characters
+    if verbose && let Some(reason) = reason {
+        eprintln!("Mixed compiler proof incomplete: {reason:?}");
+    }
+}
+
 fn capture_plan(
     bridge: &Bridge,
     source: &str,
@@ -206,6 +213,7 @@ fn capture_plan(
         execution,
         observer_artifacts,
     })?;
+    explain_mixed_coverage(verbose, compiled.builder.mixed_coverage_gap.as_deref());
     let tsan_directory = command::create_tsan_directory(directory, profile)?;
     let target_command = command::configure(&command::CommandSpec {
         program: &compiled.program,
@@ -249,6 +257,8 @@ fn capture_plan(
         execution,
         budget: workspace.budget,
         retained_directory: workspace.retained_directory,
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        observe_tasks: compiled.builder.mixed_coverage_gap.is_some(),
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         launch_plan: launch_plan.as_ref(),
     })?;

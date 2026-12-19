@@ -354,6 +354,7 @@ struct MixedUnitReceipt {
     peer_count: usize,
     peer_rows_hash: String,
     summary: MixedReceipt,
+    boundaries: bool,
 }
 
 fn validate_peer_obligation(json: &str, language: &str, peer_count: usize) -> bool {
@@ -421,6 +422,7 @@ fn parse_mixed_unit(
     let mut count = 0;
     let mut peer_count = 0;
     let mut peer_started = false;
+    let mut boundaries = false;
     let mut closed = false;
     let mut summary = None;
     for line in text.split_terminator('\n') {
@@ -449,11 +451,17 @@ fn parse_mixed_unit(
             }
             peer_rows.push_str(line);
             peer_rows.push('\n');
+        } else if line == r#"WL_PROCESS_PROVIDER_BOUNDARIES {"version":1}"# {
+            if boundaries || count > 0 || peer_count > 0 {
+                return Err(invalid());
+            }
+            boundaries = true;
+            closed = true;
         } else if let Some(json) = line.strip_prefix("WL_PROCESS_PROVIDER_SUMMARY ") {
             let parsed = parse_mixed_summary(json, digest, count).ok_or_else(invalid)?;
             summary = Some(MixedReceipt::Closed(parsed));
         } else if let Some(json) = line.strip_prefix("WL_PROCESS_PROVIDER_INCOMPLETE ") {
-            if count > 0 || peer_count > 0 {
+            if boundaries || count > 0 || peer_count > 0 {
                 return Err(invalid());
             }
             let reason = valid_incomplete(json, digest, 2).ok_or_else(invalid)?;
@@ -476,11 +484,15 @@ fn parse_mixed_unit(
         peer_count,
         peer_rows_hash: format!("{:x}", Sha256::digest(peer_rows.as_bytes())),
         summary: summary.ok_or_else(invalid)?,
+        boundaries,
     })
 }
 
-// Check both compiler passes together before the target is linked
-pub fn validate_mixed(outputs: &[(String, String)], sources: [&str; 2]) -> io::Result<()> {
+// Only expose the first coverage gap after both compiler passes agree
+pub fn validate_mixed(
+    outputs: &[(String, String)],
+    sources: [&str; 2],
+) -> io::Result<Option<String>> {
     let invalid = || io::Error::other("Invalid mixed process provider receipt");
     if outputs.len() != 2 || outputs[0].0 != "c" || outputs[1].0 != "rust" {
         return Err(invalid());
@@ -498,9 +510,14 @@ pub fn validate_mixed(outputs: &[(String, String)], sources: [&str; 2]) -> io::R
             {
                 return Err(invalid());
             }
-            Ok(())
+            Ok(Some(c_reason.clone()))
         }
         (MixedReceipt::Closed(c_summary), MixedReceipt::Closed(rust_summary)) => {
+            if (c.boundaries || rust.boundaries)
+                && c.count + rust.count + c.peer_count + rust.peer_count != 0
+            {
+                return Err(invalid());
+            }
             if c.count + rust.count > 4096
                 || c.peer_count + rust.peer_count > 4096
                 || [c_summary, rust_summary].iter().any(|summary| {
@@ -516,7 +533,7 @@ pub fn validate_mixed(outputs: &[(String, String)], sources: [&str; 2]) -> io::R
             {
                 return Err(invalid());
             }
-            Ok(())
+            Ok(None)
         }
         _ => Err(invalid()),
     }

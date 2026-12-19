@@ -373,6 +373,7 @@ impl Builder<'_> {
         self.link_audit = None;
         self.launch_link = None;
         self.runtime_effects_outputs.clear();
+        self.mixed_coverage_gap = None;
         // Peer IR proofs still compare real paths and cannot use logical paths yet
         if self.research_debug_paths && has_c && has_rust {
             return Err(io::Error::other(
@@ -432,7 +433,8 @@ impl Builder<'_> {
         }
         self.verify_compiler_inputs(&compiler_units, rust_mutex_driver.as_ref())?;
         if let Some(units) = &mixed_units {
-            process_provider::validate_mixed(&outputs, [&units.c.source, &units.rust.source])?;
+            self.mixed_coverage_gap =
+                process_provider::validate_mixed(&outputs, [&units.c.source, &units.rust.source])?;
         }
         let (metadata, audit) = self.prepare_link_inputs(&crate_name, &outputs)?;
         self.verify_auxiliary()?;

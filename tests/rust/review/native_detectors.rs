@@ -266,3 +266,41 @@ fn captures_deadlock_after_main_pthread_exit() {
         "expected zombie leader task in snapshot"
     );
 }
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn explains_mixed_coverage() {
+    // A normal exit cannot replace missing evidence about the two source units
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/mixed/object.rs",
+            "--no-tsan",
+            "--no-open",
+            "--verbose",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("run mixed control");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
+        .expect("parse recording");
+    if let Some(history) = trace["launchReceipt"]["taskHistory"].as_object() {
+        assert_eq!(history["producer"], "linux-perf");
+        assert_eq!(
+            history["threads"][0],
+            trace["timeline"]["process"]["nativeId"]
+        );
+        assert!(review.contains("0 WitnessLane finding(s)"), "{review}");
+    } else {
+        assert!(review.contains("findings withheld"), "{review}");
+    }
+    assert_eq!(
+        review.matches("Mixed compiler proof incomplete: ").count(),
+        1,
+        "{review}"
+    );
+    assert!(review.contains("missing nounwind"), "{review}");
+}

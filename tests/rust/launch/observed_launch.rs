@@ -380,6 +380,8 @@ fn process_session_emits_owned_receipt() {
     let run_id = *uuid::Uuid::new_v4().as_bytes();
     let session = launch_process::prepare(&mut command, run_id, fixture.objects)
         .expect("prepare observation");
+    // A plain launch must not request per-CPU perf resources without a mixed coverage gap
+    assert!(!session.observe_tasks);
     let mut child = command.spawn().expect("spawn target");
     let pidfd = pin_fixture(&child);
     let receiver = session

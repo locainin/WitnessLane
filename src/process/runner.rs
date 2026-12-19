@@ -415,8 +415,12 @@ pub(super) fn run_inner(
     ensure_waitable_children()?;
     prepare_command_stdio(command, input)?;
     let started = Instant::now();
-    let (child, pidfd) = {
-        let bootstrap = identity::Bootstrap::install(command, started, limits.deadline)?;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let observe = super::tasks::observer(launch.as_ref().is_some_and(|plan| plan.observe_tasks));
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let observe = |_: &std::os::fd::OwnedFd| ();
+    let (child, pidfd, monitor) = {
+        let bootstrap = identity::Bootstrap::install(command, started, limits.deadline, observe)?;
         bootstrap.spawn(command, started, limits.deadline)?
     };
     let mut job = Job::new(child, pidfd);
@@ -490,6 +494,12 @@ pub(super) fn run_inner(
         },
         &mut output,
     )?;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Some(monitor) = monitor {
+        monitor.record(&mut output);
+    }
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let () = monitor;
     output.elapsed = started.elapsed();
     Ok(output)
 }

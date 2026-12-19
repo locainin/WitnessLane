@@ -20,6 +20,7 @@ const AUDIT_FD: i32 = witnesslane::private::LOADER_AUDIT_FD;
 const CAPACITY: u32 = 1024;
 
 pub struct PreparedLaunch {
+    pub(crate) observe_tasks: bool,
     channel: File,
     control: UnixStream,
     child_fds: (OwnedFd, OwnedFd),
@@ -92,6 +93,7 @@ pub fn prepare(
     // SAFETY: the callback uses only async-signal-safe operations before exec
     unsafe { command.pre_exec(configure) };
     Ok(PreparedLaunch {
+        observe_tasks: false,
         channel,
         control,
         child_fds: (child_audit, child_control),
@@ -110,6 +112,7 @@ impl PreparedLaunch {
     ) -> io::Result<Receiver<io::Result<Receipt>>> {
         let subject = Subject::from_pinned(child.id(), pidfd)?;
         let Self {
+            observe_tasks: _,
             channel,
             mut control,
             child_fds,

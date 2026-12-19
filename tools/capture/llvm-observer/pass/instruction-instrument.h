@@ -591,6 +591,9 @@ Instruction *afterNormalReturn(Instruction *instruction) {
   return insertion;
 }
 
+// Matches WITNESS_POINTER_VALUE in native/recorder/witness.h
+constexpr uint32_t witnessPointerValue = 13;
+
 // These markers share the normal event pipe. They never replace a lock or a callback
 static void syncMarker(Instruction *point, Value *address, StringRef operation, const DILocation &location,
                        ObserverEmitter &emitter) {
@@ -609,7 +612,7 @@ static void syncMarker(Instruction *point, Value *address, StringRef operation, 
   }
   auto event = module->getOrInsertFunction("witness_event", builder.getVoidTy(), builder.getInt32Ty(),
     builder.getPtrTy(), builder.getInt64Ty(), builder.getInt64Ty());
-  builder.CreateCall(event, {builder.getInt32(13), site, builder.CreatePtrToInt(address, builder.getInt64Ty()),
+  builder.CreateCall(event, {builder.getInt32(witnessPointerValue), site, builder.CreatePtrToInt(address, builder.getInt64Ty()),
     builder.getInt64(0)});
 }
 
@@ -682,7 +685,7 @@ static void observeMutexBorrow(CallBase &call, uint64_t offset, const DILocation
     IRBuilder<> builder(point);
     auto *site = builder.CreateGlobalString("g-r-mutex-borrow-" + std::to_string(id));
     // WITNESS_POINTER_VALUE carries the borrowed address without inventing a lock operation
-    builder.CreateCall(event, {builder.getInt32(13), site, address, builder.getInt64(0)});
+    builder.CreateCall(event, {builder.getInt32(witnessPointerValue), site, address, builder.getInt64(0)});
   };
   mark(&call, "begin");
   mark(after, "end");
@@ -720,12 +723,15 @@ static void observeRustBarriers(Module &module, const ObserverConfig &config, Ob
     for (User *user : wait.users()) {
       auto *call = dyn_cast<CallBase>(user);
       const auto *location = call ? call->getDebugLoc().get() : nullptr;
-      if (!call || call->getCalledFunction() != &wait || !location || !config.sourceMatches(location->getFile()) ||
-          (!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call->isMustTailCall() ||
+      if (!call || !location || !config.sourceMatches(location->getFile())) {
+        emitter.skip(wait, 0, 0, "rust-barrier-wait", "unsupported-operation");
+        continue;
+      }
+      if (call->getCalledFunction() != &wait || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call->isMustTailCall() ||
           !offset || call->arg_size() != 1 || !call->getArgOperand(0)->getType()->isPointerTy() ||
           call->getParamAlign(0).valueOrOne() < Align(8) || !call->getType()->isIntegerTy(1) ||
           !call->hasRetAttr(Attribute::ZExt)) {
-        emitter.skip(wait, 0, 0, "rust-barrier-wait", "unsupported-operation");
+        emitter.skip(*call->getFunction(), location->getLine(), location->getColumn(), "rust-barrier-wait", "unsupported-operation");
         continue;
       }
       auto *after = afterNormalReturn(call);

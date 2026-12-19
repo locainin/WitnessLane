@@ -100,8 +100,10 @@ function validateAtomicRmw(event: TraceEvent): void {
   const old = BigInt(event.value);
   const operand = BigInt(operation.operand);
   const result = BigInt(operation.result);
-  if (old >= limit || operand >= limit || result >= limit ||
-      result !== (operation.operation === "exchange" ? operand : (old + operand) % limit)) {
+  const expected = operation.operation === "exchange" ? operand
+    : operation.operation === "fetch-or" ? (old | operand)
+    : (old + operand) % limit;
+  if (old >= limit || operand >= limit || result >= limit || result !== expected) {
     reject("Invalid atomic read-modify-write result");
   }
 }

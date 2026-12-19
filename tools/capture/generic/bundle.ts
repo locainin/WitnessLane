@@ -31,7 +31,7 @@ export async function genericBundle(adapted: GenericResult, runId: string, submi
     { expectedParticipants: null, inferBarrierRelations: false, compilerSites: compilerSitesById });
   timeline.instrumentation = { ...timeline.instrumentation, name: compilerInventory ? "compiler-native-probes" : "syntax-native-probes", version: "1" };
   const memorySites = siteMap.filter((site) => ["scalar read", "scalar write", "atomic read", "atomic write", "atomic compare-exchange",
-    "atomic exchange", "atomic fetch-add"].includes(site.label)).length;
+    "atomic exchange", "atomic fetch-add", "atomic fetch-or"].includes(site.label)).length;
   timeline.coverage.memory = {
     status: timeline.supervisor.completeness === "complete" ? "enabled" : "incomplete",
     instrumentedSites: memorySites,

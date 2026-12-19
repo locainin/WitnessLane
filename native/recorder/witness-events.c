@@ -280,7 +280,7 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
     const char *rmw_operation = NULL;
     if (rmw) {
         rmw_order = order_name(rmw->order);
-        rmw_operation = rmw->operation == 0 ? "exchange" : rmw->operation == 1 ? "fetch-add" : NULL;
+        rmw_operation = rmw->operation == 0 ? "exchange" : rmw->operation == 1 ? "fetch-add" : rmw->operation == 2 ? "fetch-or" : NULL;
         if (!rmw_order || !rmw_operation) {
             atomic_fetch_add_explicit(&witness_events_dropped, 1, memory_order_relaxed);
             return 0;

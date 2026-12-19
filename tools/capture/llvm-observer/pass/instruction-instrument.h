@@ -829,7 +829,7 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
   Value *value = rustStore ? operand : call;
   if (call->arg_size() != expectedArgs || !call->getArgOperand(0)->getType()->isPointerTy() ||
       !value || (!value->getType()->isIntegerTy() && !value->getType()->isPointerTy()) ||
-      (rustRmw && operand->getType() != value->getType()) || (rustPointer && rustMethod == "fetch_add")) {
+      (rustRmw && operand->getType() != value->getType()) || (rustPointer && rustMethod != "swap")) {
     emitter.skip(function, location->getLine(), location->getColumn(), rustRmw ? "atomic-rmw" : rustLoad ? "load" : "store", "unsupported-operation");
     return;
   }
@@ -858,7 +858,8 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
   }
   IRBuilder<> after(insertion);
   const bool exchange = rustMethod == "swap";
-  const StringRef rmwOperationName = exchange ? "exchange" : "fetch-add";
+  const bool bitwiseOr = rustMethod == "fetch_or";
+  const StringRef rmwOperationName = exchange ? "exchange" : bitwiseOr ? "fetch-or" : "fetch-add";
   unsigned id = emitter.site(rustRmw ? "atomicrmw" : rustLoad ? "valueread" : "valuewrite", function,
     location->getLine(), location->getColumn(), -1, true, false, bits / 8, orderName(orderCodeValue), "",
     rustRmw ? rmwOperationName : "", false, "", "", 0, call->getArgOperand(0));
@@ -867,9 +868,9 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
   if (rustRmw) {
     auto *old = after.CreateFreeze(call);
     auto *argument = after.CreateFreeze(operand);
-    auto *result = exchange ? argument : after.CreateAdd(old, argument);
+    auto *result = exchange ? argument : bitwiseOr ? after.CreateOr(old, argument) : after.CreateAdd(old, argument);
     after.CreateCall(hooks.rmw, {ConstantInt::get(u32, id), ConstantInt::get(u32, bits / 8),
-      ConstantInt::get(u32, exchange ? 0 : 1), extend(argument), extend(old), extend(result),
+      ConstantInt::get(u32, exchange ? 0 : bitwiseOr ? 2 : 1), extend(argument), extend(old), extend(result),
       address, ConstantInt::get(u32, orderCodeValue)});
   } else {
     after.CreateCall(hooks.memory, {ConstantInt::get(u32, rustLoad ? 4 : 5), ConstantInt::get(u32, id),
@@ -912,8 +913,8 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   const bool rustCompare = rustAtomic && (rustMethod == "compare_exchange" || rustMethod == "compare_exchange_weak");
   const bool rustLoad = rustAtomic && rustMethod == "load";
   const bool rustStore = rustAtomic && rustMethod == "store";
-  const bool rustRmw = rustAtomic && (rustMethod == "swap" || rustMethod == "fetch_add");
-  const bool rustUnknownRmw = rustAtomic && rustMethod.starts_with("fetch_") && rustMethod != "fetch_add";
+  const bool rustRmw = rustAtomic && (rustMethod == "swap" || rustMethod == "fetch_add" || rustMethod == "fetch_or");
+  const bool rustUnknownRmw = rustAtomic && rustMethod.starts_with("fetch_") && rustMethod != "fetch_add" && rustMethod != "fetch_or";
   const bool fenceOperation = isa<FenceInst>(instruction) ||
     (call && config.isRust && rustFenceCall(*call));
   const bool compareOperation = isa<AtomicCmpXchgInst>(instruction) || rustCompare;
@@ -1006,7 +1007,8 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   } else if (auto *rmw = dyn_cast<AtomicRMWInst>(instruction)) {
     const bool exchange = rmw->getOperation() == AtomicRMWInst::Xchg;
     const bool add = rmw->getOperation() == AtomicRMWInst::Add;
-    if ((!exchange && !add) || rmw->getSyncScopeID() != SyncScope::System ||
+    const bool bitwiseOr = rmw->getOperation() == AtomicRMWInst::Or;
+    if ((!exchange && !add && !bitwiseOr) || rmw->getSyncScopeID() != SyncScope::System ||
         (!rmw->getValOperand()->getType()->isIntegerTy() &&
          !(exchange && rmw->getValOperand()->getType()->isPointerTy()))) {
       emitter.skip(function, location->getLine(), location->getColumn(), "atomic-rmw", "unsupported-operation");
@@ -1028,15 +1030,15 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     }
     IRBuilder<> after(insertion);
     unsigned id = emitter.site("atomicrmw", function, location->getLine(), location->getColumn(), -1, true,
-      rmw->isVolatile(), bits / 8, toIRString(rmw->getOrdering()), "", exchange ? "exchange" : "fetch-add",
+      rmw->isVolatile(), bits / 8, toIRString(rmw->getOrdering()), "", exchange ? "exchange" : bitwiseOr ? "fetch-or" : "fetch-add",
       false, "", "", 0, rmw->getPointerOperand());
     auto *operand = after.CreateFreeze(rmw->getValOperand());
     auto *observed = after.CreateFreeze(rmw);
-    auto *result = exchange ? operand : after.CreateAdd(observed, operand);
+    auto *result = exchange ? operand : bitwiseOr ? after.CreateOr(observed, operand) : after.CreateAdd(observed, operand);
     auto extend = [&](Value *input) { return atomicValue(after, input, u64); };
     auto *recordAddress = after.CreatePtrToInt(after.CreateFreeze(rmw->getPointerOperand()), u64);
     after.CreateCall(hooks.rmw, {ConstantInt::get(u32, id), ConstantInt::get(u32, bits / 8),
-      ConstantInt::get(u32, exchange ? 0 : 1), extend(operand), extend(observed), extend(result),
+      ConstantInt::get(u32, exchange ? 0 : bitwiseOr ? 2 : 1), extend(operand), extend(observed), extend(result),
       recordAddress, ConstantInt::get(u32, orderCode(rmw->getOrdering()))});
     recordObservedGlobalAtomic(module, rmw->getPointerOperand(), bits / 8, observedGlobals);
     if (rmw->getValOperand()->getType()->isPointerTy())

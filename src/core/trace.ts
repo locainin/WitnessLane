@@ -47,7 +47,7 @@ export const CompareExchangePayloadSchema = z.strictObject({
   failureOrder: z.enum(["relaxed", "acquire", "seq-cst"]),
 });
 export const AtomicRmwPayloadSchema = z.strictObject({
-  operation: z.enum(["exchange", "fetch-add"]),
+  operation: z.enum(["exchange", "fetch-add", "fetch-or"]),
   operand: decimal,
   result: decimal,
   order: z.enum(["relaxed", "acquire", "release", "acq-rel", "seq-cst"]),

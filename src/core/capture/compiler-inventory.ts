@@ -89,7 +89,7 @@ const CompilerSiteSchema = z.union([
     order: z.enum(["monotonic", "acquire", "release", "acq_rel", "seq_cst"]),
     failureOrder: z.enum(["monotonic", "acquire", "seq_cst"]) }),
   z.strictObject({ ...memorySite, kind: z.literal("atomicrmw"), atomic: z.literal(true),
-    operation: z.enum(["exchange", "fetch-add"]), order: z.enum(["monotonic", "acquire", "release", "acq_rel", "seq_cst"]) }),
+    operation: z.enum(["exchange", "fetch-add", "fetch-or"]), order: z.enum(["monotonic", "acquire", "release", "acq_rel", "seq_cst"]) }),
 ]);
 const SkippedCompilerSiteSchema = z.strictObject({ language, functionName: z.string().min(1).max(512),
   line: z.number().int().nonnegative(), column: z.number().int().nonnegative(),

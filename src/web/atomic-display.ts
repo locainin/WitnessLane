@@ -14,7 +14,8 @@ export function compareExchangeLabel(event: TraceEvent): string {
 export function atomicRmwLabel(event: TraceEvent): string {
   const operation = event.rmw;
   if (!operation) return "Atomic update";
-  return `${operation.operation === "exchange" ? "Exchange" : "Fetch-add"} · observed ${event.value ?? "unknown"} · operand ${operation.operand} · wrote ${operation.result}`;
+  const name = operation.operation === "exchange" ? "Exchange" : operation.operation === "fetch-or" ? "Fetch-or" : "Fetch-add";
+  return `${name} · observed ${event.value ?? "unknown"} · operand ${operation.operand} · wrote ${operation.result}`;
 }
 
 export function accessSummary(event: TraceEvent): string {

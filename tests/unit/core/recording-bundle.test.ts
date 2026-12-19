@@ -87,6 +87,19 @@ describe("Native compiler and detector envelope validation", () => {
     rmw.result = "17";
     await expect(validateRecording(JSON.stringify({ ...bundle, compilerObserver, compilerInventory }))).rejects.toThrow("Invalid atomic read-modify-write result");
     rmw.result = "16";
+    // Bitwise fetch-or validates old | operand and rejects arithmetic mismatches
+    site.label = "atomic fetch-or";
+    bundle.timeline.instrumentation.siteMapHash = await sha256(canonicalSiteMap(bundle.timeline.siteMap));
+    const orRmw = { operation: "fetch-or", operand: "3", result: "7", order: "acq-rel" };
+    Object.assign(ev, { value: "5", rmw: orRmw });
+    const orInventory = { sites: [{ ...compilerInventory.sites[0]!, operation: "fetch-or" }], skipped: [] };
+    await expect(validateRecording(JSON.stringify({ ...bundle, compilerObserver, compilerInventory: orInventory }))).resolves.toBeDefined();
+    orRmw.result = "8";
+    await expect(validateRecording(JSON.stringify({ ...bundle, compilerObserver, compilerInventory: orInventory }))).rejects.toThrow("Invalid atomic read-modify-write result");
+    // Restore fetch-add fixture for observer provenance and missing-site checks
+    site.label = "atomic fetch-add";
+    bundle.timeline.instrumentation.siteMapHash = await sha256(canonicalSiteMap(bundle.timeline.siteMap));
+    Object.assign(ev, { value: "7", rmw });
     await expect(validateRecording(JSON.stringify({ ...bundle, compilerObserver: { ...compilerObserver, passSha256: "0".repeat(64) }, compilerInventory }))).rejects.toThrow("Invalid compiler observer provenance");
     await expect(validateRecording(JSON.stringify({ ...bundle, compilerObserver, compilerInventory: { sites: [], skipped: [] } }))).rejects.toThrow("Compiler site is missing from inventory");
   });

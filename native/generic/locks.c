@@ -12,6 +12,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -36,6 +37,7 @@ struct lock_entry {
     _Atomic uint64_t handoff_owner;
     _Atomic uint64_t handoff_sequence;
     int is_default_normal;
+    int is_private_special;
     int destroyed;
 };
 
@@ -482,6 +484,8 @@ retry:
                                       .references = 1U, .handoff_supported = handoff ? 1U : 0U,
                                       .handoff_owner = 0, .handoff_sequence = 0,
                                       .is_default_normal = handoff ? 1 : 0,
+                                      .is_private_special = !strcmp(mode, "pthread-recursive") ||
+                                                            !strcmp(mode, "pthread-errorcheck"),
                                       .destroyed = 0 };
         *link = entry;
         // Static initializers become visible at their first observed operation
@@ -1170,22 +1174,41 @@ struct wait_handoff {
     uint64_t token;
 };
 
-static struct wait_handoff begin_wait(enum wait_call call, const pthread_mutex_t *mutex) {
+static struct wait_handoff begin_wait(enum wait_call call, const pthread_mutex_t *mutex,
+                                      clockid_t clock, const struct timespec *deadline) {
     const char *site = "wl-wrap-mutex-unlock";
     // Pin the existing generation without creating ownership for an unseen lock
     struct lock_entry *entry = peek_lock(mutex, sizeof(*mutex), site, 0);
     if (!entry) return (struct wait_handoff){0};
-    witness_locks_flush_held();
-    int emitted;
-    if (qualified_wait(call) && atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed) &&
-        atomic_load_explicit(&entry->handoff_owner, memory_order_relaxed) == witness_thread_id() &&
-        held_lock_pop(mutex, entry->id, &emitted) && emitted) {
-        uint64_t token = begin_handoff(entry, site);
-        if (token) {
-            atomic_store_explicit(&entry->handoff_owner, 0, memory_order_relaxed);
-            return (struct wait_handoff){entry, token};
-        }
+    if (!qualified_wait(call)) goto unsupported;
+
+    // glibc rejects these arguments before touching the mutex. Leave the
+    // held stack and sequence intact and let libc return the actual error
+    if ((call == CLOCK_WAIT && clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) ||
+        (deadline && (deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000L))) {
+        release_lock_entry(entry);
+        return (struct wait_handoff){0};
     }
+
+    witness_locks_flush_held();
+    int tracked = atomic_load_explicit(&entry->handoff_supported, memory_order_relaxed);
+    if (!entry->is_private_special &&
+        (!tracked || atomic_load_explicit(&entry->handoff_owner, memory_order_relaxed) != witness_thread_id())) goto unsupported;
+    int emitted;
+    if (!held_lock_pop(mutex, entry->id, &emitted) || !emitted) goto unsupported;
+
+    uint64_t token = 0;
+    if (tracked) {
+        token = begin_handoff(entry, site);
+        if (!token) goto unsupported;
+    } else {
+        // Error-checking and recursive mutexes carry depth but no ordering tokens
+        witness_lock_release(entry->id, mutex, entry->size, site);
+    }
+    atomic_store_explicit(&entry->handoff_owner, 0, memory_order_relaxed);
+    return (struct wait_handoff){entry, token};
+
+unsupported:
     invalidate_handoff(entry, site);
     release_lock_entry(entry);
     return (struct wait_handoff){0};
@@ -1195,18 +1218,29 @@ static void wait_reacquired(void *argument) {
     struct wait_handoff *wait = argument;
     struct lock_entry *entry = wait->entry;
     if (!entry) return;
-    finish_handoff(entry, "wl-wrap-mutex-unlock", wait->token, 0);
+    int saved_errno = errno;
+    wl_mutex_wrap_depth++;
+    if (wait->token) finish_handoff(entry, "wl-wrap-mutex-unlock", wait->token, 0);
+    else witness_lock_released(entry->id, entry->address, entry->size, "wl-wrap-mutex-unlock");
     // Report the request only on return so a sleeping waiter cannot form a
     // spurious cycle. The current predecessor includes all intervening owners
     record("lock-request", "wl-wrap-mutex-lock", entry->id, entry->address, entry->size, 0, NULL);
     mutex_acquired(entry, "wl-wrap-mutex-lock");
     release_lock_entry(entry);
+    wl_mutex_wrap_depth--;
+    errno = saved_errno;
 }
 
 static int condition_wait(enum wait_call call, pthread_cond_t *cond, pthread_mutex_t *mutex,
                           clockid_t clock, const struct timespec *deadline) {
     struct wait_handoff wait = {0};
-    if (!wl_mutex_wrap_depth && witness_recording_allowed()) wait = begin_wait(call, mutex);
+    int saved_errno = errno;
+    if (!wl_mutex_wrap_depth && witness_recording_allowed()) {
+        wl_mutex_wrap_depth++;
+        wait = begin_wait(call, mutex, clock, deadline);
+        wl_mutex_wrap_depth--;
+    }
+    errno = saved_errno;
     int result;
     // libc reacquires the mutex before deferred cancellation runs user cleanup
     pthread_cleanup_push(wait_reacquired, &wait);
@@ -1217,9 +1251,12 @@ static int condition_wait(enum wait_call call, pthread_cond_t *cond, pthread_mut
     if (result == 0 || result == ETIMEDOUT) wait_reacquired(&wait);
     else if (wait.entry) {
         // Other failures do not prove a release or a subsequent acquisition
+        wl_mutex_wrap_depth++;
         invalidate_handoff(wait.entry, "wl-wrap-mutex-unlock");
         release_lock_entry(wait.entry);
+        wl_mutex_wrap_depth--;
     }
+    errno = saved_errno;
     return result;
 }
 

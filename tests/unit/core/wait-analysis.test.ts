@@ -73,6 +73,23 @@ describe("Wait analysis & cycles", () => {
     }
   });
 
+  test("A sleeping condition waiter cannot hide a later owner", () => {
+    const sample = evidence();
+    const rows = sample.probes.trimEnd().split("\n").map((line) => JSON.parse(line));
+    rows[0].handoff = "normal-private-v1";
+    rows[2].predecessorToken = "1";
+    // Thread 103 is still inside the wait when 101 and 102 deadlock
+    const waiter = { ...rows[1], tid: "103" };
+    rows.splice(1, 0, { ...waiter, seq: "1" },
+      { ...waiter, seq: "2", kind: "lock-acquired", predecessorToken: "0" },
+      { ...waiter, seq: "3", kind: "lock-release-start", releaseToken: "1" });
+    sample.probes = rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
+    expect(analyzeNativeWait(sample, sites)?.edges.map((edge) => edge.ownerTid)).toEqual([102, 101]);
+    // A conflicting predecessor cannot establish a change of ownership
+    editProbe(sample, 5, { predecessorToken: "2" });
+    expect(analyzeNativeWait(sample, sites)).toBeNull();
+  });
+
   test("Detects mixed mutex and thread-join wait cycle and rejects completed/returned joins", () => {
     const joinFutex = "202 0x4000 0x89 0x2 0x0 0x0 0xffffffff 0x0 0x0";
     const mutexFutex = "202 0x1000 0x80 0x2 0x0 0x0 0x0 0x0 0x0";

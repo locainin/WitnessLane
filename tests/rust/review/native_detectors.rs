@@ -304,3 +304,55 @@ fn explains_mixed_coverage() {
     );
     assert!(review.contains("missing nounwind"), "{review}");
 }
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn guarded_callback() {
+    // Both threads hold the same static Rust mutex, even when C updates the value
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/mixed/control.rs",
+            "--no-tsan",
+            "--no-open",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("record guarded callback");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
+        .expect("parse recording");
+    assert_eq!(trace["output"]["stdout"], "final=11\n");
+    assert!(review.contains("Data race: incomplete"), "{review}");
+    assert!(!review.contains("Data race: finding"), "{review}");
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn mixed_operations() {
+    // A partial process proof must preserve the observed work without issuing a clean verdict
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/heap/c-to-rust-calloc.c",
+            "--no-tsan",
+            "--no-open",
+            "--verbose",
+        ])
+        .env_remove("WL_HEAP_FAULT")
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("record mixed allocation");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    assert!(review.contains("Double free: incomplete"), "{review}");
+    if review.contains("findings withheld") {
+        assert!(review.contains("Recorded scope only"), "{review}");
+    } else {
+        assert!(review.contains("Both C and Rust executed."), "{review}");
+        assert!(!review.contains("results withheld"), "{review}");
+    }
+    assert!(!review.contains("no-counterexample"), "{review}");
+}

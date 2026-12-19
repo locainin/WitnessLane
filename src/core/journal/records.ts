@@ -390,3 +390,29 @@ export function parseNativeObservations(raw: string | NativeJournalChannel, site
   const decoded = typeof raw === "string" ? decodeNativeJournal(raw, sites, false) : decodeNativeChannel(raw, sites, false);
   return decoded.status === "valid" ? inspectNativeObservations(decoded.records, visit) : null;
 }
+
+// Count recorded blocking requests only when the journal resolves every operation.
+// A completed history does not substitute for a stopped-state wait sample
+export function completedLockRequests(journal: NativeJournal): number {
+  if (journal.status !== "valid") return 0;
+  let requests = 0;
+  const attempts = new Set<string>();
+  const observations = createNativeObservations();
+  for (const item of journal.records) {
+    if (!observations.observe(item)) return 0;
+    if (item.kind === "lock-request") requests++;
+    // The parser has already matched each result to its thread, site and lock.
+    // EBUSY resolves a try-lock without creating a blocking wait
+    if (item.kind === "lock-try-request") attempts.add(identity(Number(item.pid), item.tid));
+    if (item.kind === "lock-acquired") attempts.delete(identity(Number(item.pid), item.tid));
+    if (item.kind === "lock-failed" && (item.status !== "16" || !attempts.delete(identity(Number(item.pid), item.tid)))) return 0;
+    if (item.kind === "lock-destroy-failed" || item.kind === "lock-release-failed") return 0;
+  }
+  const state = observations.view();
+  if (!requests || !state || state.uncertainReleases.size) return 0;
+  for (const thread of state.threads.values()) {
+    if (thread.pending || thread.release || thread.pendingJoins.length) return 0;
+  }
+  for (const lock of state.locks.values()) if (lock.owner || lock.depth) return 0;
+  return requests;
+}

@@ -4,11 +4,12 @@
 
 import type { WaitSamplingFailure } from "../wait/native/analysis";
 import { reviewWaitReportCycles, type MutexCustodyFailure } from "../mutex/native/custody";
-import { decodeNativeChannel, type NativeJournal } from "../journal/records";
+import { completedLockRequests, decodeNativeChannel, type NativeJournal } from "../journal/records";
 import { compilerSkippedSiteId, isPthreadOperation, isRustAllocatorOperation, isRustIndirectCall, isRustMutexOperation, type SkippedCompilerSite } from "../capture/compiler-inventory";
 import { heapChecks } from "../heap/recorded/checks";
 import { moduleCoverage, type ModuleCoverageGap } from "../coverage/module";
 import { describeProcessBoundaryCoverage, evidenceAuthority } from "../authority";
+import { recordedBuildCoversUnits } from "../recording/build-receipt";
 import { cPreflightQualified } from "../coverage/c-preflight";
 import { assessRetainedNativeWaitSample, type NativeRecordingBundle } from "../recording/native";
 import { analyzeRecordedDataRaces } from "../race/recorded/analyze";
@@ -90,6 +91,15 @@ function skippedCoverage(trace: ValidatedTrace, skipped: readonly SourceSkip[], 
   const sourceSiteIds = [...(first ? [first] : []), ...skipped.filter((site) => site !== first)]
     .map(({ siteId }) => siteId).filter((id) => sites.has(id)).slice(0, 3);
   return { first, reason, sourceSiteIds };
+}
+
+// A site in the inventory only proves instrumentation. Require executed, source-mapped sites
+function mixedSitesExecuted(trace: ValidatedTrace): boolean {
+  const executed = new Set(trace.orderedEvents.map(({ siteId }) => siteId));
+  const languages = new Set(trace.bundle.siteMap.filter((site) =>
+    site.original?.sourceId === "original" && site.sourceId === site.language && executed.has(site.id))
+    .map(({ language }) => language));
+  return languages.has("c") && languages.has("rust");
 }
 
 export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeRecordingBundle | undefined,
@@ -209,6 +219,15 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
   // Admit positive findings solely through the canonical authority table
   const diagnostics: ReturnType<typeof finding>[] = [];
   const coverageGaps = { moduleGap: !!resolvedModuleGap };
+  // A missing whole-process profile must not erase work on the retained events.
+  // Restrict the diagnostic to supervised, complete observations of both source units
+  const observedMixed = authority.tier === "closed" && (authority.processComplete ||
+    (processAssessment.reasons.length === 1 && processAssessment.reasons[0] === "missing-profile")) &&
+    !preflightGap && !gaps.length &&
+    evidence?.observationProfile === "observe" && !evidence.captureOptions?.focus &&
+    evidence.buildReceipt && recordedBuildCoversUnits(evidence.buildReceipt, ["c", "rust"]) &&
+    trace.bundle.supervisor.termination === "exited" && trace.bundle.supervisor.code === "0" &&
+    mixedSitesExecuted(trace);
   const trustedProcess = (id: CheckId, outcome: Outcome): Outcome => {
     const admission = authority.admits(id, coverageGaps);
     if (!processGap) {
@@ -218,6 +237,16 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
         }
         return { ...unavailable("incomplete", outcome.reason ?? "Coverage gap prevents authoritative admission."),
           ...(outcome.sourceSiteIds ? { sourceSiteIds: outcome.sourceSiteIds } : {}) };
+      }
+      // Keep detector status intact. A finished lock history describes activity
+      // even when the target never blocked long enough for a wait sample
+      if (observedMixed && !evidenceIncomplete && outcome.status === "incomplete" &&
+          (outcome.evaluatedOccurrences > 0 || (id === "data-race" && race.disjointAccesses))) {
+        return { ...outcome, reason: `Both C and Rust executed. ${outcome.reason}` };
+      }
+      if (observedMixed && !evidenceIncomplete && id === "mutex-deadlock" && outcome.status === "not-run" && decoded) {
+        const requests = completedLockRequests(decoded);
+        if (requests) return { ...outcome, reason: `Both C and Rust executed. Completed lock requests: ${requests}. ${outcome.reason}` };
       }
       return outcome;
     }
@@ -233,7 +262,9 @@ export function recordedSystemChecks(trace: ValidatedTrace, evidence: NativeReco
     if (evidence && outcome.findings.length && admission === "process-unproved") {
       for (const item of outcome.findings) diagnostics.push({ ...item, qualification: "process-unproved" as const });
     }
-    const diagnostic = !outcome.findings.length && outcome.evaluatedOccurrences === 0 ? outcome.reason : null;
+    const observed = observedMixed && !outcome.findings.length && outcome.evaluatedOccurrences > 0
+      ? `Recorded scope only (${outcome.evaluatedOccurrences} evaluated). Both C and Rust executed. No whole-process verdict.` : null;
+    const diagnostic = observed ?? (!outcome.findings.length && outcome.evaluatedOccurrences === 0 ? outcome.reason : null);
     return { ...unavailable("incomplete", `${processGap}${diagnostic ? ` Unqualified diagnostic: ${diagnostic}` : ""}`),
       ...(outcome.sourceSiteIds ? { sourceSiteIds: outcome.sourceSiteIds } : {}) };
   };

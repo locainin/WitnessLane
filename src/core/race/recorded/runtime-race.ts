@@ -7,11 +7,11 @@ import { journalReplayOrders, nativeAccessEvidence } from "../../evidence/native
 import { onlyScopeStackDrops } from "../../authority";
 import { clockPrecedes } from "../native/coherence";
 import type { NativeRaceFinding } from "../native/model";
-import { forEachRacePair, racePairOverlap } from "../native/pairs";
+import { forEachAddressOverlap, forEachRacePair, racePairOverlap } from "../native/pairs";
 import type { NativeRecordingBundle } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
-import { buildRuntimeGraph, computePrefixCutoffNs } from "./runtime/clock-graph";
-import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges } from "./runtime/sync-edges";
+import { addEdge, buildRuntimeGraph, computeClocks, computePrefixCutoffNs } from "./runtime/clock-graph";
+import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges, possibleRustHandoffs } from "./runtime/sync-edges";
 import { runAtomicSyncFixpoint } from "./runtime/atomic-sync";
 import { collectRuntimeAccesses } from "./runtime/storage-access";
 
@@ -20,6 +20,8 @@ const MAX_FINDINGS = 1024;
 export interface RuntimeRaceResult {
   readonly findings: readonly NativeRaceFinding[];
   readonly evaluatedPairs: number;
+  readonly uncertainPairs?: number;
+  readonly disjointAccesses?: number;
   readonly reason: string;
 }
 
@@ -90,7 +92,15 @@ export function analyzeRuntimeDataRaces(
     return { findings: [], evaluatedPairs: 0, reason: "Unified runtime vector-clock analysis found no conflicting pairs." };
   }
 
+  // Keep storage lifetimes and atomic inference on the proven graph. Only the final
+  // conflict check asks whether a possible handoff could order the two accesses
+  const handoffs = possibleRustHandoffs(journal.records, graph);
+  for (const [from, to] of handoffs) addEdge(graph.edges, from, to);
+  const possible = handoffs.length ? computeClocks(graph.nodes, graph.threadIndex, graph.edges) : null;
+  if (handoffs.length && !possible) return null;
+
   const findings: NativeRaceFinding[] = [];
+  let uncertainPairs = 0;
   const seenSitePairs = new Set<string>();
   let evaluatedPairs = 0;
   const completed = forEachRacePair(accesses, (left, right) => {
@@ -98,8 +108,17 @@ export function analyzeRuntimeDataRaces(
     const second = left.id < right.id ? right : left;
     const firstClock = clocks.get(first.id)!;
     const secondClock = clocks.get(second.id)!;
+    const ordered = clockPrecedes(firstClock, secondClock) || clockPrecedes(secondClock, firstClock);
+    if (!ordered && possible) {
+      const a = possible.get(first.id)!;
+      const b = possible.get(second.id)!;
+      if (clockPrecedes(a, b) || clockPrecedes(b, a)) {
+        uncertainPairs++;
+        return true;
+      }
+    }
     evaluatedPairs++;
-    if (clockPrecedes(firstClock, secondClock) || clockPrecedes(secondClock, firstClock)) return true;
+    if (ordered) return true;
     const pairKey = first.site <= second.site ? `${first.site}|${second.site}` : `${second.site}|${first.site}`;
     if (seenSitePairs.has(pairKey)) return true;
     const range = racePairOverlap(first, second);
@@ -124,14 +143,24 @@ export function analyzeRuntimeDataRaces(
   // Never report a clean/zero-finding result when the scanner hit its candidate or work budget
   if (!completed && findings.length === 0) return null;
 
+  // A zero candidate count can mean different allocation generations or unrelated
+  // byte ranges. Only a complete scan ignoring storage identities establishes the latter
+  const disjoint = completed && !eventsPrefixTruncated && !evaluatedPairs && !uncertainPairs &&
+    accesses.some((access) => access.thread !== accesses[0]!.thread) &&
+    accesses.some((access) => access.mode !== "read" && access.atomicity === "non-atomic") &&
+    forEachAddressOverlap(accesses, () => false);
+
   findings.sort((a, b) => (a.firstEventId < b.firstEventId ? -1 : a.firstEventId > b.firstEventId ? 1 :
     a.secondEventId < b.secondEventId ? -1 : a.secondEventId > b.secondEventId ? 1 : 0));
 
   return {
     findings,
     evaluatedPairs,
+    uncertainPairs,
+    ...(disjoint ? { disjointAccesses: accesses.length } : {}),
     reason: findings.length
       ? "Unified runtime vector-clock race analysis proved an unordered conflicting access pair."
+      : uncertainPairs ? "A Rust mutex may have remained live between observations at the same address. Ordering across that gap is unknown."
       : "Unified runtime vector-clock race analysis evaluated observed accesses without finding an unordered conflict.",
   };
 }

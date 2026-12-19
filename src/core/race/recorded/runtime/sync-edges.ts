@@ -237,6 +237,44 @@ export function addMutexSyncEdges(
   return true;
 }
 
+// An idle Rust observation ends before the next request, even when the mutex lives on
+// Reuse of its storage is also possible, so these edges can only challenge a race witness
+export function possibleRustHandoffs(records: readonly NativeObservation[], graph: RuntimeGraph) {
+  const edges: [string, string][] = [];
+  const active = new Map<string, { range: string; release?: string; completed?: boolean }>();
+  const idle = new Map<string, string>();
+  for (const [index, record] of records.entries()) {
+    if (record.pid !== graph.pid || !("lockId" in record)) continue;
+    const node = graph.journalNodeIds.get(index);
+    if (!node) continue;
+    const range = `${record.address}:${record.size}`;
+    if (record.kind === "lock-created") {
+      if (record.mode === "rust-std-mutex") active.set(record.lockId, { range });
+      else idle.delete(range);
+      continue;
+    }
+    const lock = active.get(record.lockId);
+    if (!lock || lock.range !== range || record.status !== "0") continue;
+    if (record.kind === "lock-acquired") {
+      const predecessor = idle.get(range);
+      if (predecessor) edges.push([predecessor, node]);
+      idle.delete(range);
+    } else if (record.kind === "lock-release-start" && record.unowned !== "1") {
+      lock.release = node;
+      lock.completed = false;
+    } else if (record.kind === "lock-released") {
+      lock.completed = true;
+    } else if (record.kind === "lock-observation-end") {
+      if (lock.release && lock.completed) idle.set(range, lock.release);
+      active.delete(record.lockId);
+    } else if (record.kind === "lock-destroyed") {
+      active.delete(record.lockId);
+      idle.delete(range);
+    }
+  }
+  return edges;
+}
+
 export function addBarrierSyncEdges(
   trace: ValidatedTrace,
   channels: RawCaptureChannels,

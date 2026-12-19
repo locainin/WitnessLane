@@ -58,9 +58,10 @@ describe("Mixed race admission", () => {
     expect(serial.rawChannels?.tsan).toBeUndefined();
     const recording = await readRecording(JSON.stringify(serial));
     if (!recording.timeline || !recording.native) throw new Error("Expected native evidence");
-    expect(analyzeRecordedDataRaces(recording.timeline, recording.native.envelope)).toMatchObject({
-      status: "incomplete", evaluatedOccurrences: 0, findings: [],
-    });
+    // A joined pair is still evaluated even when whole-program coverage is incomplete
+    const review = analyzeRecordedDataRaces(recording.timeline, recording.native.envelope);
+    expect(review).toMatchObject({ status: "incomplete", findings: [] });
+    expect(review.evaluatedOccurrences).toBeGreaterThan(0);
     const candidate = recordedNativeRaceModelCandidate(recording.timeline, recording.native.envelope);
     if (!candidate || "coverageGap" in candidate) throw new Error("Expected candidate race model");
     expect(analyzeNativeRaces(candidate.input)).toMatchObject({ status: "no-witness", evaluatedPairs: 1, findings: [] });
@@ -216,6 +217,9 @@ describe("Mixed race ordering", () => {
       return path?.some((step) => step.kind === "mutex-handoff") ? [[first, second] as const] : [];
     }));
     expect(pairs.length).toBeGreaterThan(0);
-    expect(analyzeRecordedDataRaces(timeline, envelope)).toMatchObject({ status: "incomplete", findings: [], evaluatedOccurrences: 0 });
+    // The runtime must account for the independently identified cross-language pairs
+    const review = analyzeRecordedDataRaces(timeline, envelope);
+    expect(review).toMatchObject({ status: "incomplete", findings: [] });
+    expect(review.evaluatedOccurrences).toBeGreaterThanOrEqual(pairs.length);
   }, 120_000);
 });

@@ -35,6 +35,7 @@ def report(tool: Tool, kind: str = "", location: str = "", file: str = "source.c
         ("Use after free", "InvalidWrite", "0 bytes inside a block of size 4 free'd"),
         ("Double free", "InvalidFree", "0 bytes inside a block of size 8 free'd"),
         ("Invalid free", "InvalidFree", "0 bytes after a block of size 8 alloc'd"),
+        ("Invalid free", "InvalidFree", "on thread 1's stack"),
         ("Data race", "Race", ""),
     ],
 )
@@ -71,6 +72,20 @@ def test_other_alarm() -> None:
     assert classify(Tool.HELGRIND, case, 0, log) == Outcome.OTHER_REPORT
     race = Case(Path("entry.rs"), "Data race", False)
     assert classify(Tool.HELGRIND, race, 0, log) == Outcome.INCONCLUSIVE
+
+
+def test_stack_free_requires_sample_frame_and_location() -> None:
+    case = Case(Path("entry.c"), "Invalid free", False)
+    stack = "on thread 2's stack"
+    for location, file in [
+        (stack, "library.c"),
+        ("not stack'd, malloc'd or (recently) free'd", "source.c"),
+    ]:
+        log = report(Tool.MEMCHECK, "InvalidFree", location, file)
+        assert classify(Tool.MEMCHECK, case, 0, log) == Outcome.INCONCLUSIVE
+    duplicate = Case(case.path, "Double free", False)
+    log = report(Tool.MEMCHECK, "InvalidFree", stack)
+    assert classify(Tool.MEMCHECK, duplicate, 0, log) == Outcome.INCONCLUSIVE
 
 
 def test_access_site() -> None:

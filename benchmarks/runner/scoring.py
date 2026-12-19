@@ -33,13 +33,22 @@ ROW = re.compile(
 )
 
 
-def score_native(case: Case, output: str) -> Outcome:
+def exited_zero(output: str) -> bool | None:
+    """Return the native target's exit result, or None for a missing or ambiguous record."""
     # The companion runs a separate execution and may have its own review error
+    native = output.partition("Native recording:")[0]
+    records = [line for line in native.splitlines() if line.startswith("Recording ready: target ")]
+    if len(records) != 1:
+        return None
+    return records[0] == "Recording ready: target exited with status 0"
+
+
+def score_native(case: Case, output: str) -> Outcome:
     native = output.partition("Native recording:")[0]
     lines = native.splitlines()
     summaries = [match for line in lines if (match := SUMMARY.fullmatch(line))]
-    recordings = [line for line in lines if line.startswith("Recording ready: target ")]
-    if len(summaries) != 1 or len(recordings) != 1 or "Recording incomplete:" in native:
+    completed = exited_zero(native)
+    if len(summaries) != 1 or completed is None or "Recording incomplete:" in native:
         return Outcome.INCONCLUSIVE
 
     # Require all six distinct rows so a truncated review cannot hide a false alarm
@@ -86,7 +95,7 @@ def score_native(case: Case, output: str) -> Outcome:
     if rows[case.family] == "finding":
         return Outcome.DETECTED
     if (
-        recordings[0] != "Recording ready: target exited with status 0"
+        not completed
         or "Automatic review: capture evidence is incomplete." in native
         or "results withheld" in native
         or "process-unproved diagnostic(s)" in native

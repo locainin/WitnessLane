@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .cases import Case
 from .ffi import crosses_boundary
-from .scoring import TSAN_WARNINGS, Outcome, score_native, score_tsan
+from .scoring import TSAN_WARNINGS, Outcome, exited_zero, score_native, score_tsan
 
 
 @dataclass(frozen=True)
@@ -17,6 +17,7 @@ class Result:
     tsan: Outcome | None
     detail: str = ""
     ffi: bool = False
+    exited_zero: bool = False
 
 
 def command(case: Case, cli: str, deadline: int, tsan: bool) -> list[str]:
@@ -53,6 +54,14 @@ def explain(case: Case, lines: list[str]) -> str:
         count = re.search(r"Recorded scope only \((\d+) evaluated\)", detail)
         if count:
             return f"{count[1]} evaluated in recorded C/Rust events only. {reason}".strip()
+        # Keep evidence about completed locks and ordered accesses even without a verdict
+        activity = detail.removeprefix("    Both C and Rust executed. ")
+        if activity.startswith(
+            ("Completed lock requests:", "Qualified synchronization paths ordered ")
+        ):
+            return activity
+        if line == "  Use after free: incomplete, 0 evaluated, 0 finding(s)":
+            return f"No heap access evaluated. {reason}".strip()
         if ", 0 access pairs evaluated," in line:
             # The analyzer explains which synchronization or lifetime proof was unavailable
             return f"No access pairs evaluated. {detail.strip()}".strip()
@@ -98,4 +107,5 @@ def run(case: Case, cli: str, deadline: int, tsan: bool) -> Result:
         details.append(f"Unverified FFI call (review returned {native})")
         if native != Outcome.INCONCLUSIVE:
             native = Outcome.ERROR
-    return Result(case, native, companion, " | ".join(details), ffi)
+    # A successful CLI invocation may have recorded a timeout or a failed target
+    return Result(case, native, companion, " | ".join(details), ffi, exited_zero(output) is True)

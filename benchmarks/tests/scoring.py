@@ -69,6 +69,19 @@ def test_matching_family() -> None:
     assert score_native(RACE, other) == Outcome.MISSED
 
 
+def test_target_exit() -> None:
+    from runner.scoring import exited_zero
+
+    assert exited_zero(review(SKIP)) is True
+    assert exited_zero(review().replace("status 0", "status 7")) is False
+    assert exited_zero(review().replace(READY, "Recording ready: target timeout")) is False
+    # Companion success and duplicated target records cannot establish a native exit
+    assert exited_zero(COMPANION) is None
+    assert exited_zero(review() + READY) is None
+    assert exited_zero(review() + "Native recording:\n" + READY) is True
+    assert score_native(CONTROL, review() + READY) == Outcome.INCONCLUSIVE
+
+
 def test_confirmed_cycle() -> None:
     case = Case(Path("cycle.c"), "Mutex deadlock", False)
     output = review().replace(READY, "Recording ready: target timeout")

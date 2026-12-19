@@ -70,12 +70,15 @@ def family_of(tool: Tool, error: ET.Element, family: str) -> str | None:
         frame.text in ("source.c", "source.rs") for frame in error.findall("stack[1]/frame/file")
     ):
         return None
-    # Memcheck uses InvalidFree for both cases. Require the allocator's block history
+    # Memcheck uses InvalidFree for both cases. Require a specific address description
     address = error.findtext("auxwhat", "")
     if kind == "InvalidFree":
         if re.search(r" is 0 bytes inside a block of size [\d,]+ free'd$", address):
             return "Double free"
-        if address.endswith(" alloc'd"):
+        # A stack buffer has no allocation history, even when it shares a heap cleanup path
+        if address.endswith(" alloc'd") or re.fullmatch(
+            r"Address 0x[\da-fA-F]+ is on thread \d+'s stack", address
+        ):
             return "Invalid free"
     if (
         kind in ("InvalidRead", "InvalidWrite")

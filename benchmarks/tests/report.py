@@ -24,6 +24,26 @@ def test_denominators() -> None:
     assert "TSan companion 1 0 0 1 0 1 0 0 1 0 0" in lines
 
 
+def test_control_completion() -> None:
+    # A finished program can leave the target check without a qualifying event
+    def control(name: str, score: Outcome, exited: bool) -> Result:
+        case = Case(Path(name), "Use after free", True)
+        return Result(case, score, None, ffi=True, exited_zero=exited)
+
+    results = [
+        control("borrow.c", Outcome.NO_ALARM, True),
+        control("opaque.rs", Outcome.INCONCLUSIVE, True),
+        control("timeout.rs", Outcome.INCONCLUSIVE, False),
+        control("flagged.c", Outcome.FALSE_POSITIVE, True),
+        Result(Case(Path("failed.rs"), "Use after free", True), Outcome.ERROR, None),
+        Result(Case(Path("faulty.c"), "Use after free", False), Outcome.DETECTED, None),
+    ]
+    line = "WitnessLane controls  3/5 exited successfully, 2/5 assessed, 1 alarm"
+    assert line in summary(results)
+    assert "WitnessLane controls" not in summary(results, "memcheck")
+    assert "WitnessLane controls" not in summary(results[-1:])
+
+
 def test_matched_summary() -> None:
     # Pair by identity even when the tools finish in a different order
     hit = Case(Path("race.c"), "Data race", False)

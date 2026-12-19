@@ -51,11 +51,11 @@ def test_separate_suites() -> None:
     examples = invoke("--list", "--suite", "examples")
     assert examples.returncode == 0
     for group in (
-        "wl 370 cases",
-        "asan 126 cases",
-        "tsan 126 cases",
-        "memcheck 126 cases",
-        "helgrind 165 cases",
+        "wl 406 cases",
+        "asan 150 cases",
+        "tsan 138 cases",
+        "memcheck 150 cases",
+        "helgrind 177 cases",
     ):
         assert group in examples.stdout
     assert "data-race/read_write_ffi.c" not in examples.stdout
@@ -65,11 +65,11 @@ def test_separate_suites() -> None:
     holdout = invoke("--list", "--suite", "holdout")
     assert holdout.returncode == 0
     for group in (
-        "wl 370 cases",
-        "asan 120 cases",
-        "tsan 120 cases",
-        "memcheck 120 cases",
-        "helgrind 170 cases",
+        "wl 406 cases",
+        "asan 144 cases",
+        "tsan 132 cases",
+        "memcheck 144 cases",
+        "helgrind 182 cases",
     ):
         assert group in holdout.stdout
 
@@ -95,6 +95,15 @@ def test_cli_failure(tmp_path: Path) -> None:
     assert output.returncode == 1
     assert "compile failed" in output.stdout
     assert "ERROR" in output.stdout
+
+
+def test_unverified_exit(tmp_path: Path) -> None:
+    cli = cli_fixture(
+        tmp_path, "print('Recording ready: target exited with status 0', file=sys.stderr)"
+    )
+    output = invoke("--tool", "wl", "--cli", cli, "--filter", "null_release_control.c")
+    assert output.returncode == 1
+    assert "WitnessLane controls  0/1 exited successfully, 0/1 assessed, 0 alarms" in output.stdout
 
 
 def test_ignore_stdout(tmp_path: Path) -> None:
@@ -142,6 +151,28 @@ def test_missing_loader_record() -> None:
         "  Invalid free: incomplete, results withheld",
     ]
     assert explain(case, lines) == launch
+
+
+def test_control_evidence() -> None:
+    # A general compiler warning must not hide why the requested check lacked evidence
+    warning = "Mixed compiler proof incomplete: missing nounwind"
+    cases = {case.family: case for case in discover() if case.control}
+    wait = [
+        warning,
+        "  Mutex deadlock: not-run, 0 evaluated, 0 finding(s)",
+        "    Both C and Rust executed. Completed lock requests: 4. "
+        "No qualified stopped-state mutex snapshot was retained.",
+    ]
+    assert explain(cases["Mutex deadlock"], wait).startswith("Completed lock requests: 4.")
+    heap = [warning, "  Use after free: incomplete, 0 evaluated, 0 finding(s)"]
+    assert explain(cases["Use after free"], heap).startswith("No heap access evaluated.")
+    race = [
+        warning,
+        "  Data race: incomplete, 2 ordered overlapping address pairs evaluated, 0 finding(s)",
+        "    Both C and Rust executed. Qualified synchronization paths ordered 2 overlapping "
+        "address pairs; shared storage lifetimes and complete synchronization remain unqualified.",
+    ]
+    assert "ordered 2 overlapping address pairs" in explain(cases["Data race"], race)
 
 
 def test_baseline_listing() -> None:

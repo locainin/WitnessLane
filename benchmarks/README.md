@@ -1,24 +1,24 @@
 # WitnessLane on mixed C and Rust programs
 
-We tested [WitnessLane][project] on 1,110 small programs that combine C and Rust. We labeled each program before testing and ran it three times.
+We compared [WitnessLane][project] at [commit `1d9d009`][revision] with five specialist tools on **1,182 small mixed C and Rust programs**. We labeled each program before testing and ran three trials per eligible tool. The [per-program results](results.csv) include all scheduled trials.
 
-**WitnessLane detected the known error in 305 of 307 programs on all three runs** (915/921 runs, 99.35%). It withheld a verdict on the C and Rust versions of the same invalid free.
+**WitnessLane detected the known error in 372 of 379 programs on all three trials** (1,116/1,137 runs, 98.15%). It withheld a verdict in all three trials for seven programs. Two exercise the same invalid free and five contain data races.
 
-In this study, a **safe program** is one designed to avoid the specific error being tested. We used 803 such programs as controls. WitnessLane assessed 1,812 of their 2,409 runs (75.2%) and reported **no false positives**. Table 4 explains why the remaining 597 runs received no assessment.
+A **control** is designed to avoid the specific error under test. All 803 controls exited successfully on every trial. WitnessLane raised **no false alarms in 1,812 assessed runs** (75.2% of 2,409). The other 597 runs finished without enough evidence to assess the target check. Table 4 breaks down those runs and compares them with the specialists.
 
-These results cover only the events WitnessLane examined. They cannot establish soundness across all thread schedules. We plan to measure scalability on real-world open-source projects next.
+The small programs let us check reports against known errors and compare tools on the same inputs. These observations cannot establish soundness across all thread schedules. We plan to evaluate scalability on larger open-source projects.
 
 ## Benchmark directory
 
 | Directory | Purpose | Contents |
 | --- | --- | --- |
 | `synthetic/` | Set 1 · Development cases | 170 programs with errors, 200 controls |
-| `examples/` | Set 2 · Packet processing and ownership transfers | 75 programs with errors, 295 controls |
-| `holdout/` | Set 3 · Signal processing, lock cycles and cleanup | 62 programs with errors, 308 controls |
+| `examples/` | Set 2 · Packet processing and ownership transfers | 111 programs with errors, 295 controls |
+| `holdout/` | Set 3 · Signal processing, lock cycles and cleanup | 98 programs with errors, 308 controls |
 | `runner/` | Benchmark execution | Builds programs, runs tools and scores results |
 | `tests/` | Runner tests | Checks dataset selection, scoring and reporting |
 
-Each set has **370 programs**. Set 2 combines 348 files in the benchmark’s `examples/` directory with 22 [examples from WitnessLane][examples].
+Set 1 has 370 programs. Sets 2 and 3 each have 406. Set 2 combines 384 files in the benchmark’s `examples/` directory with 22 [examples from WitnessLane][examples]. Set 3 combines 366 new files with 40 existing tests.
 
 <details>
 <summary><strong>Six subdirectories in each dataset</strong></summary>
@@ -29,7 +29,7 @@ Each set has **370 programs**. Set 2 combines 348 files in the benchmark’s `ex
 | `double-free/` | `invalid-mutex-operation/` |
 | `invalid-free/` | `mutex-deadlock/` |
 
-Each file contains both languages. In a pair, the `.c` version starts in C and the `.rs` version starts in Rust. The `_control` suffix marks a safe program.
+Each file contains both languages. In a pair, the `.c` version starts in C and the `.rs` version starts in Rust. The `_control` suffix marks the control. Programs labeled with errors deliberately exercise faulty operations and can crash or block. Use the benchmark runner with a deadline.
 
 For example, in `sync_reply.c` a worker can read a reply too early. In `sync_reply_control.c` the worker waits until the reply is ready.
 
@@ -38,7 +38,7 @@ For example, in `sync_reply.c` a worker can read a reply too early. In `sync_rep
 <details>
 <summary><strong>How the runner selects and scores programs</strong></summary>
 
-`main.py` selects the dataset and tools. `runner/cases.py` loads each set. For Set 2, we excluded 28 project examples that closely matched Set 1. Set 3 combines 40 existing tests with 330 new files.
+`main.py` selects the dataset and tools. `runner/cases.py` loads each set. For Set 2, we excluded 28 project examples that closely matched Set 1.
 
 `runner/scoring.py` interprets WitnessLane’s output and `runner/report.py` counts outcomes. `pyproject.toml` configures the Python checks.
 
@@ -50,18 +50,44 @@ Each comparison uses the same files and trial numbers, though thread schedules c
 
 | Problem | Specialist | WitnessLane detected | Specialist detected | WitnessLane false positives | Specialist false positives |
 | --- | --- | ---: | ---: | ---: | ---: |
-| Heap errors | ASan | 162/168 (96.4%) | 168/168 | 0/726 | 0/726 |
-| Heap errors | Memcheck | 162/168 (96.4%) | 168/168 | 0/720 | 0/720 |
-| Data races | TSan | 198/198 | 186/198 (93.9%) | 0/924 | 18/924 (1.9%) |
-| Data races | Helgrind | 198/198 | 189/198 (95.5%) | 0/792 | 225/792 (28.4%) |
+| Heap errors | ASan | 306/312 (98.1%) | 312/312 | 0/726 | 0/726 |
+| Heap errors | Memcheck | 306/312 (98.1%) | 312/312 | 0/720 | 0/720 |
+| Data races | TSan | 255/270 (94.4%) | 256/270 (94.8%) | 0/924 | 18/924 (1.9%) |
+| Data races | Helgrind | 255/270 (94.4%) | 261/270 (96.7%) | 0/792 | 225/792 (28.4%) |
 | Mutex misuse | Helgrind | 153/153 | 153/153 | 0/141 | 0/141 |
 | Deadlocks | Deloxide | 381/381 | 381/381 | — | — |
 
-AddressSanitizer (ASan) and Valgrind Memcheck caught the invalid free. WitnessLane caught the races that ThreadSanitizer (TSan) and Valgrind Helgrind missed. It also detected all 21 deadlock runs outside the Deloxide adapter’s scope. The dashes mean the tools had no jointly assessed deadlock controls. WitnessLane needs a snapshot of blocked threads to check for a cycle.
+AddressSanitizer (ASan) and Valgrind Memcheck caught both versions of the invalid free. WitnessLane detected the Set 1 races that ThreadSanitizer (TSan) and Valgrind Helgrind missed. Both race specialists detected five additional programs in Sets 2 and 3 where WitnessLane withheld a verdict.
 
-### How did WitnessLane perform on the 678 new programs?
+WitnessLane also detected all 21 deadlock runs outside the Deloxide adapter’s scope. The dashes mean the tools had no jointly assessed deadlock controls. WitnessLane needs a snapshot of blocked threads to check for a cycle.
 
-The 348 new files in Set 2 and 330 in Set 3 cover 228 safe heap operations, 228 safe concurrency cases, 144 deadlock cases and 78 mutex cases. All 108 new programs with known errors involve locks. WitnessLane detected those errors in 324/324 runs. It assessed 1,320 of the 1,710 new control runs without reporting a false positive. The remaining 390 received no assessment.
+### What did the expansion in Sets 2 and 3 add?
+
+The first expansion added 108 programs with lock errors and 570 controls. We then selected 36 of those control scenarios and added a faulty version for each C and Rust entry point. This added **48 heap-error programs and 24 race programs**. We kept all controls and the same WitnessLane build. The table covers only the 180 programs with known errors introduced in the two expansions.
+
+| Known error | Set 2 programs | Set 3 programs | WitnessLane detections | Specialist detections |
+| --- | ---: | ---: | ---: | --- |
+| Use after free | 8 | 8 | 48/48 | ASan and Memcheck each 48/48 |
+| Double free | 8 | 8 | 48/48 | ASan and Memcheck each 48/48 |
+| Invalid free | 8 | 8 | 48/48 | ASan and Memcheck each 48/48 |
+| Data race | 12 | 12 | 57/72 | TSan 70/72, Helgrind 72/72 |
+| Invalid mutex operation | 18 | 18 | 108/108 | Helgrind 108/108 |
+| Deadlock | 36 | 36 | 216/216 | Deloxide 216/216 |
+
+WitnessLane detected **175 of the 180 errors on all three trials** (525/540 runs). The five unresolved programs cover four situations. All 15 runs lacked sufficient evidence for a race verdict.
+
+- The collector reused the previous batch’s readiness mask in both [C](examples/data-race/ready_mask_latency_quartile.c) and [Rust](examples/data-race/ready_mask_latency_quartile.rs).
+- The coordinator read the last job’s result as soon as the [queue emptied](examples/data-race/pool_jitter.rs).
+- The server [acknowledged the last request](examples/data-race/reply_sequence_loss.rs) before storing its reply.
+- The producer [woke subscribers](holdout/data-race/subscription_envelope.rs) before filling the stream entry.
+
+In each readiness-mask variant, the recorder skipped an atomic read-modify-write operation. In the other three programs it could not verify the Rust mutex lifecycle around a condition-variable wait. These gaps prevented the [runtime race analysis](../src/core/race/recorded/runtime-race.ts) from checking for unordered conflicts. WitnessLane could still identify some ordered accesses.
+
+Both race specialists detected all five on every trial. TSan missed one trial each of the [prefix scan](holdout/data-race/scan_dynamic_range.rs) and the [wavefront calculation](holdout/data-race/wavefront_curvature.c). WitnessLane and Helgrind detected both on every trial.
+
+Across the 570 controls in the expansion, WitnessLane assessed 1,320 of 1,710 runs without a false positive. The other 390 received no assessment. The 72 controls paired with the new faults account for 176 assessed runs out of 216. They count once in the totals.
+
+For example, the [balance calculator](examples/double-free/copyout_balance.c) copies out the running balances and frees the input buffer in Rust. Its C caller frees the same buffer again. In the [control](examples/double-free/copyout_balance_control.c), the caller leaves cleanup to Rust. We matched each pair by workload and entry language. Some pairs differ in several steps of the protocol.
 
 ## Table 2. Which problems did each tool detect every time?
 
@@ -83,7 +109,7 @@ These are the Set 1 scenarios where at least one tool missed a problem, withheld
 
 | Scenario | WitnessLane | Specialists | What happened |
 | --- | ---: | --- | --- |
-| End cursor | 0/6 | ASan and Memcheck 6/6 each | WitnessLane could not connect the returned pointer to its allocation. |
+| End cursor | 0/6 | ASan and Memcheck 6/6 each | The attempted free of a one-past-the-end pointer lacked an allocation ID. The early exit also left the recording incomplete. |
 | Leader election | 6/6 | TSan 0/6, Helgrind 6/6 | A reader can run before the leader finishes writing. |
 | Reply | 6/6 | TSan 0/6, Helgrind 6/6 | A worker can read a reply during the update. |
 | Publication, broadcast, worker snapshot | 18/18 | TSan 18/18, Helgrind 9/18 | Helgrind missed one entry point in each pair on all three runs. |
@@ -103,13 +129,21 @@ A **false positive** occurs when a tool reports an error that the program does n
 | Helgrind · mutex misuse | 0/24 | 0/51 | 0/66 | 0/141 | 21 |
 | Deloxide · deadlocks | 0/180 | 0/108 | 0/120 | 0/408 | 0 |
 
-**Why couldn’t WitnessLane assess 597 control runs?**
+**What happened in the 597 completed control runs excluded from the false-positive rate?**
 
-- **417 deadlock checks** had no blocked threads to examine because every lock request completed.
-- **174 use-after-free checks** recorded allocations and releases but could not link a memory access to a specific allocation.
-- **6 race checks** on readiness masks lacked enough evidence about memory lifetimes and the order of accesses across threads.
+| Target check | Excluded / scheduled | Why WitnessLane could not assess the check | Specialist results for those trials |
+| --- | ---: | --- | --- |
+| Deadlock | 417/417 | All 4,233 lock requests completed before the deadline. The detector takes a snapshot of waiting threads only at the deadline. | Deloxide returned 408 clean verdicts. Its adapter could not preserve try-locks in the other nine trials. |
+| Use after free | 174/318 | The recorder captured allocations, releases, reads and writes, but no read or write tied to a specific allocation. | ASan and Memcheck each returned 174 clean verdicts. |
+| Data race | 6/930 | Five Rust readiness-mask controls used an unsupported atomic `fetch_or`. In six trials the remaining evidence could establish neither ordering nor disjoint access. | TSan returned six clean verdicts. Helgrind raised six alarms. |
 
-Set 1 accounts for 189 of the 597 runs, including 186 completed lock sequences and three runs of `close_handle_control.c`.
+The [runner](runner/report.py) counts successful target exits separately from [assessments](runner/scoring.py). For example, `not-run` on a deadlock check refers to the cycle analysis. The program itself ran to completion. All 1,812 assessed runs had partial coverage. The specialist results cover 588 of the 597 exclusions on the same inputs and trial numbers. They do not change WitnessLane’s scores.
+
+Of the 174 use-after-free runs, 165 had at least one access where the compiler could not track the pointer back to its allocation. The other nine involved three Rust controls that used [`Rc::make_mut`](holdout/use-after-free/publish_palette_control.rs) to make a private copy before calling C.
+
+**Can the pinned build distinguish a cycle from threads that are merely waiting?**
+
+We ran a separate [test of three workers](../tests/native/qualification/waits-matrix.test.ts) with both C and Rust entry points, three trials per mode. WitnessLane reported all six closed cycles. In six open chains it recorded two waits per run and reported no cycle. Both modes reached the same three-second deadline. The six normal completions also produced no cycle alarm. The open chains had incomplete verdicts and the normal completions had no wait snapshot. These 18 checks are separate from the benchmark totals.
 
 WitnessLane assessed all 117 runs of the 39 condition-variable controls. It checked 8,067 access pairs and reported no false positives. We verified 366 waits across 85 runs. In the other 32 runs, the condition was already satisfied.
 
@@ -121,17 +155,17 @@ A **false negative** occurs when a tool finishes a check and misses a known prob
 
 | Tool and scope | False negatives / decided runs | No verdict | Undetected / scheduled |
 | --- | ---: | ---: | ---: |
-| WitnessLane · all six | 0/915 | 6 | 6/921 (0.7%) |
-| ASan · heap | 0/168 | 0 | 0/168 |
-| Memcheck · heap | 0/168 | 0 | 0/168 |
-| TSan · races | 12/198 (6.1%) | 0 | 12/198 (6.1%) |
-| Helgrind · races | 9/198 (4.5%) | 0 | 9/198 (4.5%) |
+| WitnessLane · all six | 0/1,116 | 21 | 21/1,137 (1.8%) |
+| ASan · heap | 0/312 | 0 | 0/312 |
+| Memcheck · heap | 0/312 | 0 | 0/312 |
+| TSan · races | 14/270 (5.2%) | 0 | 14/270 (5.2%) |
+| Helgrind · races | 9/270 (3.3%) | 0 | 9/270 (3.3%) |
 | Helgrind · mutex misuse | 0/153 | 0 | 0/153 |
 | Deloxide · deadlocks | 0/381 | 0 | 0/381 |
 
 ## What can a developer see?
 
-In **162 of 198** race recordings, the viewer linked a C access and a Rust access to their source lines. In [one example][race-source], C writes under a lock at line 19. Rust writes to the same location without it at line 51. The [split view][race-view] shows how to inspect both threads.
+Of the 270 runs with known races, WitnessLane reported a race in 255. In **219 of those 255 recordings**, the viewer linked a C access and a Rust access to their source lines. In [one example][race-source], C writes under a lock at line 19. Rust writes to the same location without it at line 51. The [split view][race-view] shows how to inspect both threads.
 
 Replay showed the expected number and length of cycles in all 216 new deadlock runs. Both entry points in the grain silos scenario produced three independent two-thread cycles every time.
 
@@ -166,18 +200,83 @@ The last command should print `memcheck CLEAN` and exit with status 0. Change `.
 **Other tools**
 
 - **Helgrind** comes with Valgrind. Try `--tool helgrind --filter data-race/ordered_race_control.c`.
-- **ASan and TSan** need Clang's sanitizer runtimes. For TSan, install `rust-src` with `rustup component add rust-src --toolchain nightly-2026-08-01`, then run `wl setup` with Clang 23.1.5 and `llvm-symbolizer` on `PATH`. The runner reads the instrumented standard library from the same user cache.
+- **ASan and TSan** need Clang's sanitizer runtimes. For TSan, install `rust-src` with `rustup component add rust-src --toolchain nightly-2026-08-01`. After building the pinned detector below, run `"$wl" setup` with Clang 23.1.5 and `llvm-symbolizer` on `PATH`. The runner reads the instrumented standard library from the same user cache.
 - **Deloxide** needs the [1.1.0 source package](https://static.crates.io/crates/deloxide/deloxide-1.1.0.crate). Extract it with `tar -xzf deloxide-1.1.0.crate`. In the extracted directory, run `cargo +nightly-2026-08-01 build --locked` and `export DELOXIDE_DIR="$PWD"`, then return to the repository root.
 
-We ran [main.py](main.py) three times for each suite, passing the WitnessLane release binary via `--cli` with `--no-tsan --deadline 4`. Use `--tool wl` for WitnessLane alone.
+**Reproduce the pinned detector**
+
+Keep the benchmark files in the current checkout. Build the detector separately from the recorded revision because that revision predates the expanded suites. Check that `clang --version` reports 23.1.5 before building. The build embeds a Clang-compiled loader component. We used Bun 1.4.5 and the Rust toolchain in the export.
+
+```sh
+detector=$(mktemp -d)
+git archive 1d9d00960765f19a921142893a0a45daf13ace7b | tar -x -C "$detector"
+(
+    cd "$detector" &&
+    bun install --frozen-lockfile &&
+    cargo build --release --locked --target-dir target
+)
+wl="$detector/target/release/wl"
+sha256sum "$wl"
+```
+
+The study executable’s SHA-256 was `644530184f15d27e0e64875a1d8c0e4c17d577c0068bfbed138ca214a66ca8e7`. A second build from the export reproduced it byte for byte on the study host.
+
+Run [main.py](main.py) three times per suite with `--cli "$wl" --no-tsan --deadline 4`. Use `--tool wl` for WitnessLane alone. The control summary shows verified C/Rust target exits, assessments and alarms. A target can exit successfully while the runner returns status 1 for an inconclusive check.
 
 For one comparison, use `--against memcheck` or `--against helgrind`. With Helgrind, use `--filter "Data race"` or `--filter "Invalid mutex operation"` to reproduce the two rows separately.
 
-We ran all 3,330 WitnessLane trials on this build. We reused 5,496 specialist results after matching the source hashes and trial numbers. We resumed interrupted batches and verified exactly one result for each scheduled file, tool and trial across all 8,826 results.
+**Try two of the added scenarios**
 
-The input check in `tests/cases.py` identifies the corpus by `b061a1c40698bc2f5d0d44023e30289b52b1ee37f120118058a2ddfebce24468` (SHA-256). All 1,110 files remain distinct after normalizing names, comments, strings, whitespace and the order of the C and Rust sections. Normalizing numbers too leaves 1,102 structures. All eight collisions are in Set 1. Runs, entry-point pairs and workloads that reuse a protocol or computation are correlated.
+The first command compares heap cleanup for both entry points and their controls. Memcheck identifies an attempt to free a stack buffer. The scorer requires an `InvalidFree` diagnostic with a frame in the sample and an explicit stack address or allocation description. The second command compares the Rust queue example, where TSan reported a race and WitnessLane withheld a verdict. The runner returns a nonzero status for an inconclusive comparison.
 
-All 3,330 saved WitnessLane recordings matched their inputs and showed a C/Rust call. Replay reproduced the finding counts for all 915 detections. Future versions, inputs and thread schedules may produce different results. We did not measure debugging speed or developer comprehension.
+```sh
+python3 benchmarks/main.py --suite examples --against memcheck --filter inline_uppercase --cli "$wl" --no-tsan
+python3 benchmarks/main.py --suite examples --against tsan --filter pool_jitter.rs --cli "$wl" --no-tsan
+```
+
+**Reproduce the separate wait checks**
+
+Run the following from the same shell. Each pass runs both entry points with a closed cycle, an open chain and normal completion.
+
+```sh
+(
+    cd "$detector" || exit 1
+    export WITNESS_TEST_CLI="$wl" WITNESS_QUALIFICATION_NO_TSAN=1
+    for trial in 1 2 3; do
+        echo "Trial $trial"
+        bun test tests/native/qualification/waits-matrix.test.ts \
+            -t '^Mixed (c-ring\.c|rust-ring\.rs) (cycle|completed control|blocked chain)$' || exit 1
+    done
+)
+```
+
+**How to read the results**
+
+Each row of [results.csv](results.csv) gives a repository-relative source path, the group that introduced it and one column per tool. The groups are `existing` (432 prior programs), `locks-controls` (678 programs in the first expansion) and `heap-race` (72 additional faulty programs). Each letter represents one trial in order. Empty cells are outside the tool’s comparison.
+
+| Code | Outcome |
+| --- | --- |
+| D | Detected the labeled error |
+| M | Finished the check and missed the labeled error |
+| C | Clean control verdict |
+| N | Control finished with partial coverage and no alarm |
+| F | False positive on a control |
+| I | No verdict, including checks that could not run |
+
+We kept the original 8,826 results for the unchanged 1,110 programs after checking source hashes, tool eligibility and trial numbers. We added 648 results for the 72 new programs, each tested three times by WitnessLane and two applicable specialists. The tables count each scheduled file, tool and trial exactly once across 9,474 results.
+
+We separately repeated all three trials for Set 1 and the 72 matching controls. Four of these 3,576 outcomes changed. TSan detected a race in one run of `sync_leader.c` and two runs of `sync_reply.c` that it previously missed. WitnessLane assessed one additional run of `ready_mask_latency_quartile_control.rs` with partial coverage and no alarm. We excluded these repeats from the tables.
+
+The [corpus tests](tests/cases.py) check both SHA-256 digests.
+
+| Item | SHA-256 |
+| --- | --- |
+| Input manifest | `0037bdbbd0a3a846dc8d79a74ffd85a2c4f224ff7156d0674404b053dc1cc1e5` |
+| [Per-program results](results.csv) | `9e05aac5ef866dcaaf485766c495297dd460bfcb7fe37dc2cd5a2b6fbf4d91bd` |
+
+All 1,182 files remain distinct after normalizing names, comments, strings, whitespace and the order of the C and Rust sections. Normalizing numbers too leaves 1,174 structures. All eight collisions are in Set 1. Runs, entry-point pairs and workloads that reuse a protocol or computation are correlated.
+
+All 3,546 saved WitnessLane recordings matched their inputs and showed a C/Rust call. Replay reproduced the finding counts for all 1,116 detections. Future versions, inputs and thread schedules may produce different results. We did not measure debugging speed or developer comprehension.
 
 </details>
 

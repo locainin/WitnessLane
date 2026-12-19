@@ -114,7 +114,7 @@ From that recording, WitnessLane replays thread synchronization (`pthread`, `std
 
 ## Benchmarks
 
-We compared WitnessLane with ASan, TSan, Valgrind Memcheck, Valgrind Helgrind and Deloxide on 1,110 mixed C and Rust programs. The [benchmark report](benchmarks/README.md) covers detection, false positives, missed errors and runs where the tools lacked enough evidence to reach a verdict.
+We compared WitnessLane with ASan, TSan, Valgrind Memcheck, Valgrind Helgrind and Deloxide on **1,182 small mixed C and Rust programs**. In the latest expansion, WitnessLane detected all 48 heap errors and 19 of 24 data races on every trial. It withheld a verdict on the other five races. The [benchmark report](benchmarks/README.md) covers all six checks, the controls and the limits of these results. [Per-program results](benchmarks/results.csv) are available for all three trials.
 
 ---
 

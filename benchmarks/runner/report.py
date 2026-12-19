@@ -4,7 +4,7 @@ from collections import Counter
 
 from .cases import FAMILIES
 from .execution import Result
-from .experiments import paired_alarms
+from .experiments import ASSESSED, paired_alarms
 from .scoring import Outcome
 
 
@@ -20,19 +20,31 @@ def summary(results: list[Result], name: str = "WitnessLane") -> str:
     ]
     groups.append((f"{name} total", primary))
     groups.append(("TSan companion", [(r.case, r.tsan) for r in results if r.tsan is not None]))
-    for name, group in groups:
+    for label, group in groups:
         if not group:
             continue
         # Keep the original denominators visible even when every review is withheld
         defects = Counter(score for case, score in group if not case.control)
         controls = Counter(score for case, score in group if case.control)
         lines.append(
-            f"{name:<25} {defects.total():>7} {defects[Outcome.DETECTED]:>4}"
+            f"{label:<25} {defects.total():>7} {defects[Outcome.DETECTED]:>4}"
             f" {defects[Outcome.MISSED]:>4}"
             f" {defects[Outcome.INCONCLUSIVE]:>11} {defects[Outcome.ERROR]:>3}    {controls.total():>8}"
             f" {controls[Outcome.CLEAN]:>5} {controls[Outcome.NO_ALARM]:>8}"
             f" {controls[Outcome.FALSE_POSITIVE]:>3}"
             f" {controls[Outcome.INCONCLUSIVE]:>11} {controls[Outcome.ERROR]:>3}"
+        )
+    # Count verified target exits separately from the checks eligible for the alarm rate
+    native_controls = [r for r in results if r.case.control] if name == "WitnessLane" else []
+    if native_controls:
+        total = len(native_controls)
+        completed = sum(r.ffi and r.exited_zero for r in native_controls)
+        assessed = sum(r.primary in ASSESSED for r in native_controls)
+        alarms = sum(r.primary == Outcome.FALSE_POSITIVE for r in native_controls)
+        unit = "alarm" if alarms == 1 else "alarms"
+        lines.append(
+            f"WitnessLane controls  {completed}/{total} exited successfully, "
+            f"{assessed}/{total} assessed, {alarms} {unit}"
         )
     if any(r.primary == Outcome.NO_ALARM for r in results):
         lines.append("NO_ALARM means a control finished with no finding and partial detector coverage.")

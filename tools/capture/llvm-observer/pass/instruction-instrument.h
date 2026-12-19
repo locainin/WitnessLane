@@ -591,6 +591,26 @@ Instruction *afterNormalReturn(Instruction *instruction) {
   return insertion;
 }
 
+static void observeMutexBorrow(CallBase &call, uint64_t offset, const DILocation &location, ObserverEmitter &emitter) {
+  auto *after = afterNormalReturn(&call);
+  if (!after) return;
+  IRBuilder<> before(&call);
+  auto *word = before.CreateConstGEP1_64(before.getInt8Ty(), call.getArgOperand(0), offset);
+  auto *address = before.CreatePtrToInt(word, before.getInt64Ty());
+  auto event = call.getModule()->getOrInsertFunction("witness_event", before.getVoidTy(), before.getInt32Ty(),
+    before.getPtrTy(), before.getInt64Ty(), before.getInt64Ty());
+  auto mark = [&](Instruction *point, StringRef operation) {
+    unsigned id = emitter.site("mutex-borrow", *call.getFunction(), location.getLine(), location.getColumn(),
+                               -1, false, false, 0, "", "", operation);
+    IRBuilder<> builder(point);
+    auto *site = builder.CreateGlobalString("g-r-mutex-borrow-" + std::to_string(id));
+    // WITNESS_POINTER_VALUE carries the borrowed address without inventing a lock operation
+    builder.CreateCall(event, {builder.getInt32(13), site, address, builder.getInt64(0)});
+  };
+  mark(&call, "begin");
+  mark(after, "end");
+}
+
 // A barrier can move after construction. Read only its immutable participant count
 // at the live borrow, using the qualified compiler's description of std::sync::Barrier
 static std::optional<uint64_t> rustBarrierCountOffset(Module &module) {

@@ -187,6 +187,10 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
     if (kind === "threadstart" || kind === "threadend" || kind === "status") continue;
     // Mutex API observations belong to the native journal
     if (site.kind === "pthread" || site.kind === "rust-mutex") throw new TraceError("Invalid compiler mutex timeline observation");
+    if (site.kind === "mutex-borrow") {
+      if (kind !== "pointervalue" || !value || value === "0") throw new TraceError("Invalid scoped Rust mutex address");
+      continue;
+    }
     if (site.kind === "pthread-barrier" || site.kind === "rust-barrier") {
       const expected = site.operation === "pthread_barrier_init" ? ["barrierinit"] :
         site.operation === "pthread_barrier_destroy" ? ["barrierdestroy"] : ["barrierarrive", "barrierleave"];

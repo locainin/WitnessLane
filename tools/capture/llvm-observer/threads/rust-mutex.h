@@ -64,6 +64,36 @@ StringRef rustMutexItem(const Function *function) {
   return "";
 }
 
+// A scope that directly borrows a local mutex keeps that object alive even while
+// nobody holds the lock. A move, a mutable loan or an indirect capture cannot prove this
+static std::optional<uint64_t> scopedRustMutexOffset(const CallBase &call,
+    const DenseMap<const Value *, const DIType *> &locals) {
+  const auto *target = call.getCalledFunction();
+  const auto *sub = target ? target->getSubprogram() : nullptr;
+  if (!sub || !sub->getName().starts_with("scope<") || !rustStdFile(sub->getFile(), "library/std/src/thread/scoped.rs") ||
+      call.isMustTailCall() || !call.getType()->isVoidTy() || call.arg_size() != 2 ||
+      !isa<AllocaInst>(call.getArgOperand(0)) || !sub->getType() ||
+      demangle(target->getName().str()).find("std::thread::scoped::scope::<") != 0) return std::nullopt;
+  auto types = sub->getType()->getTypeArray();
+  const auto *env = types.size() == 3 ? dyn_cast_or_null<DICompositeType>(types[1]) : nullptr;
+  if (!env || !env->getName().starts_with("{closure_env#") || env->getSizeInBits() != 64 ||
+      env->getElements().size() != 1) return std::nullopt;
+  const auto *capture = dyn_cast<DIDerivedType>(env->getElements()[0]);
+  const auto *ref = capture ? dyn_cast_or_null<DIDerivedType>(capture->getBaseType()) : nullptr;
+  if (!ref || capture->getOffsetInBits() != 0 || ref->getTag() != dwarf::DW_TAG_pointer_type ||
+      !ref->getName().starts_with("&std::sync::poison::mutex::Mutex<")) return std::nullopt;
+  const auto *mutex = dyn_cast_or_null<DICompositeType>(ref->getBaseType());
+  if (!mutex || mutex != locals.lookup(call.getArgOperand(0))) return std::nullopt;
+  // The journal identifies the 32-bit futex word, which need not start at byte zero
+  for (const DINode *node : mutex->getElements()) {
+    const auto *field = dyn_cast<DIDerivedType>(node);
+    if (field && field->getName() == "inner" && field->getSizeInBits() == 32 &&
+        field->getOffsetInBits() % 32 == 0 && mutex->getSizeInBits() >= 32 &&
+        field->getOffsetInBits() <= mutex->getSizeInBits() - 32) return field->getOffsetInBits() / 8;
+  }
+  return std::nullopt;
+}
+
 bool rustFutexLocation(const Instruction &instruction, StringRef operation) {
   for (auto *location = instruction.getDebugLoc().get(); location; location = location->getInlinedAt()) {
     const auto *file = location->getFile();

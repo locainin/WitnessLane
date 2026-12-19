@@ -357,26 +357,31 @@ fn mixed_operations() {
     assert!(!review.contains("no-counterexample"), "{review}");
 }
 
+// Check the full capture and review path. A withheld verdict could hide a false alarm
+fn ordered_recording(source: &str) -> Value {
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([source, "--no-tsan", "--no-open", "--verbose"])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("record mixed synchronization");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    assert!(review.contains("target exited with status 0"), "{review}");
+    assert!(review.contains("Data race: incomplete"), "{review}");
+    assert!(
+        !review.contains("Data race: incomplete, 0 access pairs"),
+        "{review}"
+    );
+    assert!(!review.contains("results withheld"), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    serde_json::from_slice(&fs::read(path.trim()).expect("recording")).expect("parse recording")
+}
+
 #[test]
 #[ignore = "requires the qualified local nightly and Clang"]
 fn mixed_fences() {
-    // The event must survive the LLVM pass, native transport and validated replay
-    let state = tempfile::tempdir().expect("create recording directory");
-    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args([
-            "tests/fixtures/native/mixed/fences.c",
-            "--no-tsan",
-            "--no-open",
-            "--verbose",
-        ])
-        .env("XDG_STATE_HOME", state.path())
-        .output()
-        .expect("run mixed fences");
-    let review = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{review}");
-    let path = String::from_utf8(output.stdout).expect("recording path");
-    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
-        .expect("parse recording");
+    let trace = ordered_recording("tests/fixtures/native/mixed/fences.c");
     let mut orders: Vec<_> = trace["timeline"]["events"]
         .as_array()
         .expect("events")
@@ -385,39 +390,20 @@ fn mixed_fences() {
         .map(|event| event["fenceOrder"].as_str().expect("fence order"))
         .collect();
     orders.sort_unstable();
-    assert_eq!(orders, ["acquire", "release"], "{review}");
-    assert!(review.contains("Data race: incomplete"), "{review}");
-    assert!(!review.contains("0 access pairs evaluated"), "{review}");
-    assert!(!review.contains("results withheld"), "{review}");
+    assert_eq!(orders, ["acquire", "release"]);
 }
 
 #[test]
 #[ignore = "requires the qualified local nightly and Clang"]
 fn rust_barrier_rounds() {
-    let state = tempfile::tempdir().expect("create recording directory");
-    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
-        .args([
-            "tests/fixtures/native/mixed/barrier.rs",
-            "--no-tsan",
-            "--no-open",
-            "--verbose",
-        ])
-        .env("XDG_STATE_HOME", state.path())
-        .output()
-        .expect("run Rust barrier");
-    let review = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{review}");
-    assert!(review.contains("target exited with status 0"), "{review}");
-    let path = String::from_utf8(output.stdout).expect("recording path");
-    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
-        .expect("parse recording");
+    let trace = ordered_recording("tests/fixtures/native/mixed/barrier.rs");
     let waits: Vec<_> = trace["timeline"]["events"]
         .as_array()
         .expect("events")
         .iter()
         .filter(|event| event.get("barrier").is_some())
         .collect();
-    assert_eq!(waits.len(), 8, "{review}");
+    assert_eq!(waits.len(), 8);
     let count = |field, value: &str| {
         waits
             .iter()
@@ -427,8 +413,22 @@ fn rust_barrier_rounds() {
     assert_eq!(count("participants", "2"), 4);
     assert_eq!(count("status", "-1"), 2);
     assert_eq!(count("status", "0"), 2);
-    // A withheld verdict would also hide the false alarm
-    assert!(review.contains("Data race: incomplete"), "{review}");
-    assert!(!review.contains("0 access pairs evaluated"), "{review}");
-    assert!(!review.contains("results withheld"), "{review}");
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn scoped_mutex_borrow() {
+    let trace = ordered_recording("tests/fixtures/native/mixed/scoped-mutex.rs");
+    let markers: Vec<_> = trace["timeline"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| {
+            event["siteId"]
+                .as_str()
+                .is_some_and(|site| site.starts_with("g-r-mutex-borrow-"))
+        })
+        .collect();
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0]["value"], markers[1]["value"]);
 }

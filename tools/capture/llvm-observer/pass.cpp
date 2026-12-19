@@ -313,6 +313,9 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
       }
     }
     if (!location || !config.sourceMatches(location->getFile())) continue;
+    if (config.isRust && call && (isa<CallInst>(call) || isa<InvokeInst>(call))) {
+      if (auto offset = scopedRustMutexOffset(*call, localTypes)) observeMutexBorrow(*call, *offset, *location, emitter);
+    }
     if (!config.focusedLines && !config.atomicOnly && call && call->getType()->isPointerTy()) {
       if (const Function *callee = call->getCalledFunction(); callee &&
           isSafeSingleThreadedInitCallee(*callee, config, heapState)) {

@@ -2,9 +2,11 @@
 // Tracks active mutex and barrier address lifetimes so post-destroy memory reuse stays visible
 
 import type { NativeObservation } from "../../../journal/records";
+import { compilerSiteId, type CompilerInventory } from "../../../capture/compiler-inventory";
+import { clockPrecedes, type EventClock } from "../../native/coherence";
 import { nativeBarrierCandidates } from "../../../ordering/barriers";
 import type { RawCaptureChannels } from "../../../recording/native";
-import type { ValidatedTrace } from "../../../trace";
+import type { TraceEvent, ValidatedTrace } from "../../../trace";
 import { addEdge, pushMap, type RuntimeGraph } from "./clock-graph";
 
 export interface SyncObjectRange {
@@ -237,10 +239,42 @@ export function addMutexSyncEdges(
   return true;
 }
 
-// An idle Rust observation ends before the next request, even when the mutex lives on
-// Reuse of its storage is also possible, so these edges can only challenge a race witness
-export function possibleRustHandoffs(records: readonly NativeObservation[], graph: RuntimeGraph) {
-  const edges: [string, string][] = [];
+// Only one complete shared borrow can establish continuity across an idle gap
+// Repeated addresses, an unwind or a missing return leave the handoff uncertain
+export function scopedMutexBorrows(events: readonly TraceEvent[], inventory: CompilerInventory,
+  clocks: ReadonlyMap<string, EventClock>) {
+  const sites = new Map(inventory.sites.filter((site) => site.kind === "mutex-borrow")
+    .map((site) => [compilerSiteId(site), site]));
+  const markers = new Map<string, TraceEvent[]>();
+  for (const event of events) {
+    if (event.kind === "pointervalue" && event.value && sites.has(event.siteId ?? "")) {
+      pushMap(markers, event.value, event);
+    }
+  }
+  const borrows = new Map<string, { begin: EventClock; end: EventClock }>();
+  for (const [address, pair] of markers) {
+    const [first, last] = pair;
+    if (pair.length !== 2 || !first || !last || first.threadId !== last.threadId || first.callId !== last.callId) continue;
+    const start = sites.get(first.siteId ?? ""), finish = sites.get(last.siteId ?? "");
+    if (start?.operation !== "begin" || finish?.operation !== "end" || start.functionName !== finish.functionName ||
+        start.line !== finish.line || start.column !== finish.column) continue;
+    const begin = clocks.get(first.id), end = clocks.get(last.id);
+    if (begin && end && clockPrecedes(begin, end)) borrows.set(`${address}:4`, { begin, end });
+  }
+  // Use the original clocks so no handoff can serve as its own lifetime proof
+  return (range: string, release: string, acquire: string) => {
+    const borrow = borrows.get(range);
+    return !!borrow && [release, acquire].every((id) => {
+      const tick = clocks.get(id);
+      return tick && clockPrecedes(borrow.begin, tick) && clockPrecedes(tick, borrow.end);
+    });
+  };
+}
+
+export function rustHandoffs(records: readonly NativeObservation[], graph: RuntimeGraph,
+  insideBorrow?: ReturnType<typeof scopedMutexBorrows>) {
+  const proven: [string, string][] = [];
+  const possible: [string, string][] = [];
   const active = new Map<string, { range: string; release?: string; completed?: boolean }>();
   const idle = new Map<string, string>();
   for (const [index, record] of records.entries()) {
@@ -257,7 +291,10 @@ export function possibleRustHandoffs(records: readonly NativeObservation[], grap
     if (!lock || lock.range !== range || record.status !== "0") continue;
     if (record.kind === "lock-acquired") {
       const predecessor = idle.get(range);
-      if (predecessor) edges.push([predecessor, node]);
+      if (predecessor) {
+        const inside = insideBorrow?.(range, predecessor, node);
+        (inside ? proven : possible).push([predecessor, node]);
+      }
       idle.delete(range);
     } else if (record.kind === "lock-release-start" && record.unowned !== "1") {
       lock.release = node;
@@ -272,7 +309,7 @@ export function possibleRustHandoffs(records: readonly NativeObservation[], grap
       idle.delete(range);
     }
   }
-  return edges;
+  return { proven, possible };
 }
 
 export function addBarrierSyncEdges(

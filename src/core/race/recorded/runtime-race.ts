@@ -11,7 +11,7 @@ import { forEachAddressOverlap, forEachRacePair, racePairOverlap } from "../nati
 import type { NativeRecordingBundle } from "../../recording/native";
 import type { ValidatedTrace } from "../../trace";
 import { addEdge, buildRuntimeGraph, computeClocks, computePrefixCutoffNs } from "./runtime/clock-graph";
-import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges, possibleRustHandoffs } from "./runtime/sync-edges";
+import { addBarrierSyncEdges, addMutexSyncEdges, addThreadSyncEdges, collectSyncObjectRanges, rustHandoffs, scopedMutexBorrows } from "./runtime/sync-edges";
 import { runAtomicSyncFixpoint } from "./runtime/atomic-sync";
 import { collectRuntimeAccesses } from "./runtime/storage-access";
 
@@ -80,6 +80,14 @@ export function analyzeRuntimeDataRaces(
   if (!addMutexSyncEdges(journal.records, graph)) return null;
   if (!addBarrierSyncEdges(trace, channels, graph)) return null;
 
+  // Prove borrow boundaries from thread and lock events before inferring any additional ordering
+  const hasBorrow = !eventsPrefixTruncated && !scopeDropsOnly && inventory?.sites.some((site) => site.kind === "mutex-borrow");
+  const initial = hasBorrow ? computeClocks(graph.nodes, graph.threadIndex, graph.edges) : undefined;
+  if (initial === null) return null;
+  const insideBorrow = initial && inventory ? scopedMutexBorrows(trace.orderedEvents, inventory, initial) : undefined;
+  const handoffs = rustHandoffs(journal.records, graph, insideBorrow);
+  for (const [from, to] of handoffs.proven) addEdge(graph.edges, from, to);
+
   // Compute vector clocks and iterate sound atomic release -> acquire inference to an explicit fixed point
   const fixpoint = runAtomicSyncFixpoint(trace, graph.nodes, graph.threadIndex, graph.edges, eventsPrefixTruncated);
   if (fixpoint.kind !== "converged") return null;
@@ -95,10 +103,9 @@ export function analyzeRuntimeDataRaces(
 
   // Keep storage lifetimes and atomic inference on the proven graph. Only the final
   // conflict check asks whether a possible handoff could order the two accesses
-  const handoffs = possibleRustHandoffs(journal.records, graph);
-  for (const [from, to] of handoffs) addEdge(graph.edges, from, to);
-  const possible = handoffs.length ? computeClocks(graph.nodes, graph.threadIndex, graph.edges) : null;
-  if (handoffs.length && !possible) return null;
+  for (const [from, to] of handoffs.possible) addEdge(graph.edges, from, to);
+  const possible = handoffs.possible.length ? computeClocks(graph.nodes, graph.threadIndex, graph.edges) : null;
+  if (handoffs.possible.length && !possible) return null;
 
   const findings: NativeRaceFinding[] = [];
   let uncertainPairs = 0;

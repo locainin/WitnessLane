@@ -35,7 +35,8 @@ export function timelineOutcome(trace: ValidatedTrace, review: TimelineReview, m
   const qualified = review.findings.filter((finding) => !("qualification" in finding) || finding.qualification !== "process-unproved");
   if (qualified.some(({ origin }) => origin !== "recorded-check")) return { kind: "witnessed" };
   if (qualified.some(({ origin }) => origin === "recorded-check")) return { kind: "failed-check" };
-  if (failures > 0) return { kind: "incomplete" };
+  // Any remaining finding is process-unproved and must withhold a passing verdict
+  if (review.findings.length > 0) return { kind: "incomplete" };
   if (supervisor.completeness !== "complete" || trace.hasRepresentedEvidenceLoss ||
       checks.coverage === "incomplete" || missingSelectedProperty) return { kind: "incomplete" };
   if (checks.state !== "evaluated" || checks.observations === 0 || checks.unknown > 0 || checks.unsupportedSites > 0) return { kind: "incomplete" };

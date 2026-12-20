@@ -117,6 +117,13 @@ test("Handles capture deduplication, late retention, identity verification, retr
   retrying = workspaceReducer(retrying, { type: "capture/retry-finished", pending, run: captured, selection: sel });
   expect(selectedRun(retrying)?.runId).toBe(job.id);
 
+  // Re-importing a supervised run matching an existing history entry reuses its key instead of dangling
+  let dup = workspaceReducer(retrying, { type: "import/started", id: "dup-import" });
+  dup = workspaceReducer(dup, { type: "import/committed", id: "dup-import", run: { ...captured, key: "fresh-key" } });
+  expect(dup.runs).toHaveLength(1);
+  expect(dup.selectedKey).toBe(captured.key);
+  expect(selectedRun(dup)?.key).toBe(captured.key);
+
   let w = workspaceReducer(createWorkspaceState(), { type: "worker/started", id: "old" });
   w = workspaceReducer(w, { type: "worker/started", id: "new" });
   const worker = { ...w.worker, phase: "ready", generation, requestId: "old" } satisfies WorkerState;

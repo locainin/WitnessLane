@@ -50,6 +50,32 @@ describe("Observer bridge", () => {
     return result;
   }
 
+  test("Unsupported barrier calls retain the authored location", async () => {
+    const work = await mkdtemp(join(tmpdir(), "wl-barrier-skip-"));
+    try {
+      const source = join(work, "source.rs");
+      const input = join(work, "source.ll");
+      const inventory = join(work, "inventory");
+      await writeFile(source, "fn main() {\n    std::sync::Barrier::new(1).wait();\n}\n");
+      command("rustup", ["run", "nightly-2026-08-01", "rustc", "-g", "--emit=llvm-ir", source, "-o", input]);
+      // Keep rustc's real debug information but weaken the parameter alignment
+      const ir = await readFile(input, "utf8");
+      const changed = ir.replace(/(call zeroext i1 @\w+7Barrier4wait\(ptr align )8 /, (_, prefix) => prefix + "1 ");
+      expect(changed !== ir).toBe(true);
+      await writeFile(input, changed);
+      const plugin = await cachedPlugin(compilerTools());
+      command("opt", ["-load-pass-plugin", plugin, "-passes=wl-observe", "-verify-each", "-disable-output", input],
+        { env: { ...process.env, WL_OBSERVER_SOURCE: source, WL_OBSERVER_LANGUAGE: "rust", WL_OBSERVER_MODE: "memory",
+          WL_OBSERVER_INVENTORY: inventory } });
+      const line = (await readFile(inventory, "utf8")).split("\n").find((row) =>
+        row.startsWith("WL_SKIP ") && row.includes("rust-barrier-wait"));
+      const skip = JSON.parse(line!.slice(8));
+      expect(skip).toMatchObject({ line: 2, reason: "unsupported-operation" });
+      expect(skip.column).toBeGreaterThan(0);
+      expect(skip.functionName).toContain("main");
+    } finally { await rm(work, { recursive: true, force: true }); }
+  }, 120_000);
+
   test("probes share event sequence", async () => {
     const work = await mkdtemp(join(tmpdir(), "wl-compiler-bridge-"));
     try {

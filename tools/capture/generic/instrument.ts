@@ -90,7 +90,8 @@ function plan(language: Language, text: string, tree: Tree, host: Language, lock
   }
   cPointerProbes(tree.rootNode, state, syntaxMemory);
   rustPointerProbes(tree.rootNode, state, syntaxMemory);
-  if (observeSynchronization) barrierProbes(tree.rootNode, state);
+  // The compiler observes the resolved Rust wait, including locals and shared handles
+  if (observeSynchronization && syntaxMemory) barrierProbes(tree.rootNode, state);
   checkProbes(tree.rootNode, state);
   if (language === "rust" && constRanges.length) {
     const before = state.edits.length;

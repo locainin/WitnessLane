@@ -21,6 +21,7 @@ export interface RecordedRaceAnalysis {
   readonly excludedAccessSites?: readonly ExcludedAccessSite[];
   readonly status: "finding" | "incomplete" | "unsupported" | "not-run";
   readonly observedAccesses: number;
+  readonly disjointAccesses?: number;
   readonly evaluatedOccurrences: number;
   readonly occurrenceKind?: "ordered-address-pairs";
   readonly findings: readonly NativeRaceFinding[];
@@ -192,6 +193,14 @@ export function analyzeRecordedDataRaces(trace: ValidatedTrace, evidence?: Nativ
     return { observedAccesses, evaluatedOccurrences: runtime.evaluatedPairs, findings: runtime.findings,
       status: "finding", reason: runtime.reason };
   }
+  if (runtime?.uncertainPairs) return { ...result, status: "incomplete", reason: runtime.reason };
+  if (runtime?.evaluatedPairs) return { ...result, status: "incomplete", evaluatedOccurrences: runtime.evaluatedPairs,
+    reason: runtime.reason };
+  // Do not count skipped addresses or manufacture clock comparisons for disjoint accesses
+  if (runtime?.disjointAccesses === observedAccesses && !scopeDropsOnly) {
+    return { ...result, status: "incomplete", disjointAccesses: observedAccesses,
+      reason: `No conflicting address overlap across threads in ${observedAccesses} accesses.` };
+  }
   if (qualified && "coverageGap" in qualified) return { ...result, status: "incomplete", reason: qualified.coverageGap };
   const barriers = nativeBarrierCandidates(trace, evidence?.rawChannels);
   const barrierNote = barriers.status === "incomplete" ? ` Barrier evidence: ${barriers.reason}` : "";
@@ -206,10 +215,10 @@ export function analyzeRecordedDataRaces(trace: ValidatedTrace, evidence?: Nativ
       : "shared storage lifetimes and complete synchronization remain unqualified.";
     const mutexNote = ordered.mutexOrdered ? " Qualified mutex handoffs ordered at least one of these pairs." : "";
     return { ...result, evaluatedOccurrences: count, occurrenceKind: "ordered-address-pairs", status: "incomplete",
-      reason: `Qualified synchronization paths ordered ${count} overlapping address ${count === 1 ? "pair" : "pairs"}; ${storageNote}${mutexNote}${ordered.exhausted ? " The bounded pair search was exhausted." : ""}${fence ? " Atomic fence ordering is not modeled; execution of the compiler candidate is unknown." : ""}${barrierNote}` };
+      reason: `Qualified synchronization paths ordered ${count} overlapping address ${count === 1 ? "pair" : "pairs"}; ${storageNote}${mutexNote}${ordered.exhausted ? " The bounded pair search was exhausted." : ""}${fence ? " A skipped atomic fence is not modeled. Its execution is unknown." : ""}${barrierNote}` };
   }
   if (fence) {
-    return { ...result, status: "incomplete", reason: "Atomic fence ordering is not modeled; execution of the compiler candidate is unknown." };
+    return { ...result, status: "incomplete", reason: "A skipped atomic fence is not modeled. Its execution is unknown." };
   }
   const staticAccesses = staticStorage.size;
   if (staticAccesses) {

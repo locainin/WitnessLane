@@ -136,6 +136,8 @@ describe("Replay playback", () => {
     h.playback.start(); clock.tick(); clock.tick();
     expect([h.position(), h.playback.playing]).toEqual([2, false]);
     expect(h.phases).toEqual(["playing", "ended"]);
+    h.playback.reset();
+    expect(h.phases).toEqual(["playing", "ended", "paused"]);
     h.playback.setLoop("recording");
     h.playback.start(); clock.tick();
     expect(h.position()).toBe(1);

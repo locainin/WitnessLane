@@ -295,7 +295,8 @@ function capture(state: WorkspaceState, action: CaptureAction): WorkspaceState {
 function imported(state: WorkspaceState, action: Extract<WorkspaceAction, { type: "import/committed" }>): WorkspaceState {
   if (state.importing?.id !== action.id || state.importing.revision !== state.document.revision) return state;
   const next = replaceSource(state, action.run.source, null);
-  const run = { ...action.run, revision: next.document.revision };
+  // Reuse the deduplicated run key so selectedKey never dangles outside state.runs
+  const run = existingRun(state, action.run) ?? { ...action.run, revision: next.document.revision };
   return { ...next, ...addRun(state, run, run.key), selectedKey: run.key, importing: null,
     playback: { phase: "paused" }, presentation: { view: "replay", version: next.presentation.version } };
 }

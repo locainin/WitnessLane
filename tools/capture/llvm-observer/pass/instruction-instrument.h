@@ -581,6 +581,182 @@ void instrumentComparisonCallsiteAndAssert(Module &module, Function &function, I
   }
 }
 
+// Invokes publish observations only along the normal return edge
+Instruction *afterNormalReturn(Instruction *instruction) {
+  Instruction *insertion = instruction->getNextNode();
+  if (auto *invoke = dyn_cast<InvokeInst>(instruction)) {
+    BasicBlock *edge = SplitEdge(invoke->getParent(), invoke->getNormalDest());
+    insertion = edge ? edge->getTerminator() : nullptr;
+  }
+  return insertion;
+}
+
+// Matches WITNESS_POINTER_VALUE in native/recorder/witness.h
+constexpr uint32_t witnessPointerValue = 13;
+
+// These markers share the normal event pipe. They never replace a lock or a callback
+static void syncMarker(Instruction *point, Value *address, StringRef operation, const DILocation &location,
+                       ObserverEmitter &emitter) {
+  IRBuilder<> builder(point);
+  auto *module = point->getModule();
+  unsigned id = emitter.site("sync", *point->getFunction(), location.getLine(), location.getColumn(),
+                             -1, false, false, 0, "", "", operation);
+  const bool pthread = StringRef(emitter.language) == "c";
+  const char *prefix = pthread ? "g-c-sync-" : "g-r-sync-";
+  auto *site = builder.CreateGlobalString(prefix + std::to_string(id));
+  if (pthread) {
+    auto hook = module->getOrInsertFunction("__wl_pthread_sync", builder.getVoidTy(),
+                                            builder.getPtrTy(), builder.getPtrTy());
+    builder.CreateCall(hook, {site, address});
+    return;
+  }
+  auto event = module->getOrInsertFunction("witness_event", builder.getVoidTy(), builder.getInt32Ty(),
+    builder.getPtrTy(), builder.getInt64Ty(), builder.getInt64Ty());
+  builder.CreateCall(event, {builder.getInt32(witnessPointerValue), site, builder.CreatePtrToInt(address, builder.getInt64Ty()),
+    builder.getInt64(0)});
+}
+
+// A private, statically initialized object with no escaping uses cannot be replaced
+// between acquisitions. Reject aliases and reinitialization before emitting any sites
+static void observeStaticSync(GlobalVariable &object, const ObserverConfig &config, ObserverEmitter &emitter) {
+  if (!object.hasLocalLinkage() || object.isThreadLocal() || object.isConstant() || !object.hasInitializer() ||
+      !object.getInitializer()->isNullValue() || object.use_empty()) return;
+  SmallVector<CallInst *, 8> calls;
+  Function *initializer = nullptr;
+  for (User *user : object.users()) {
+    auto *call = dyn_cast<CallInst>(user);
+    auto *target = call ? call->getCalledFunction() : nullptr;
+    auto *loc = call ? call->getDebugLoc().get() : nullptr;
+    if (!target || !target->isDeclaration() || !loc || !config.sourceMatches(loc->getFile()) ||
+        !supportedPthreadCall(*call, *target, target->getName()) || call->getArgOperand(0) != &object) return;
+    StringRef name = target->getName();
+    if (name == "pthread_once") {
+      auto *fn = dyn_cast<Function>(call->getArgOperand(1));
+      if (!fn || !fn->hasLocalLinkage() || !fn->getReturnType()->isVoidTy() || !fn->arg_empty() ||
+          fn->isVarArg() || fn->getCallingConv() != CallingConv::C || (initializer && fn != initializer)) return;
+      initializer = fn;
+    } else if (name != "pthread_rwlock_rdlock" && name != "pthread_rwlock_wrlock" &&
+               name != "pthread_rwlock_unlock" && name != "pthread_rwlock_destroy") return;
+    calls.push_back(call);
+  }
+  if (initializer) {
+    // The callback's normal return publishes the writes, even if another caller
+    // returns from pthread_once before the initializing thread resumes
+    if (llvm::any_of(calls, [](CallInst *call) { return call->getCalledFunction()->getName() != "pthread_once"; }) ||
+        llvm::any_of(initializer->users(), [&](const User *user) {
+          auto *call = dyn_cast<CallInst>(user);
+          return !call || call->getCalledFunction() != calls.front()->getCalledFunction() || call->getArgOperand(0) != &object;
+        })) return;
+    // No instruction may separate a musttail call from its return
+    for (BasicBlock &block : *initializer)
+      if (block.getTerminatingMustTailCall()) return;
+    for (BasicBlock &block : *initializer) {
+      auto *ret = dyn_cast<ReturnInst>(block.getTerminator());
+      if (ret) syncMarker(ret, &object, "publish", *calls.front()->getDebugLoc(), emitter);
+    }
+  }
+  for (auto *call : calls) {
+    StringRef name = call->getCalledFunction()->getName();
+    if (name == "pthread_rwlock_destroy") continue;
+    auto &location = *call->getDebugLoc();
+    // Release before the actual unlock, then confirm its status on the same thread
+    if (name == "pthread_rwlock_unlock") syncMarker(call, &object, "unlock", location, emitter);
+    auto *after = call->getNextNode();
+    IRBuilder<> builder(after);
+    auto *address = builder.CreateSelect(builder.CreateIsNull(call), &object,
+                                         ConstantPointerNull::get(object.getType()));
+    StringRef op = initializer ? "once" : name == "pthread_rwlock_rdlock" ? "read" :
+      name == "pthread_rwlock_wrlock" ? "write" : "unlock-end";
+    syncMarker(after, address, op, location, emitter);
+  }
+}
+
+static void observeMutexBorrow(CallBase &call, uint64_t offset, const DILocation &location, ObserverEmitter &emitter) {
+  auto *after = afterNormalReturn(&call);
+  if (!after) return;
+  IRBuilder<> before(&call);
+  auto *word = before.CreateConstGEP1_64(before.getInt8Ty(), call.getArgOperand(0), offset);
+  auto *address = before.CreatePtrToInt(word, before.getInt64Ty());
+  auto event = call.getModule()->getOrInsertFunction("witness_event", before.getVoidTy(), before.getInt32Ty(),
+    before.getPtrTy(), before.getInt64Ty(), before.getInt64Ty());
+  auto mark = [&](Instruction *point, StringRef operation) {
+    unsigned id = emitter.site("mutex-borrow", *call.getFunction(), location.getLine(), location.getColumn(),
+                               -1, false, false, 0, "", "", operation);
+    IRBuilder<> builder(point);
+    auto *site = builder.CreateGlobalString("g-r-mutex-borrow-" + std::to_string(id));
+    // WITNESS_POINTER_VALUE carries the borrowed address without inventing a lock operation
+    builder.CreateCall(event, {builder.getInt32(witnessPointerValue), site, address, builder.getInt64(0)});
+  };
+  mark(&call, "begin");
+  mark(after, "end");
+}
+
+// A barrier can move after construction. Read only its immutable participant count
+// at the live borrow, using the qualified compiler's description of std::sync::Barrier
+static std::optional<uint64_t> rustBarrierCountOffset(Module &module) {
+  DebugInfoFinder debug;
+  debug.processModule(module);
+  for (const DIType *type : debug.types()) {
+    const auto *barrier = dyn_cast<DICompositeType>(type);
+    if (!barrier || barrier->getName() != "Barrier") continue;
+    const auto *ns = dyn_cast_or_null<DINamespace>(barrier->getScope());
+    const auto *sync = ns ? dyn_cast_or_null<DINamespace>(ns->getScope()) : nullptr;
+    const auto *standard = sync ? dyn_cast_or_null<DINamespace>(sync->getScope()) : nullptr;
+    if (!standard || standard->getName() != "std" || sync->getName() != "sync" || ns->getName() != "barrier") continue;
+    for (const DINode *item : barrier->getElements()) {
+      const auto *field = dyn_cast<DIDerivedType>(item);
+      if (field && field->getTag() == dwarf::DW_TAG_member && field->getName() == "num_threads" &&
+          field->getBaseType() && field->getBaseType()->getName() == "usize" && field->getSizeInBits() == 64 &&
+          field->getOffsetInBits() % 64 == 0 && barrier->getSizeInBits() >= 64 &&
+          field->getOffsetInBits() <= barrier->getSizeInBits() - 64) return field->getOffsetInBits() / 8;
+    }
+  }
+  return std::nullopt;
+}
+
+static void observeRustBarriers(Module &module, const ObserverConfig &config, ObserverEmitter &emitter) {
+  for (Function &wait : module) {
+    // The wait body lives in precompiled std, so the declaration has no DISubprogram
+    if (!wait.isDeclaration() || !wait.getName().ends_with("7Barrier4wait") ||
+        demangle(wait.getName().str()) != "<std::sync::barrier::Barrier>::wait") continue;
+    auto offset = rustBarrierCountOffset(module);
+    for (User *user : wait.users()) {
+      auto *call = dyn_cast<CallBase>(user);
+      const auto *location = call ? call->getDebugLoc().get() : nullptr;
+      if (!call || !location || !config.sourceMatches(location->getFile())) {
+        emitter.skip(wait, 0, 0, "rust-barrier-wait", "unsupported-operation");
+        continue;
+      }
+      if (call->getCalledFunction() != &wait || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) || call->isMustTailCall() ||
+          !offset || call->arg_size() != 1 || !call->getArgOperand(0)->getType()->isPointerTy() ||
+          call->getParamAlign(0).valueOrOne() < Align(8) || !call->getType()->isIntegerTy(1) ||
+          !call->hasRetAttr(Attribute::ZExt)) {
+        emitter.skip(*call->getFunction(), location->getLine(), location->getColumn(), "rust-barrier-wait", "unsupported-operation");
+        continue;
+      }
+      auto *after = afterNormalReturn(call);
+      if (!after) {
+        emitter.skip(*call->getFunction(), location->getLine(), location->getColumn(), "rust-barrier-wait", "unsupported-control-flow");
+        continue;
+      }
+      unsigned id = emitter.site("rust-barrier", *call->getFunction(), location->getLine(), location->getColumn(),
+                                 -1, false, false, 0, "", "", "rust-barrier-wait");
+      IRBuilder<> before(call);
+      auto *address = call->getArgOperand(0);
+      auto *site = before.CreateGlobalString("g-r-rust-barrier-" + std::to_string(id));
+      auto *count = before.CreateLoad(before.getInt64Ty(), before.CreateConstGEP1_64(before.getInt8Ty(), address, *offset));
+      auto arrive = module.getOrInsertFunction("__wl_rust_barrier_arrive", before.getVoidTy(),
+                                               before.getPtrTy(), before.getPtrTy(), before.getInt64Ty());
+      auto leave = module.getOrInsertFunction("__wl_rust_barrier_leave", before.getVoidTy(),
+                                              before.getPtrTy(), before.getPtrTy(), before.getInt32Ty());
+      before.CreateCall(arrive, {site, address, count});
+      IRBuilder<> returned(after);
+      // Preserve the user's BarrierWaitResult and map the unique leader to the serial return
+      returned.CreateCall(leave, {site, address, returned.CreateSExt(call, returned.getInt32Ty())});
+    }
+  }
+}
+
 void instrumentRustAtomicCall(const Module &module, const Function &function, Instruction *instruction, CallBase *call,
                               const DILocation *location, StringRef rustMethod, bool rustBoolean, bool rustPointer,
                               bool rustCompare, bool rustLoad, bool rustStore, bool rustRmw,
@@ -653,7 +829,7 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
   Value *value = rustStore ? operand : call;
   if (call->arg_size() != expectedArgs || !call->getArgOperand(0)->getType()->isPointerTy() ||
       !value || (!value->getType()->isIntegerTy() && !value->getType()->isPointerTy()) ||
-      (rustRmw && operand->getType() != value->getType()) || (rustPointer && rustMethod == "fetch_add")) {
+      (rustRmw && operand->getType() != value->getType()) || (rustPointer && rustMethod != "swap")) {
     emitter.skip(function, location->getLine(), location->getColumn(), rustRmw ? "atomic-rmw" : rustLoad ? "load" : "store", "unsupported-operation");
     return;
   }
@@ -675,18 +851,15 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
     emitter.skip(function, location->getLine(), location->getColumn(), operation, "unsupported-pointer");
     return;
   }
-  Instruction *insertion = instruction->getNextNode();
-  if (auto *invoke = dyn_cast<InvokeInst>(instruction)) {
-    BasicBlock *edge = SplitEdge(invoke->getParent(), invoke->getNormalDest());
-    insertion = edge ? edge->getTerminator() : nullptr;
-  }
+  Instruction *insertion = afterNormalReturn(instruction);
   if (!insertion) {
     emitter.skip(function, location->getLine(), location->getColumn(), rustRmw ? "atomic-rmw" : rustLoad ? "load" : "store", "unsupported-control-flow");
     return;
   }
   IRBuilder<> after(insertion);
   const bool exchange = rustMethod == "swap";
-  const StringRef rmwOperationName = exchange ? "exchange" : "fetch-add";
+  const bool bitwiseOr = rustMethod == "fetch_or";
+  const StringRef rmwOperationName = exchange ? "exchange" : bitwiseOr ? "fetch-or" : "fetch-add";
   unsigned id = emitter.site(rustRmw ? "atomicrmw" : rustLoad ? "valueread" : "valuewrite", function,
     location->getLine(), location->getColumn(), -1, true, false, bits / 8, orderName(orderCodeValue), "",
     rustRmw ? rmwOperationName : "", false, "", "", 0, call->getArgOperand(0));
@@ -695,9 +868,9 @@ void instrumentRustAtomicCall(const Module &module, const Function &function, In
   if (rustRmw) {
     auto *old = after.CreateFreeze(call);
     auto *argument = after.CreateFreeze(operand);
-    auto *result = exchange ? argument : after.CreateAdd(old, argument);
+    auto *result = exchange ? argument : bitwiseOr ? after.CreateOr(old, argument) : after.CreateAdd(old, argument);
     after.CreateCall(hooks.rmw, {ConstantInt::get(u32, id), ConstantInt::get(u32, bits / 8),
-      ConstantInt::get(u32, exchange ? 0 : 1), extend(argument), extend(old), extend(result),
+      ConstantInt::get(u32, exchange ? 0 : bitwiseOr ? 2 : 1), extend(argument), extend(old), extend(result),
       address, ConstantInt::get(u32, orderCodeValue)});
   } else {
     after.CreateCall(hooks.memory, {ConstantInt::get(u32, rustLoad ? 4 : 5), ConstantInt::get(u32, id),
@@ -740,8 +913,8 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   const bool rustCompare = rustAtomic && (rustMethod == "compare_exchange" || rustMethod == "compare_exchange_weak");
   const bool rustLoad = rustAtomic && rustMethod == "load";
   const bool rustStore = rustAtomic && rustMethod == "store";
-  const bool rustRmw = rustAtomic && (rustMethod == "swap" || rustMethod == "fetch_add");
-  const bool rustUnknownRmw = rustAtomic && rustMethod.starts_with("fetch_") && rustMethod != "fetch_add";
+  const bool rustRmw = rustAtomic && (rustMethod == "swap" || rustMethod == "fetch_add" || rustMethod == "fetch_or");
+  const bool rustUnknownRmw = rustAtomic && rustMethod.starts_with("fetch_") && rustMethod != "fetch_add" && rustMethod != "fetch_or";
   const bool fenceOperation = isa<FenceInst>(instruction) ||
     (call && config.isRust && rustFenceCall(*call));
   const bool compareOperation = isa<AtomicCmpXchgInst>(instruction) || rustCompare;
@@ -760,7 +933,23 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     return;
   }
   if (fenceOperation) {
-    emitter.skip(function, location->getLine(), location->getColumn(), "atomic-fence", "unsupported-operation");
+    // Single-thread and compiler-only fences cannot publish between threads
+    int order = -1;
+    if (auto *fence = dyn_cast<FenceInst>(instruction)) {
+      if (fence->getSyncScopeID() == SyncScope::System) order = static_cast<int>(orderCode(fence->getOrdering()));
+    } else if (call->getCalledFunction()->getSubprogram()->getName() == "fence" &&
+               call->arg_size() == 1 && call->getArgOperand(0)->getType()->isIntegerTy(8)) {
+      order = rustOrder(call->getArgOperand(0));
+    }
+    Instruction *insertion = order > 0 ? afterNormalReturn(instruction) : nullptr;
+    if (!insertion) {
+      emitter.skip(function, location->getLine(), location->getColumn(), "atomic-fence",
+        order > 0 ? "unsupported-control-flow" : "unsupported-operation");
+      return;
+    }
+    unsigned id = emitter.site("atomicfence", function, location->getLine(), location->getColumn(),
+      -1, true, false, 0, orderName(static_cast<unsigned>(order)));
+    IRBuilder<>(insertion).CreateCall(hooks.fence, {ConstantInt::get(u32, id)});
     return;
   }
   if (rustAtomic && !rustSupported && (rustCompare || rustRmw || rustUnknownRmw || rustLoad || rustStore)) {
@@ -818,7 +1007,8 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   } else if (auto *rmw = dyn_cast<AtomicRMWInst>(instruction)) {
     const bool exchange = rmw->getOperation() == AtomicRMWInst::Xchg;
     const bool add = rmw->getOperation() == AtomicRMWInst::Add;
-    if ((!exchange && !add) || rmw->getSyncScopeID() != SyncScope::System ||
+    const bool bitwiseOr = rmw->getOperation() == AtomicRMWInst::Or;
+    if ((!exchange && !add && !bitwiseOr) || rmw->getSyncScopeID() != SyncScope::System ||
         (!rmw->getValOperand()->getType()->isIntegerTy() &&
          !(exchange && rmw->getValOperand()->getType()->isPointerTy()))) {
       emitter.skip(function, location->getLine(), location->getColumn(), "atomic-rmw", "unsupported-operation");
@@ -840,15 +1030,15 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
     }
     IRBuilder<> after(insertion);
     unsigned id = emitter.site("atomicrmw", function, location->getLine(), location->getColumn(), -1, true,
-      rmw->isVolatile(), bits / 8, toIRString(rmw->getOrdering()), "", exchange ? "exchange" : "fetch-add",
+      rmw->isVolatile(), bits / 8, toIRString(rmw->getOrdering()), "", exchange ? "exchange" : bitwiseOr ? "fetch-or" : "fetch-add",
       false, "", "", 0, rmw->getPointerOperand());
     auto *operand = after.CreateFreeze(rmw->getValOperand());
     auto *observed = after.CreateFreeze(rmw);
-    auto *result = exchange ? operand : after.CreateAdd(observed, operand);
+    auto *result = exchange ? operand : bitwiseOr ? after.CreateOr(observed, operand) : after.CreateAdd(observed, operand);
     auto extend = [&](Value *input) { return atomicValue(after, input, u64); };
     auto *recordAddress = after.CreatePtrToInt(after.CreateFreeze(rmw->getPointerOperand()), u64);
     after.CreateCall(hooks.rmw, {ConstantInt::get(u32, id), ConstantInt::get(u32, bits / 8),
-      ConstantInt::get(u32, exchange ? 0 : 1), extend(operand), extend(observed), extend(result),
+      ConstantInt::get(u32, exchange ? 0 : bitwiseOr ? 2 : 1), extend(operand), extend(observed), extend(result),
       recordAddress, ConstantInt::get(u32, orderCode(rmw->getOrdering()))});
     recordObservedGlobalAtomic(module, rmw->getPointerOperand(), bits / 8, observedGlobals);
     if (rmw->getValOperand()->getType()->isPointerTy())
@@ -983,4 +1173,152 @@ void instrumentAtomicAndMemory(const Module &module, const Function &function, I
   if (isAtomic) recordObservedGlobalAtomic(module, address, bits / 8, observedGlobals);
   if (isAtomic && value->getType()->isPointerTy())
     emitter.skip(function, location->getLine(), location->getColumn(), "atomic-pointer-provenance", "unsupported-provenance");
+}
+
+// Only support layouts where &RwLock<T>, &inner and &inner.state identify the same
+// word. Both guard drops already carry that exact pointer to the release operation
+static const DICompositeType *rustRwlockBackend(const DICompositeType &lock) {
+  auto firstField = [](const DICompositeType &type, StringRef name, unsigned bits) -> const DICompositeType * {
+    for (const DINode *node : type.getElements()) {
+      const auto *field = dyn_cast_or_null<DIDerivedType>(node);
+      if (field && field->getTag() == dwarf::DW_TAG_member && field->getName() == name &&
+          field->getOffsetInBits() == 0 && field->getSizeInBits() == bits && type.getSizeInBits() >= bits)
+        return dyn_cast_or_null<DICompositeType>(field->getBaseType());
+    }
+    return nullptr;
+  };
+  const auto *inner = firstField(lock, "inner", 64);
+  const auto *state = inner ? firstField(*inner, "state", 32) : nullptr;
+  if (!isRustAtomicDIType(state) || state->getName() != "Atomic<u32>" || inner->getName() != "RwLock") return nullptr;
+  return inner;
+}
+
+static bool rustRwlockFutex(const DISubprogram *sub, const DICompositeType *inner, StringRef method) {
+  return sub && sub->getScope() == inner && sub->getName() == method &&
+    rustStdFile(sub->getFile(), "library/std/src/sys/sync/rwlock/futex.rs");
+}
+
+// The pinned backend reserves the low 30 bits for readers or the exclusive owner
+constexpr uint32_t rustRwlockWriter = (1U << 30) - 1;
+
+static bool rustRwlockAcquire(Function &method, const DICompositeType *inner, bool write) {
+  if (method.isDeclaration() || !method.hasLocalLinkage() || !method.getReturnType()->isVoidTy() ||
+      method.arg_size() != 2 || !method.hasStructRetAttr() || !method.getArg(1)->getType()->isPointerTy()) return false;
+  // The read helper blocks until ownership. The write fast path is inlined, and
+  // only the normal return of the enclosing method also covers contended writers
+  for (Instruction &instruction : method.getEntryBlock()) {
+    auto *call = dyn_cast<CallInst>(&instruction);
+    const auto *target = call ? call->getCalledFunction() : nullptr;
+    if (!target || target->isDeclaration() || call->arg_empty() || call->getArgOperand(0) != method.getArg(1)) continue;
+    if (!write && call->arg_size() == 1 && rustRwlockFutex(target->getSubprogram(), inner, "read")) return true;
+    if (!write || call->arg_size() != 5 || !target->getSubprogram() ||
+        target->getSubprogram()->getName() != "atomic_compare_exchange_weak<u32>" ||
+        !constantEquals(call->getArgOperand(1), 0) || !constantEquals(call->getArgOperand(2), rustRwlockWriter) ||
+        !constantEquals(call->getArgOperand(3), 2) || !constantEquals(call->getArgOperand(4), 0)) continue;
+    for (auto *loc = call->getDebugLoc().get(); loc; loc = loc->getInlinedAt())
+      if (rustRwlockFutex(loc->getScope()->getSubprogram(), inner, "write")) return true;
+  }
+  return false;
+}
+
+static AtomicRMWInst *rustRwlockRelease(Function &drop, const DICompositeType *inner, bool write) {
+  if (drop.isDeclaration() || !drop.hasLocalLinkage() || drop.arg_size() != 1) return nullptr;
+  AtomicRMWInst *release = nullptr;
+  for (Instruction &instruction : drop.getEntryBlock()) {
+    auto *rmw = dyn_cast<AtomicRMWInst>(&instruction);
+    if (!rmw) continue;
+    if (release || rmw->getOperation() != AtomicRMWInst::Sub || rmw->getOrdering() != AtomicOrdering::Release ||
+        rmw->getSyncScopeID() != SyncScope::System || !rmw->getValOperand()->getType()->isIntegerTy(32) ||
+        !constantEquals(rmw->getValOperand(), write ? rustRwlockWriter : 1)) return nullptr;
+    for (auto *loc = rmw->getDebugLoc().get(); loc; loc = loc->getInlinedAt())
+      if (rustRwlockFutex(loc->getScope()->getSubprogram(), inner, write ? "write_unlock" : "read_unlock"))
+        release = rmw;
+    if (!release) return nullptr;
+  }
+  return release;
+}
+
+static void observeRustRwlocks(Module &module, const ObserverConfig &config, ObserverEmitter &emitter) {
+  if (config.focusedLines || config.atomicOnly) return;
+  CallBase *scope = nullptr;
+  const DICompositeType *lock = nullptr;
+  // A single directly borrowed local supplies an authored location for the shared
+  // drop bodies. The trace must also match each event to this live borrow's address
+  for (Function &function : module) {
+    const auto *sub = function.getSubprogram();
+    if (!sub || !sub->getName().starts_with("scope<") || !rustStdFile(sub->getFile(), "library/std/src/thread/scoped.rs"))
+      continue;
+    // Source-installed sysroots use real paths without the commit in the filename
+    if (!sub->getUnit() || !sub->getUnit()->getProducer().contains(rustCompilerCommit.take_front(9))) return;
+    for (User *user : function.users()) {
+      auto *call = dyn_cast<CallBase>(user);
+      if (!call || call->getCalledFunction() != &function || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) ||
+          !call->getDebugLoc() || !config.sourceMatches(call->getDebugLoc()->getFile())) continue;
+      DenseMap<const Value *, const DIType *> locals;
+      collectLocalDITypes(*call->getFunction(), locals);
+      const auto *type = scopedRustLockType(*call, locals, "&std::sync::poison::rwlock::RwLock<");
+      if (!type) continue;
+      if (scope) return;
+      scope = call;
+      lock = type;
+    }
+  }
+  const auto *inner = lock ? rustRwlockBackend(*lock) : nullptr;
+  if (!inner || lock->getTemplateParams().size() != 1) return;
+
+  struct Mode {
+    SmallVector<std::pair<CallBase *, Instruction *>, 4> acquisitions;
+    AtomicRMWInst *release = nullptr;
+    bool complete() const { return release ? !acquisitions.empty() : acquisitions.empty(); }
+  } read, write;
+  for (Function &function : module) {
+    const auto *sub = function.getSubprogram();
+    if (!sub || !rustStdFile(sub->getFile(), "library/std/src/sync/poison/rwlock.rs") ||
+        sub->getRawTemplateParams() != lock->getRawTemplateParams()) continue;
+    StringRef name = sub->getName();
+    // Unobserved changes in guard mode or a second acquisition protocol could
+    // otherwise pair a successful call with a different guard's release
+    if (name.starts_with("downgrade<") || name.starts_with("try_read<") || name.starts_with("try_write<")) return;
+    if (sub->getScope() == lock && (name.starts_with("read<") || name.starts_with("write<"))) {
+      const bool exclusive = name.starts_with("write<");
+      if (!rustRwlockAcquire(function, inner, exclusive)) return;
+      for (User *user : function.users()) {
+        auto *call = dyn_cast<CallBase>(user);
+        if (!call || call->getCalledFunction() != &function || (!isa<CallInst>(call) && !isa<InvokeInst>(call)) ||
+            call->arg_size() != 2 || !call->getArgOperand(1)->getType()->isPointerTy() ||
+            call->isMustTailCall() || !call->getDebugLoc() || !config.sourceMatches(call->getDebugLoc()->getFile())) return;
+        (exclusive ? write : read).acquisitions.emplace_back(call, nullptr);
+      }
+    } else if (name.starts_with("drop<") && sub->getType()) {
+      auto types = sub->getType()->getTypeArray();
+      const auto *ref = types.size() == 2 ? dyn_cast_or_null<DIDerivedType>(types[1]) : nullptr;
+      const auto *guard = ref ? dyn_cast_or_null<DICompositeType>(ref->getBaseType()) : nullptr;
+      if (!guard || guard->getScope() != lock->getScope()) return;
+      const bool exclusive = guard->getName().starts_with("RwLockWriteGuard<");
+      if (!exclusive && !guard->getName().starts_with("RwLockReadGuard<")) return;
+      auto &release = (exclusive ? write : read).release;
+      if (release) return;
+      release = rustRwlockRelease(function, inner, exclusive);
+      if (!release) return;
+    }
+  }
+  if ((!read.release && !write.release) || !read.complete() || !write.complete()) return;
+  // Prepare every normal edge before publishing any part of the protocol
+  auto *end = afterNormalReturn(scope);
+  if (!end) return;
+  for (Mode *mode : {&read, &write}) for (auto &[call, after] : mode->acquisitions) {
+    after = afterNormalReturn(call);
+    if (!after) return;
+  }
+  const auto &location = *scope->getDebugLoc().get();
+  syncMarker(scope, scope->getArgOperand(0), "borrow-begin", location, emitter);
+  syncMarker(end, scope->getArgOperand(0), "borrow-end", location, emitter);
+  for (const Mode *mode : {&read, &write}) {
+    if (!mode->release) continue;
+    // PoisonError also owns a live guard. An unwind before the method returns
+    // never supplies one, so no event belongs on the exceptional edge
+    for (const auto &[call, after] : mode->acquisitions)
+      syncMarker(after, call->getArgOperand(1), mode == &write ? "write" : "read", *call->getDebugLoc(), emitter);
+    syncMarker(mode->release, mode->release->getPointerOperand(), "unlock", location, emitter);
+  }
 }

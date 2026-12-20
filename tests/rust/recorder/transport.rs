@@ -148,7 +148,9 @@ fn snapshot_marks_uncommitted_reserved_slot_incomplete() {
     assert!(g_live_inc);
 
     gapped.stop();
-    let (g_stop, g_stop_inc) = gapped.snapshot(1024, true).expect("gapped stopped snapshot");
+    let (g_stop, g_stop_inc) = gapped
+        .snapshot(1024, true)
+        .expect("gapped stopped snapshot");
     assert_eq!(g_stop, b"");
     assert!(g_stop_inc);
 

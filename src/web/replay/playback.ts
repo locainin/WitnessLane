@@ -130,9 +130,11 @@ export class PlaybackController {
   }
 
   reset(): void {
+    const ended = this.playback.kind === "ended";
     this.pause();
     this.playback = { kind: "paused" };
     this.loop = { mode: "off" };
+    if (ended) this.options.onPhase("paused");
     this.options.onChange();
   }
 

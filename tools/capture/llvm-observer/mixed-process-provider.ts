@@ -42,6 +42,7 @@ function unit(output: UnitOutput) {
   let remaining = "";
   let closed = false;
   let peerRowsStarted = false;
+  let boundaries = false;
   let summary: z.infer<typeof summarySchema> | undefined;
   let incomplete: z.infer<typeof incompleteSchema> | undefined;
   for (const line of output.text.split("\n").slice(0, -1)) {
@@ -75,14 +76,17 @@ function unit(output: UnitOutput) {
       continue;
     }
     if (line.trim()) closed = true;
-    if (line.startsWith(summaryPrefix)) {
+    if (line === 'WL_PROCESS_PROVIDER_BOUNDARIES {"version":1}') {
+      if (boundaries) throw new Error("Duplicate mixed boundary receipt");
+      boundaries = true;
+    } else if (line.startsWith(summaryPrefix)) {
       const value = line.slice(summaryPrefix.length);
       const parsed: unknown = JSON.parse(value);
       if (JSON.stringify(parsed) !== value) throw new Error("Invalid mixed provider summary encoding");
       summary = summarySchema.parse(parsed);
       if (summary.obligations !== rows.length) throw new Error("Mixed provider row count differs");
     } else if (line.startsWith(incompletePrefix)) {
-      if (rows.length > 0 || peers.length > 0) throw new Error("Invalid mixed provider incomplete marker");
+      if (boundaries || rows.length > 0 || peers.length > 0) throw new Error("Invalid mixed provider incomplete marker");
       const value = line.slice(incompletePrefix.length);
       const parsed: unknown = JSON.parse(value);
       if (canonicalJson(parsed) !== value) throw new Error("Invalid mixed provider incomplete encoding");
@@ -92,7 +96,7 @@ function unit(output: UnitOutput) {
     } else remaining += line + "\n";
   }
   if (!summary && !incomplete) throw new Error("Mixed provider summary is missing");
-  return { language: output.language, identity: verifiedIdentity, rows, peers, summary, incomplete, text: remaining,
+  return { language: output.language, identity: verifiedIdentity, rows, peers, summary, incomplete, boundaries, text: remaining,
     rowsSha256: createHash("sha256").update(encoded).digest("hex"),
     peersSha256: createHash("sha256").update(encodedPeers).digest("hex") };
 }
@@ -137,5 +141,8 @@ export function mixedProcessProviders(outputs: readonly UnitOutput[], sources: R
       irSha256: id.irSha256, compilerSha256: id.compilerSha256, ...(id.driverSha256 ? { driverSha256: id.driverSha256 } : {}),
       count: rows.length, obligationsSha256: rowsSha256, ...(hasPeers ? { peerCount: peers.length, peerObligationsSha256: peersSha256 } : {}) })),
     count, obligations: [...c.rows, ...rust.rows], ...(hasPeers ? { peerObligations: [...c.peers, ...rust.peers] } : {}) }) : undefined;
-  return { outputs: [{ language: c.language, text: c.text }, { language: rust.language, text: rust.text }], evidence };
+  if ((c.boundaries || rust.boundaries) && (!hasPeers || evidence)) throw new Error("Unresolved mixed boundary receipt");
+  // A single marker or a legacy empty summary cannot establish paired coverage
+  const profile = c.boundaries && rust.boundaries ? 'WL_PROCESS_BOUNDARY_PROFILE {"version":1}\n' : "";
+  return { outputs: [c, rust].map(({ language, text }) => ({ language, text: text + profile })), evidence };
 }

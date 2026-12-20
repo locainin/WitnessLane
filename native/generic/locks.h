@@ -11,6 +11,8 @@ uint64_t __wl_rust_mutex_request(const void *word, int blocking);
 void __wl_rust_mutex_result(uint64_t id, const void *word, int acquired);
 void __wl_rust_mutex_release(const void *word);
 void __wl_rust_mutex_released(const void *word);
+void __wl_rust_barrier_arrive(const char *site, const void *address, uint64_t count);
+void __wl_rust_barrier_leave(const char *site, const void *address, int status);
 
 int witness_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr, const char *site);
 int witness_mutex_destroy(pthread_mutex_t *mutex, const char *site);

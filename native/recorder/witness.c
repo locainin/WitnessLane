@@ -334,6 +334,30 @@ static int qualified_c_thread_custody_libc(void) {
 #endif
 }
 
+// A peer object can supply a function with a pthread name. Only trust the
+// linked libc implementations, without taking an application lock to cache them
+void __wl_pthread_sync(const char *site, const void *address) {
+#if defined(__GLIBC__) && defined(__x86_64__)
+    int saved_errno = errno;
+    if (!witness_probe_enter()) return;
+    static _Thread_local int qualified;
+    if (!qualified) {
+#define PROVIDER(symbol) witness_function_provider(&(__typeof__(symbol) *){symbol}, sizeof(&(symbol)))
+        const void *libc = witness_glibc_provider();
+        qualified = libc && !loader_injection_observed() && PROVIDER(pthread_once) == libc &&
+            PROVIDER(pthread_rwlock_rdlock) == libc && PROVIDER(pthread_rwlock_wrlock) == libc &&
+            PROVIDER(pthread_rwlock_unlock) == libc ? 1 : -1;
+#undef PROVIDER
+    }
+    if (qualified > 0) witness_event(WITNESS_POINTER_VALUE, site, (uintptr_t)address, 0);
+    witness_probe_leave();
+    errno = saved_errno;
+#else
+    (void)site;
+    (void)address;
+#endif
+}
+
 void witness_qualify_c_thread_libc(void) {
     int saved_errno = errno;
     if (!witness_recording_allowed()) return;

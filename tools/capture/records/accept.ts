@@ -96,6 +96,11 @@ export function accept(state: State, raw: RawRecord): boolean {
     }
   }
   // Check compiler-provided details before advancing thread state
+  if (raw.kind === "atomicfence" &&
+      (state.compilerSites.get(raw.site)?.kind !== "atomicfence" || raw.value !== "0" || raw.extra !== "0")) {
+    state.reasons.push("invalid compiler fence");
+    return false;
+  }
   if (raw.kind === "callsite") {
     const compiler = state.compilerSites.get(raw.site);
     if (!compiler || (compiler.kind !== "callsite" && compiler.kind !== "module-load" && compiler.kind !== "indirect-call") ||

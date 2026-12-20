@@ -138,6 +138,10 @@ impl Fixture {
     }
 
     fn spawn(&self, slots: u32) -> Run {
+        self.spawn_with(slots, "WL_TEST_IDENTITY")
+    }
+
+    fn spawn_with(&self, slots: u32, mode: &str) -> Run {
         let fd = memfd_create(
             "loader-audit-test",
             MFdFlags::MFD_CLOEXEC | MFdFlags::MFD_ALLOW_SEALING,
@@ -177,7 +181,7 @@ impl Fixture {
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("LANG", "C")
-            .env("WL_TEST_IDENTITY", "1")
+            .env(mode, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -380,6 +384,8 @@ fn process_session_emits_owned_receipt() {
     let run_id = *uuid::Uuid::new_v4().as_bytes();
     let session = launch_process::prepare(&mut command, run_id, fixture.objects)
         .expect("prepare observation");
+    // A plain launch must not request per-CPU perf resources without a mixed coverage gap
+    assert!(!session.observe_tasks);
     let mut child = command.spawn().expect("spawn target");
     let pidfd = pin_fixture(&child);
     let receiver = session
@@ -395,6 +401,18 @@ fn process_session_emits_owned_receipt() {
     assert_eq!(receipt["runId"], uuid::Uuid::from_bytes(run_id).to_string());
     assert_eq!(receipt["pid"], child.id().to_string());
     assert_eq!(receipt["complete"], false);
+}
+
+#[test]
+fn reports_missing_loader_shutdown() {
+    let fixture = Fixture::new();
+    let mut run = fixture.spawn_with(CAPACITY, "WL_TEST_RAW_EXIT");
+    let observation = snapshot(&mut run, &fixture.objects, &self_vdso_sha256())
+        .expect("observe startup before immediate exit");
+    assert!(run.child.wait().expect("wait for target").success());
+    // A successful process exit alone cannot complete the loader history
+    let error = observation.finish().expect_err("missing final record");
+    assert!(error.to_string().contains("final loader record"), "{error}");
 }
 
 #[test]

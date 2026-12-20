@@ -120,6 +120,7 @@ pub struct Builder<'a> {
     link_audit: Option<link_audit::LinkAuditSession>,
     launch_link: Option<launch_link::Recipe>,
     runtime_effects_outputs: Vec<serde_json::Value>,
+    pub(crate) mixed_coverage_gap: Option<String>,
     pub commands: Vec<Vec<String>>,
 }
 
@@ -167,6 +168,7 @@ impl<'a> Builder<'a> {
             link_audit: None,
             launch_link: None,
             runtime_effects_outputs: Vec::new(),
+            mixed_coverage_gap: None,
             commands: Vec::new(),
         }
     }

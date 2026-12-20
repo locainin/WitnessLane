@@ -35,7 +35,7 @@ const sourceRange = z.strictObject({
 });
 const language = z.enum(["c", "rust"]);
 // One run contains one supervised process and its recorded thread lifetimes
-const eventKind = z.enum(["threadstart", "threadend", "scopeenter", "scopeexit", "scopeabort", "valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "comparison", "callsite", "heapallocate", "heapfreeattempt", "heapfreecomplete", "heapaccess", "pointervalue", "barrierinit", "barrierarrive", "barrierleave", "barrierdestroy", "check", "joincomplete", "captureend", "status", "provenance"]);
+const eventKind = z.enum(["threadstart", "threadend", "scopeenter", "scopeexit", "scopeabort", "valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "atomicfence", "comparison", "callsite", "heapallocate", "heapfreeattempt", "heapfreecomplete", "heapaccess", "pointervalue", "barrierinit", "barrierarrive", "barrierleave", "barrierdestroy", "check", "joincomplete", "captureend", "status", "provenance"]);
 export const CompareExchangePayloadSchema = z.strictObject({
   operation: z.literal("compare-exchange"),
   expectedBefore: decimal,
@@ -47,7 +47,7 @@ export const CompareExchangePayloadSchema = z.strictObject({
   failureOrder: z.enum(["relaxed", "acquire", "seq-cst"]),
 });
 export const AtomicRmwPayloadSchema = z.strictObject({
-  operation: z.enum(["exchange", "fetch-add"]),
+  operation: z.enum(["exchange", "fetch-add", "fetch-or"]),
   operand: decimal,
   result: decimal,
   order: z.enum(["relaxed", "acquire", "release", "acq-rel", "seq-cst"]),
@@ -58,7 +58,7 @@ export const BarrierObservationSchema = z.strictObject({
   status: integer.refine((value) => integerPattern.test(value) && BigInt(value) >= -2147483648n && BigInt(value) <= 2147483647n).nullable(),
   lifetime: decimal.refine((value) => value !== "0").optional(),
   ordinal: decimal.refine((value) => value !== "0").optional(),
-}).refine((value) => (value.lifetime === undefined) === (value.ordinal === undefined));
+}).refine((value) => value.lifetime === undefined || value.ordinal !== undefined);
 const memoryAccess = z.strictObject({
   address: decimal,
   widthBytes: z.literal([1, 2, 4, 8]),
@@ -87,6 +87,7 @@ const eventSchema = z.strictObject({
   memory: memoryAccess.optional(),
   atomic: CompareExchangePayloadSchema.optional(),
   rmw: AtomicRmwPayloadSchema.optional(),
+  fenceOrder: z.enum(["acquire", "release", "acq-rel", "seq-cst"]).optional(),
   comparison: ComparisonPayloadSchema.optional(),
   moduleLoad: z.discriminatedUnion("phase", [
     z.strictObject({ phase: z.literal("attempt"), namespace: integer.refine((value) => integerPattern.test(value) &&

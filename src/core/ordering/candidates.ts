@@ -40,7 +40,8 @@ export interface CandidateOrderingOptions {
 
 function hasAtomicSyncCandidate(trace: ValidatedTrace): boolean {
   for (const event of trace.orderedEvents) {
-    const order = event.kind === "valueread" ? event.memory?.order
+    const order = event.kind === "atomicfence" ? event.fenceOrder
+      : event.kind === "valueread" ? event.memory?.order
       : event.kind === "atomicrmw" ? event.rmw?.order
       : event.kind === "atomiccompareexchange" ? (event.atomic?.success ? event.atomic.successOrder : event.atomic?.failureOrder)
       : undefined;

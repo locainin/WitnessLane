@@ -95,6 +95,7 @@ void __wl_record_atomic_rmw(uint32_t id, uint32_t width, uint32_t operation,
                             uint64_t address, uint32_t order);
 void __wl_record_comparison(uint32_t id, uint32_t width, uint32_t predicate,
                             uint64_t left, uint64_t right, uint32_t result);
+void __wl_record_fence(uint32_t id);
 void __wl_record_callsite(uint32_t id);
 void __wl_record_module_load(uint32_t id, uint32_t phase, uint64_t value);
 void __wl_record_indirect_call(uint32_t id, uint64_t target);

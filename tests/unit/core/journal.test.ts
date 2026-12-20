@@ -4,6 +4,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { completedLockRequests, decodeNativeJournal } from "../../../src/core/journal/records";
 import { nativeHistory } from "../../../src/core/journal/history";
 import { readRecording } from "../../../src/core/recording/index";
 import { reviewRecording } from "../../../src/core/review/recording";
@@ -37,6 +38,25 @@ describe("Journal history", () => {
     const text = () => rows.map((row) => JSON.stringify(row)).join("\n") + "\n";
     return { create, nested, thread, acquire, release, releaseStart, emit, lock, text };
   }
+
+  test("counts only completed lock histories", () => {
+    const j = journal();
+    const count = (truncated = false) => completedLockRequests(decodeNativeJournal(j.text(), sites, truncated));
+    j.create(1);
+    j.acquire(2, 1);
+    expect(count()).toBe(0);
+    j.release(2, 1);
+    expect(count()).toBe(1);
+    expect(count(true)).toBe(0);
+    // A busy nonblocking attempt resolves immediately and cannot leave a waiter
+    j.lock(3, 1, "lock-try-request");
+    j.lock(3, 1, "lock-failed", { status: "16" });
+    expect(count()).toBe(1);
+    j.lock(3, 1, "lock-request");
+    expect(count()).toBe(0);
+    j.lock(3, 1, "lock-failed", { status: "1" });
+    expect(count()).toBe(0);
+  });
 
   test("opposite lock order risk", () => {
     const j = journal();

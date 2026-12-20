@@ -74,7 +74,7 @@ export function matchedNativeHeapEvents(
     } else if (event.kind === "barrierarrive" || event.kind === "barrierleave") {
       if (event.barrier) {
         const parsedBarrier = BarrierObservationSchema.safeParse(row.barrier);
-        if (!parsedBarrier.success || !event.barrier.lifetime || !event.barrier.ordinal ||
+        if (!parsedBarrier.success || !event.barrier.ordinal ||
             parsedBarrier.data.address !== event.barrier.address ||
             parsedBarrier.data.lifetime !== event.barrier.lifetime ||
             parsedBarrier.data.ordinal !== event.barrier.ordinal ||

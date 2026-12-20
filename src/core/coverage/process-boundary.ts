@@ -1,6 +1,7 @@
 // Explains why the validated recording cannot establish process coverage
 
 import type { NativeRecordingBundle, ValidatedNativeTrace } from "../recording/native";
+import { recordedBuildCoversUnits } from "../recording/build-receipt";
 import { decodeRawEventsChannel } from "../recording/input";
 import type { ValidatedTrace } from "../trace";
 
@@ -107,6 +108,19 @@ export function supervisedLaunchClosed(evidence: NativeRecordingBundle | undefin
     !channels.events.truncated && !channels.native.truncated && complete;
 }
 
+// The supervisor can establish the boundary of this execution independently of
+// the compiler's proof for all paths. Retain every other build and recording gate
+function observedSingleProcess(evidence: NativeRecordingBundle, trace: ValidatedTrace): boolean {
+  const history = evidence.launchReceipt?.taskHistory;
+  const { supervisor, threads } = trace.bundle;
+  if (!history || supervisor.termination !== "exited" || supervisor.code !== "0" ||
+      evidence.observationProfile !== "observe" || evidence.captureOptions?.focus ||
+      !evidence.buildReceipt || !recordedBuildCoversUnits(evidence.buildReceipt, ["c", "rust"]) ||
+      !supervisedLaunchClosed(evidence, trace)) return false;
+  const observed = new Set(history.threads);
+  return threads.length === observed.size && threads.every(({ nativeId }) => observed.has(nativeId));
+}
+
 export function assessProcessBoundaryCoverage(evidence: NativeRecordingBundle | undefined,
   trace?: ValidatedTrace): ProcessBoundaryAssessment {
   if (!evidence || !trace) return incomplete(["missing-recording"]);
@@ -122,8 +136,9 @@ export function assessProcessBoundaryCoverage(evidence: NativeRecordingBundle | 
   const profilesV1 = evidence.compilerInventory?.processBoundaryProfiles ?? [];
   const hasLaunchClosure = evidence.launchReceipt !== undefined && evidence.prelaunchIdentity !== undefined;
   const profiles = hasLaunchClosure ? [...profilesV2, ...profilesV1] : profilesV2;
-  if (!languages.length || profiles.length !== languages.length || languages.some((language) =>
-    !profiles.some((profile) => profile === language))) reasons.push("missing-profile");
+  const compilerCovered = languages.length > 0 && profiles.length === languages.length &&
+    languages.every((language) => profiles.some((profile) => profile === language));
+  if (!compilerCovered && !(languages.length === 2 && observedSingleProcess(evidence, trace))) reasons.push("missing-profile");
   if (!native.semanticConsistency || native.semanticConsistency === "unavailable") {
     if (!(hasLaunchClosure && supervisedBuildBound(evidence))) reasons.push("missing-build-proof");
   } else if (native.semanticConsistency === "inconsistent") reasons.push("inconsistent-build-proof");

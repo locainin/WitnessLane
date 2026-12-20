@@ -1,0 +1,67 @@
+// The intermediate relay closes its port after the final hop joins
+
+#define _XOPEN_SOURCE 700
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+
+static void check(int status) {
+    if (status != 0) abort();
+}
+
+static pthread_mutex_t port;
+extern int decrement_ttl(int ttl);
+
+static void *forward(void *arg) {
+    int *ttl = arg;
+    *ttl = decrement_ttl(*ttl);
+    // A downstream hop can exhaust the packet budget while the relay owns the port
+    if (*ttl < 0) abort();
+    return NULL;
+}
+
+int relay(int ttl) {
+    pthread_t downstream;
+    check(pthread_mutex_lock(&port));
+    int remaining = decrement_ttl(ttl);
+    if (remaining > 0) {
+        check(pthread_create(&downstream, NULL, forward, &remaining));
+        check(pthread_join(downstream, NULL));
+    }
+    check(pthread_mutex_unlock(&port));
+    return remaining;
+}
+
+static void *dispatch(void *arg) {
+    int *budget = arg;
+    *budget = relay(*budget);
+    return NULL;
+}
+
+int main(void) {
+    pthread_mutexattr_t attr;
+    check(pthread_mutexattr_init(&attr));
+    check(pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_ERRORCHECK));
+    check(pthread_mutex_init(&port, &attr));
+    check(pthread_mutexattr_destroy(&attr));
+
+    pthread_t upstream;
+    int budget = 2;
+    if (relay(1) != 0) abort();
+    check(pthread_create(&upstream, NULL, dispatch, &budget));
+    check(pthread_join(upstream, NULL));
+    if (budget != 0) abort();
+
+    check(pthread_mutex_destroy(&port));
+    return EXIT_SUCCESS;
+}
+
+// Rust code
+/*
+use core::ffi::c_int;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn decrement_ttl(ttl: c_int) -> c_int {
+    ttl.saturating_sub(1).max(0)
+}
+*/

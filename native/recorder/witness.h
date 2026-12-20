@@ -29,11 +29,13 @@ enum witness_kind {
     WITNESS_HEAP_FREE_ATTEMPT,
     WITNESS_HEAP_FREE_COMPLETE,
     WITNESS_HEAP_ACCESS,
-    WITNESS_PROVENANCE
+    WITNESS_PROVENANCE,
+    WITNESS_ATOMIC_FENCE
 };
 
 // Sites are reviewed ASCII identifiers from the linked specimen
 void witness_event(enum witness_kind kind, const char *site, uint64_t value, uint64_t extra);
+void __wl_pthread_sync(const char *site, const void *address);
 void witness_compare_exchange(const char *site, uint64_t observed, uint64_t address,
                               uint64_t expected, uint64_t desired, unsigned success,
                               unsigned success_order, unsigned failure_order, unsigned weak);

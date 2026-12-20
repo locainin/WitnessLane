@@ -30,7 +30,11 @@ use runner::run_inner;
 
 #[cfg(target_os = "linux")]
 #[path = "process/identity.rs"]
-mod identity;
+pub(crate) mod identity;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "process/tasks.rs"]
+pub(crate) mod tasks;
 
 #[cfg(not(target_os = "linux"))]
 mod identity {
@@ -41,7 +45,12 @@ mod identity {
 
     pub(super) struct Bootstrap;
     impl Bootstrap {
-        pub(super) fn install(_: &mut Command, _: Instant, _: Duration) -> io::Result<Self> {
+        pub(super) fn install(
+            _: &mut Command,
+            _: Instant,
+            _: Duration,
+            _: impl Fn(&OwnedFd),
+        ) -> io::Result<Self> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "safe process groups require Linux pidfds",
@@ -52,7 +61,7 @@ mod identity {
             _: &mut Command,
             _: Instant,
             _: Duration,
-        ) -> io::Result<(Child, OwnedFd)> {
+        ) -> io::Result<(Child, OwnedFd, ())> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "safe process groups require Linux pidfds",

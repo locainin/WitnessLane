@@ -7,7 +7,6 @@ import { access, chown, lstat, mkdir, mkdtemp, writeFile } from "node:fs/promise
 import { dirname, join } from "node:path";
 import type { SourceCapturePlan, CaptureWorkerResult } from "../../../src/core/capture";
 import { lockRecorderFailureReason } from "../records";
-import { compilerSiteId } from "../../../src/core/capture/compiler-inventory";
 import { sha256 } from "../../../src/core/trace";
 import { nativeRecordingSchemaVersion, type NativeRecordingBundle, type RawCaptureChannels } from "../../../src/core/recording/native";
 import { COMPILER_PASS_BYTES, COMPILER_SOURCE_BYTES, SOURCE_BYTES } from "../../../src/core/source/input";
@@ -22,7 +21,7 @@ import { run, type RunResult } from "../supervisor";
 import { prepareCapturedRecording } from "../bundle";
 import { buildCompilerObserver } from "../llvm-observer/build";
 import { compilerBridgeSource, compilerPassSource } from "../llvm-observer/source";
-import { compilerSites, reconcileAssertions } from "../llvm-observer/inventory";
+import { compilerWaitSites, reconcileAssertions } from "../llvm-observer/inventory";
 import { compilerFocus } from "../llvm-observer/focus";
 import { UnsupportedCapture } from "../source-edits";
 import { buildGeneric } from "./build";
@@ -207,6 +206,7 @@ export async function runGenericPlan(plan: SourceCapturePlan, context: RunContex
   const provider = sources.find(({ id }) => id === "compiler-provider-profile");
   if (!provider?.file) throw new Error("Compiler provider profile is missing");
   const processSummary = { path: provider.file, sha256: await sha256(provider.text) };
+  let waitSites: ReadonlySet<string> = new Set();
   const built = await buildGeneric(base, units, undefined, {
     async build() {
       const result = await buildCompilerObserver(base, units, { clang: "/usr/bin/clang", rustc: `${sysroot}/bin/rustc`,
@@ -217,7 +217,7 @@ export async function runGenericPlan(plan: SourceCapturePlan, context: RunContex
       prepared.adapted.assertions);
       // The target runs only after every emitted site can map into its source snapshot
       prepared.adapted = reconcileAssertions(prepared.adapted, result.inventory);
-      compilerSites(prepared.adapted, result.inventory);
+      waitSites = compilerWaitSites(prepared.adapted, result.inventory);
       return result;
     },
     async fallback(diagnostic) {
@@ -242,8 +242,6 @@ export async function runGenericPlan(plan: SourceCapturePlan, context: RunContex
   // Hash the selected executable before the target can run
   const binarySha256 = (await digestCaptureFile(built.executable, 512 * 1024 * 1024, true)).hash;
   context.onPhase("recording");
-  const compiledMutexSites = built.compilerInventory?.sites.filter((site) => site.kind === "pthread" || site.kind === "rust-mutex") ?? [];
-  const waitSites = new Set([...adapted.metadata.siteMap.map((site) => site.id), ...compiledMutexSites.map(compilerSiteId)]);
   const passSource = sources.find((source) => source.id === "compiler-pass-cpp");
   const bridgeSource = sources.find((source) => source.id === "compiler-probe-c");
   if (built.compilerInventory && (!passSource || !bridgeSource)) throw new Error("Compiler observer sources are missing from the recording");
@@ -253,7 +251,8 @@ export async function runGenericPlan(plan: SourceCapturePlan, context: RunContex
   } : undefined;
   const monitor = waitMonitor(plan.runId, waitSites, custody);
   const execute = async (env: NodeJS.ProcessEnv, reportDirectory?: string): Promise<CaptureWorkerResult> => {
-    const hasMutexSites = !!(adapted.locks.sites.length || compiledMutexSites.length);
+    const hasMutexSites = adapted.locks.sites.length > 0 ||
+      built.compilerInventory?.sites.some((site) => site.kind === "pthread" || site.kind === "rust-mutex");
     const observed = await run([built.executable], context.root, env, plan.captureOptions?.deadlineMs ?? 10_000,
       replayPreviewBytes, context.prefix, hasMutexSites ? monitor.stopWhen : undefined, context.signal, context.rawStream,
       hasMutexSites ? monitor.atDeadline : undefined, { recorded: true, owner: context.owner });

@@ -115,6 +115,9 @@ test("Rejects partial lifetime markers", async () => {
   const incomplete = structuredClone(trace.bundle);
   delete incomplete.events.find((item) => item.id === "a2")!.barrier!.ordinal;
   await expect(open(incomplete)).rejects.toThrow();
+  const noLifetime = structuredClone(trace.bundle);
+  delete noLifetime.events.find((item) => item.id === "a2")!.barrier!.lifetime;
+  await expect(open(noLifetime)).rejects.toThrow();
   const zero = structuredClone(trace.bundle);
   zero.events.find((item) => item.id === "a2")!.barrier!.lifetime = "0";
   await expect(open(zero)).rejects.toThrow();
@@ -126,6 +129,56 @@ test("Retains overlapping barrier returns", async () => {
     { observedRound: 1, arrivals: ["a1", "a2"], departures: ["l2", "l1"] },
     { observedRound: 2, arrivals: ["a3", "a4"], departures: ["l3", "l4"] },
   ] });
+});
+
+async function rustRounds() {
+  const { trace } = await history(true);
+  const bundle = structuredClone(trace.bundle);
+  const site = { ...bundle.siteMap[1]!, id: "g-r-rust-barrier-2000001", language: "rust" as const };
+  bundle.siteMap = [site];
+  bundle.instrumentation.siteMapHash = await digest(canonical(bundle.siteMap));
+  // Rust supplies the count on each wait, without a pthread init or destroy
+  bundle.events = bundle.events.filter((row) => row.id !== "init" && row.id !== "destroy");
+  for (const row of bundle.events) {
+    if (row.threadId === "t1" && row.id !== "s1") row.sequence = String(Number(row.sequence) - (row.id === "e1" ? 2 : 1));
+    if (!row.barrier) continue;
+    row.siteId = site.id;
+    delete row.barrier.lifetime;
+    row.barrier.ordinal = String(Number(row.barrier.ordinal) - 1);
+    if (row.kind === "barrierarrive") row.barrier.participants = "2";
+  }
+  return bundle;
+}
+
+test("Keeps Rust waits separate across overlapping returns", async () => {
+  const trace = await open(await rustRounds());
+  const channels = { events: { text: rawFor(trace), truncated: false }, native: { text: "", truncated: false } };
+  expect(nativeBarrierCandidates(trace, channels)).toMatchObject({ historyValid: true, candidates: [
+    { arrivals: ["a1", "a2"], departures: ["l2", "l1"] },
+    { arrivals: ["a3", "a4"], departures: ["l3", "l4"] },
+  ] });
+});
+
+test("Rejects conflicting Rust wait counts, addresses and leaders", async () => {
+  for (const change of [{ id: "a2", participants: "3" }, { id: "l1", address: "101" }, { id: "l1", status: "-1" }]) {
+    const bundle = await rustRounds();
+    const { id, ...fields } = change;
+    Object.assign(bundle.events.find((row) => row.id === id)!.barrier!, fields);
+    const trace = await open(bundle);
+    const channels = { events: { text: rawFor(trace), truncated: false }, native: { text: "", truncated: false } };
+    expect(nativeBarrierCandidates(trace, channels)).toMatchObject({ historyValid: false, candidates: [] });
+  }
+});
+
+test("A later Rust barrier can reuse storage after all returns", async () => {
+  const bundle = await rustRounds();
+  const at = (id: string) => bundle.events.find((row) => row.id === id)!.barrier!;
+  at("l1").ordinal = "4";
+  at("a3").ordinal = "5";
+  const trace = await open(bundle);
+  const channels = { events: { text: rawFor(trace), truncated: false }, native: { text: "", truncated: false } };
+  const { candidates } = nativeBarrierCandidates(trace, channels);
+  expect(candidates.map((round) => round.lifetime)).toEqual(["rust:1", "rust:5"]);
 });
 
 test("Rejects unfinished barrier rounds", async () => {

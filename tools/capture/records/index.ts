@@ -120,7 +120,8 @@ export function collectRecords(runId: string, sites: Map<string, TraceBundle["si
   const reason = finish(state, result, policy);
   const provenance = assessProvenanceWire(state.events, [...state.threads.values()], state.provenanceSeen, reason);
   return {
-    coverage: { eventKinds: supported.filter((kind) => kind === "atomiccompareexchange" ?
+    coverage: { eventKinds: supported.filter((kind) => kind === "atomicfence" ?
+      [...sites.keys()].some((id) => /^g-[cr]-fence-\d+$/.test(id)) : kind === "atomiccompareexchange" ?
       [...sites.keys()].some((id) => /^g-[cr]-casaddr[128]?-\d+$/.test(id)) : kind === "atomicrmw" ?
       [...sites.keys()].some((id) => /^g-[cr]-rmwaddr[128]?-\d+$/.test(id)) : kind === "comparison" ?
       [...sites.keys()].some((id) => /^g-[cr]-comparison-\d+$/.test(id)) : kind === "callsite" ?

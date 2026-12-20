@@ -147,7 +147,7 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
       }
     }
   }
-  for (const { siteId, kind, value, memory, atomic, rmw, comparison, heap, barrier, moduleLoad, indirectCall } of timeline.events) {
+  for (const { siteId, kind, value, memory, atomic, rmw, fenceOrder, comparison, heap, barrier, moduleLoad, indirectCall } of timeline.events) {
     if (siteId && skippedIds.has(siteId)) {
       const kind = siteId.includes("-process-skip-") ? "process" : siteId.includes("-heap-skip-") ? "heap" : "pthread";
       throw new TraceError(`Skipped ${kind} site has a timeline observation`);
@@ -159,6 +159,7 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
     const site = siteId === null ? undefined : identified.get(siteId);
     const isWrapHeapSite = siteId === "wl-wrap-heap-alloc" || siteId === "wl-wrap-heap-free" || siteId === "wl-wrap-heap-access";
     if (heap && !site && !isWrapHeapSite) throw new TraceError("Heap observation is missing its compiler site");
+    if (kind === "atomicfence" && site?.kind !== "atomicfence") throw new TraceError("Fence is missing its compiler site");
     if (moduleLoad && site?.kind !== "module-load") throw new TraceError("Module load observation is missing its compiler site");
     if (indirectCall && site?.kind !== "indirect-call") throw new TraceError("Indirect call observation is missing its compiler site");
     // Diagnostic provenance rows do not assert a compiler-site certificate
@@ -186,7 +187,17 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
     if (kind === "threadstart" || kind === "threadend" || kind === "status") continue;
     // Mutex API observations belong to the native journal
     if (site.kind === "pthread" || site.kind === "rust-mutex") throw new TraceError("Invalid compiler mutex timeline observation");
-    if (site.kind === "pthread-barrier") {
+    if (site.kind === "sync") {
+      // An unsuccessful pthread call records zero instead of a live address
+      if (kind !== "pointervalue" || !value || (value === "0" && (site.language === "rust" ||
+          site.operation === "unlock" || site.operation === "publish"))) throw new TraceError("Invalid synchronization address");
+      continue;
+    }
+    if (site.kind === "mutex-borrow") {
+      if (kind !== "pointervalue" || !value || value === "0") throw new TraceError("Invalid scoped Rust mutex address");
+      continue;
+    }
+    if (site.kind === "pthread-barrier" || site.kind === "rust-barrier") {
       const expected = site.operation === "pthread_barrier_init" ? ["barrierinit"] :
         site.operation === "pthread_barrier_destroy" ? ["barrierdestroy"] : ["barrierarrive", "barrierleave"];
       if (!barrier || !expected.includes(kind) || memory || heap || atomic || rmw || comparison) {
@@ -242,6 +253,12 @@ export async function checkCompilerInventory(inventory: CompilerInventory, timel
           (site.kind === "module-load" && moduleLoad?.phase === "attempt" &&
             (site.operation === "dlmopen") !== (moduleLoad.namespace !== undefined))) {
         throw new TraceError("Invalid compiler callsite observation");
+      }
+      continue;
+    }
+    if (site.kind === "atomicfence") {
+      if (kind !== "atomicfence" || fenceOrder !== compilerMemoryOrder(site.order)) {
+        throw new TraceError("Invalid compiler fence observation");
       }
       continue;
     }

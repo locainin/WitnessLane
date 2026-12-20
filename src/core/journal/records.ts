@@ -46,6 +46,17 @@ export function isLockAttempt(kind: NativeObservation["kind"]): kind is "lock-re
   return kind === "lock-request" || kind === "lock-try-request";
 }
 
+interface PendingRelease {
+  lockId: string;
+  address: string;
+  size: string;
+  site: string;
+  token: string | null;
+  owned: boolean;
+  nested: boolean;
+  superseded?: boolean;
+}
+
 export interface ObservedLock {
   pid: number;
   lockId: string;
@@ -56,6 +67,7 @@ export interface ObservedLock {
   handoff: boolean;
   owner: { tid: number; site: string } | null;
   depth: number;
+  pendingRelease?: PendingRelease;
   state: "active" | "destroyed" | "observation-ended";
 }
 interface PendingLock { lockId: string; site: string; blocking: boolean }
@@ -67,7 +79,7 @@ export interface ObservedThread {
   pending: PendingLock | null;
   pendingJoins: PendingJoin[];
   functionReturned: boolean;
-  release: { lockId: string; address: string; size: string; site: string; token: string | null; owned: boolean; nested: boolean } | null;
+  release: PendingRelease | null;
 }
 export interface NativeObservations {
   locks: Map<string, ObservedLock>;
@@ -212,6 +224,15 @@ function finishRequest(item: LockRecord, thread: ObservedThread, lock: ObservedL
   // A poisoned Rust mutex still returns an owned guard
   if (item.status !== "0" && !(lock.mode === "rust-std-mutex" && item.status === "1")) return false;
   if (lock.owner && (lock.mode !== "pthread-recursive" || lock.owner.tid !== thread.tid)) return false;
+  // A successful acquisition can precede the previous owner's return from
+  // unlock or cond_wait. Only the current ownership is established here
+  const release = lock.pendingRelease;
+  if (release && item.kind === "lock-acquired") {
+    release.superseded = release.token !== null
+      ? release.token === item.predecessorToken
+      : rejectsForeignUnlock(lock.mode);
+    delete lock.pendingRelease;
+  }
   lock.owner ??= { tid: thread.tid, site: item.site };
   lock.depth++;
   return true;
@@ -228,7 +249,10 @@ function releaseLock(item: Extract<LockRecord, { kind: "lock-release-start" | "l
   thread.release = { lockId: item.lockId, address: item.address, size: item.size, site: item.site,
     token: item.releaseToken ?? null, owned, nested };
   // Only the outermost unlock can expose the mutex to another thread
-  if (owned && --lock.depth === 0) lock.owner = null;
+  if (owned && --lock.depth === 0) {
+    lock.owner = null;
+    lock.pendingRelease = thread.release;
+  }
   return true;
 }
 
@@ -261,8 +285,9 @@ function observeLock(item: LockRecord, thread: ObservedThread, state: NativeObse
       }
       return false;
     }
+    const lock = state.locks.get(identity(thread.pid, item.lockId));
+    if (lock?.pendingRelease === release) delete lock.pendingRelease;
     if (item.kind === "lock-release-failed") {
-      const lock = state.locks.get(identity(thread.pid, item.lockId));
       if (!lock || lock.address !== item.address || lock.size !== item.size ||
           !rejectsForeignUnlock(lock.mode) || item.status !== "1" || release.owned) return false;
     }
@@ -362,13 +387,17 @@ export function createNativeObservations(visit?: (item: NativeObservation, state
     view(): NativeObservations | null {
       if (!seen || !valid) return null;
       const uncertainReleases = new Set(state.uncertainReleases);
-      // A release can finish later, so hide its owner only in this view
+      // Keep incomplete releases out of ordering evidence even when a later
+      // acquisition establishes the current owner for stopped-state analysis
+      const hiddenOwners = new Set(state.uncertainReleases);
       for (const thread of state.threads.values()) if (thread.release) {
-        uncertainReleases.add(identity(thread.pid, thread.release.lockId));
+        const key = identity(thread.pid, thread.release.lockId);
+        uncertainReleases.add(key);
+        if (!thread.release.superseded) hiddenOwners.add(key);
       }
       if (!uncertainReleases.size) return state;
       const locks = new Map(state.locks);
-      for (const key of uncertainReleases) {
+      for (const key of hiddenOwners) {
         const lock = locks.get(key);
         if (lock) locks.set(key, { ...lock, owner: null, depth: 0 });
       }
@@ -389,4 +418,30 @@ export function parseNativeObservations(raw: string | NativeJournalChannel, site
   visit?: (item: NativeObservation, state: Readonly<NativeObservations>) => void): NativeObservations | null {
   const decoded = typeof raw === "string" ? decodeNativeJournal(raw, sites, false) : decodeNativeChannel(raw, sites, false);
   return decoded.status === "valid" ? inspectNativeObservations(decoded.records, visit) : null;
+}
+
+// Count recorded blocking requests only when the journal resolves every operation.
+// A completed history does not substitute for a stopped-state wait sample
+export function completedLockRequests(journal: NativeJournal): number {
+  if (journal.status !== "valid") return 0;
+  let requests = 0;
+  const attempts = new Set<string>();
+  const observations = createNativeObservations();
+  for (const item of journal.records) {
+    if (!observations.observe(item)) return 0;
+    if (item.kind === "lock-request") requests++;
+    // The parser has already matched each result to its thread, site and lock.
+    // EBUSY resolves a try-lock without creating a blocking wait
+    if (item.kind === "lock-try-request") attempts.add(identity(Number(item.pid), item.tid));
+    if (item.kind === "lock-acquired") attempts.delete(identity(Number(item.pid), item.tid));
+    if (item.kind === "lock-failed" && (item.status !== "16" || !attempts.delete(identity(Number(item.pid), item.tid)))) return 0;
+    if (item.kind === "lock-destroy-failed" || item.kind === "lock-release-failed") return 0;
+  }
+  const state = observations.view();
+  if (!requests || !state || state.uncertainReleases.size) return 0;
+  for (const thread of state.threads.values()) {
+    if (thread.pending || thread.release || thread.pendingJoins.length) return 0;
+  }
+  for (const lock of state.locks.values()) if (lock.owner || lock.depth) return 0;
+  return requests;
 }

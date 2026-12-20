@@ -38,6 +38,12 @@ const staticStorage = z.strictObject({ kind: z.literal("static-global"), symbol:
   sizeBytes: decimal, offsetBytes: decimal });
 const memorySite = { ...commonSite, storage: staticStorage.optional() };
 const CompilerSiteSchema = z.union([
+  z.strictObject({ ...baseSite, language: z.literal("c"), kind: z.literal("sync"), atomic: z.literal(false),
+    volatile: z.literal(false), operation: z.enum(["read", "write", "unlock", "unlock-end", "publish", "once"]),
+    widthBytes: z.never().optional() }),
+  z.strictObject({ ...baseSite, language: z.literal("rust"), kind: z.literal("sync"), atomic: z.literal(false),
+    volatile: z.literal(false), operation: z.enum(["read", "write", "unlock", "borrow-begin", "borrow-end"]),
+    widthBytes: z.never().optional() }),
   z.strictObject({ ...baseSite, kind: z.literal("pthread"), atomic: z.literal(false), volatile: z.literal(false),
     operation: pthreadOperation, abi: z.literal("c").optional(), closedUnlockSite: z.string().regex(/^c-lock-release-[0-9]+$/).optional(),
     closedLockSite: z.string().regex(/^c-lock-request-[0-9]+$/).optional(),
@@ -48,6 +54,10 @@ const CompilerSiteSchema = z.union([
     widthBytes: z.never().optional() }),
   z.strictObject({ ...baseSite, kind: z.literal("pthread-barrier"), atomic: z.literal(false), volatile: z.literal(false),
     operation: pthreadBarrierOperation, abi: z.literal("c"), widthBytes: z.never().optional() }),
+  z.strictObject({ ...baseSite, language: z.literal("rust"), kind: z.literal("rust-barrier"), atomic: z.literal(false),
+    volatile: z.literal(false), operation: z.literal("rust-barrier-wait"), widthBytes: z.never().optional() }),
+  z.strictObject({ ...baseSite, language: z.literal("rust"), kind: z.literal("mutex-borrow"), atomic: z.literal(false),
+    volatile: z.literal(false), operation: z.enum(["begin", "end"]), widthBytes: z.never().optional() }),
   z.strictObject({ ...baseSite, language: z.literal("rust"), kind: z.literal("rust-mutex"), atomic: z.literal(false),
     volatile: z.literal(false), operation: z.enum(["rust-mutex-lock", "rust-mutex-try-lock"]), widthBytes: z.never().optional() }),
   z.strictObject({ ...baseSite, kind: z.literal("heapallocate"), atomic: z.literal(false),
@@ -66,6 +76,8 @@ const CompilerSiteSchema = z.union([
   z.strictObject({ ...baseSite, kind: z.literal("callsite"), atomic: z.literal(false), volatile: z.literal(false),
     callee: z.string().min(1).max(512), calleeLine: z.number().int().positive(),
     widthBytes: z.literal([1, 2, 4, 8]).optional() }),
+  z.strictObject({ ...baseSite, kind: z.literal("atomicfence"), atomic: z.literal(true), volatile: z.literal(false),
+    order: z.enum(["acquire", "release", "acq_rel", "seq_cst"]), widthBytes: z.never().optional() }),
   z.strictObject({ ...commonSite, kind: z.literal("comparison"), atomic: z.literal(false),
     volatile: z.literal(false), predicate: ComparisonPredicateSchema }),
   z.strictObject({ ...memorySite, kind: z.enum(["valueread", "valuewrite"]), atomic: z.literal(false) }),
@@ -77,12 +89,12 @@ const CompilerSiteSchema = z.union([
     order: z.enum(["monotonic", "acquire", "release", "acq_rel", "seq_cst"]),
     failureOrder: z.enum(["monotonic", "acquire", "seq_cst"]) }),
   z.strictObject({ ...memorySite, kind: z.literal("atomicrmw"), atomic: z.literal(true),
-    operation: z.enum(["exchange", "fetch-add"]), order: z.enum(["monotonic", "acquire", "release", "acq_rel", "seq_cst"]) }),
+    operation: z.enum(["exchange", "fetch-add", "fetch-or"]), order: z.enum(["monotonic", "acquire", "release", "acq_rel", "seq_cst"]) }),
 ]);
 const SkippedCompilerSiteSchema = z.strictObject({ language, functionName: z.string().min(1).max(512),
   line: z.number().int().nonnegative(), column: z.number().int().nonnegative(),
   operation: z.enum(["function", "load", "store", "atomic-rmw", "compare-exchange", "atomic-fence", "atomic-pointer-provenance", "memory-intrinsic", "comparison", "heap-access", "rust-global-allocator", "rust-indirect-call", "process-boundary",
-    ...pthreadOperations, ...pthreadBarrierOperations, ...rustMutexOperations]),
+    ...pthreadOperations, ...pthreadBarrierOperations, "rust-barrier-wait", ...rustMutexOperations]),
   reason: z.enum(["must-tail", "non-integer", "unsupported-operation", "unsupported-pointer", "unsupported-width", "unsupported-order", "unsupported-control-flow", "not-selected", "analysis-limit", "unsupported-provenance",
     "unresolved-rust-mutex-site", "rust-mutex-resolver-unavailable", "unqualified-rust-mutex-lifecycle", "unsupported-allocator", "unknown-call-target"]) });
 const relation = z.discriminatedUnion("kind", [
@@ -148,8 +160,11 @@ export function compilerSkippedSiteId(site: Pick<SkippedCompilerSite, "language"
 }
 
 export function compilerSiteId(site: Pick<CompilerSite, "id" | "kind" | "language" | "widthBytes">): string {
+  if (site.kind === "sync") return `g-${site.language === "c" ? "c" : "r"}-sync-${site.id}`;
   if (site.kind === "pthread") return `g-${site.language === "c" ? "c" : "r"}-pthread-${site.id}`;
   if (site.kind === "pthread-barrier") return `g-${site.language === "c" ? "c" : "r"}-pthread-barrier-${site.id}`;
+  if (site.kind === "rust-barrier") return `g-r-rust-barrier-${site.id}`;
+  if (site.kind === "mutex-borrow") return `g-r-mutex-borrow-${site.id}`;
   if (site.kind === "rust-mutex") return `g-${site.language === "c" ? "c" : "r"}-rust-mutex-${site.id}`;
   if (site.kind === "heapallocate" || site.kind === "heapfree" || site.kind === "heapaccess") {
     const operation = site.kind === "heapallocate" ? "alloc" : site.kind === "heapfree" ? "free" : "access";
@@ -158,6 +173,7 @@ export function compilerSiteId(site: Pick<CompilerSite, "id" | "kind" | "languag
   if (site.kind === "module-load") return `g-${site.language === "c" ? "c" : "r"}-module-load-${site.id}`;
   if (site.kind === "indirect-call") return `g-${site.language === "c" ? "c" : "r"}-indirect-call-${site.id}`;
   if (site.kind === "callsite") return `g-${site.language === "c" ? "c" : "r"}-callsite-${site.id}`;
+  if (site.kind === "atomicfence") return `g-${site.language === "c" ? "c" : "r"}-fence-${site.id}`;
   if (site.kind === "comparison") return `g-${site.language === "c" ? "c" : "r"}-comparison-${site.id}`;
   const direction = site.kind === "valueread" ? "read" : site.kind === "valuewrite" ? "write"
     : site.kind === "atomicrmw" ? "rmw" : "cas";
@@ -166,7 +182,14 @@ export function compilerSiteId(site: Pick<CompilerSite, "id" | "kind" | "languag
 }
 
 export function compilerSiteLabel(site: CompilerSite): string {
+  if (site.kind === "sync") {
+    if (site.operation === "publish") return "Initializer completed";
+    if (site.operation === "once") return "pthread_once returned";
+    return `Read/write lock · ${site.operation}`;
+  }
   if (site.kind === "pthread") return site.operation;
+  if (site.kind === "rust-barrier") return "barrier-wait";
+  if (site.kind === "mutex-borrow") return site.operation === "begin" ? "Borrow mutex for scoped threads" : "End scoped mutex borrow";
   if (site.kind === "rust-mutex") return site.operation === "rust-mutex-lock" ? "Rust Mutex::lock" : "Rust Mutex::try_lock";
   if (site.kind === "pthread-barrier") return site.operation === "pthread_barrier_init" ? "barrier-init" :
     site.operation === "pthread_barrier_destroy" ? "barrier-destroy" : "barrier-wait";
@@ -175,6 +198,7 @@ export function compilerSiteLabel(site: CompilerSite): string {
   if (site.kind === "heapaccess") return `heap ${site.operation} attempt`;
   if (site.kind === "module-load") return "dynamic module load";
   if (site.kind === "indirect-call") return "indirect call attempt";
+  if (site.kind === "atomicfence") return `${compilerMemoryOrder(site.order)} fence`;
   return site.kind === "callsite" ? "function call" : site.kind === "comparison" ? "comparison" : site.kind === "valueread" ? `${site.atomic ? "atomic" : "scalar"} read`
     : site.kind === "valuewrite" ? `${site.atomic ? "atomic" : "scalar"} write`
       : site.kind === "atomicrmw" ? `atomic ${site.operation}` : "atomic compare-exchange";
@@ -197,7 +221,7 @@ export function isCompilerSiteId(value: string): boolean {
   if (!Number.isInteger(id) || String(id) !== suffix) return false;
   for (const language of ["c", "rust"] as const) {
     if (!validCompilerSiteId({ id, language })) continue;
-    for (const kind of ["valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "comparison", "callsite", "module-load", "indirect-call", "heapallocate", "heapfree", "heapaccess", "pthread", "pthread-barrier", "rust-mutex"] as const) {
+    for (const kind of ["valueread", "valuewrite", "atomiccompareexchange", "atomicrmw", "atomicfence", "comparison", "callsite", "module-load", "indirect-call", "heapallocate", "heapfree", "heapaccess", "pthread", "pthread-barrier", "rust-barrier", "rust-mutex", "mutex-borrow", "sync"] as const) {
       for (const widthBytes of [1, 2, 4, 8] as const) {
         if (compilerSiteId({ id, language, kind, widthBytes }) === value) return true;
       }

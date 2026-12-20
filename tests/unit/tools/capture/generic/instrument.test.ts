@@ -191,3 +191,12 @@ describe("Checks & Assertions", () => {
     expect((await instrumentGeneric({ host: "c", canonicalText: custom, units: { c: custom, rust: "" } }, "compiler")).assertions ?? []).toEqual([]);
   });
 });
+
+test("Rust assertion calls retain their source span without changing expression precedence", async () => {
+  const rust = "fn main() { assert_eq!(read_value(another(1)), 2 + 3); assert_eq!(1, read_value(2)); }";
+  const result = await instrumentGeneric({ host: "rust", canonicalText: rust, units: { c: "", rust } }, "compiler");
+  const generated = result.source.rust;
+  expect(generated).toContain("Value::new(&read_value(another(1)),");
+  expect(generated).toContain("Value::new(& read_value(2),");
+  expect(generated).toContain("Value::new(&(  2 + 3 )");
+});

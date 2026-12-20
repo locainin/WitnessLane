@@ -13,6 +13,9 @@ extern int __real_pthread_mutex_lock(pthread_mutex_t *);
 extern int __real_pthread_mutex_trylock(pthread_mutex_t *);
 extern int __real_pthread_mutex_unlock(pthread_mutex_t *);
 extern int __real_pthread_mutex_destroy(pthread_mutex_t *);
+extern int __real_pthread_cond_wait(pthread_cond_t *, pthread_mutex_t *);
+extern int __real_pthread_cond_timedwait(pthread_cond_t *, pthread_mutex_t *, const struct timespec *);
+extern int __real_pthread_cond_clockwait(pthread_cond_t *, pthread_mutex_t *, clockid_t, const struct timespec *);
 #define WL_REAL_PTHREAD_CREATE __real_pthread_create
 #define WL_REAL_PTHREAD_JOIN __real_pthread_join
 #define WL_REAL_PTHREAD_DETACH __real_pthread_detach
@@ -58,6 +61,9 @@ int __wrap_pthread_mutex_lock(pthread_mutex_t *mutex);
 int __wrap_pthread_mutex_trylock(pthread_mutex_t *mutex);
 int __wrap_pthread_mutex_unlock(pthread_mutex_t *mutex);
 int __wrap_pthread_mutex_destroy(pthread_mutex_t *mutex);
+int __wrap_pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex);
+int __wrap_pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *deadline);
+int __wrap_pthread_cond_clockwait(pthread_cond_t *cond, pthread_mutex_t *mutex, clockid_t clock, const struct timespec *deadline);
 #endif
 
 // These helpers share one registry and one native event sequence

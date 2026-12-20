@@ -58,6 +58,7 @@ interface Round {
 }
 
 interface Lifetime {
+  readonly id: string;
   readonly address: string;
   readonly participants: number;
   active: boolean;
@@ -84,7 +85,7 @@ export function nativeBarrierCandidates(trace: ValidatedTrace, channels: RawCapt
       return incomplete("A barrier participant has no complete thread lifetime.");
     }
   }
-  if (events.some((event) => !event.barrier?.lifetime || !event.barrier.ordinal)) {
+  if (events.some((event) => !event.barrier?.ordinal)) {
     return incomplete("A barrier lifetime or operation marker is unavailable.");
   }
   const sorted = [...events].sort((first, second) => BigInt(first.barrier!.ordinal!) < BigInt(second.barrier!.ordinal!) ? -1 :
@@ -99,21 +100,25 @@ export function nativeBarrierCandidates(trace: ValidatedTrace, channels: RawCapt
       return incomplete("Barrier markers are missing, duplicated, or contradict thread order.");
     }
     sequences.set(event.threadId, BigInt(event.sequence));
-    const key = barrier.lifetime!;
+    // Only validated Rust waits carry an ordinal without a pthread lifetime
+    const borrowed = !barrier.lifetime;
+    const key = barrier.lifetime ?? `rust:${barrier.address}`;
     let state = lifetimes.get(key);
-    if (event.kind === "barrierinit") {
+    if (event.kind === "barrierinit" || (borrowed && !state && event.kind === "barrierarrive")) {
       const participants = Number(barrier.participants);
-      if (state || addresses.has(barrier.address) || barrier.status !== "0" ||
-          !Number.isInteger(participants) || participants < 2 || participants > 64) {
+      if (state || addresses.has(barrier.address) || (!borrowed && barrier.status !== "0") ||
+          !Number.isInteger(participants) || participants < (borrowed ? 1 : 2) || participants > 64) {
         return incomplete("A barrier initialization is unqualified or contradictory.");
       }
-      state = { address: barrier.address, participants, active: true, round: { index: 1, arrivals: [], departures: [] }, pending: new Map() };
+      state = { id: barrier.lifetime ?? `rust:${barrier.ordinal}`, address: barrier.address, participants,
+        active: true, round: { index: 1, arrivals: [], departures: [] }, pending: new Map() };
       lifetimes.set(key, state);
       addresses.add(barrier.address);
-      continue;
+      if (!borrowed) continue;
     }
     if (!state || !state.active || state.address !== barrier.address) return incomplete("A barrier lifetime is missing or reused.");
     if (event.kind === "barrierarrive") {
+      if (borrowed && Number(barrier.participants) !== state.participants) return incomplete("Rust barrier wait counts disagree.");
       if (state.pending.has(event.threadId)) return incomplete("A thread entered a barrier twice before returning.");
       if (state.round.arrivals.length === state.participants) {
         // A return seals this cohort. Earlier arrivals alone cannot identify the participants
@@ -134,8 +139,13 @@ export function nativeBarrierCandidates(trace: ValidatedTrace, channels: RawCapt
         if (round.departures.filter((item) => item.barrier?.status === "-1").length !== 1) {
           return incomplete("A barrier round has no unique serial return.");
         }
-        candidates.push({ lifetime: key, observedRound: round.index, participants: state.participants,
+        candidates.push({ lifetime: state.id, observedRound: round.index, participants: state.participants,
           arrivals: round.arrivals.map((item) => item.id), departures: round.departures.map((item) => item.id) });
+      }
+      // After the last borrow returns, a new barrier can occupy the same storage
+      if (borrowed && !state.pending.size) {
+        lifetimes.delete(key);
+        addresses.delete(state.address);
       }
     } else if (event.kind === "barrierdestroy") {
       if (barrier.status !== "0" || state.pending.size) return incomplete("A barrier destruction is unqualified.");

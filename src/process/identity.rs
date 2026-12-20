@@ -293,18 +293,19 @@ fn reply(socket: BorrowedFd<'_>, accepted: bool) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::EINTR))
 }
 
-pub(super) struct Bootstrap {
+pub struct Bootstrap<T> {
     stop: Arc<AtomicBool>,
     child: Option<OwnedFd>,
-    receiver: mpsc::Receiver<io::Result<OwnedFd>>,
+    receiver: mpsc::Receiver<io::Result<(OwnedFd, T)>>,
     broker: Option<JoinHandle<()>>,
 }
 
-impl Bootstrap {
-    pub(super) fn install(
+impl<T: Send + 'static> Bootstrap<T> {
+    pub(crate) fn install(
         command: &mut Command,
         started: Instant,
         deadline: Duration,
+        observe: impl Fn(&OwnedFd) -> T + Send + 'static,
     ) -> io::Result<Self> {
         let remaining = deadline.saturating_sub(started.elapsed());
         let remaining_ns = i128::try_from(remaining.as_nanos())
@@ -341,7 +342,11 @@ impl Bootstrap {
                                     "Capture deadline elapsed",
                                 ))
                             } else {
-                                signal(&fd, 0, true).map(|()| fd)
+                                signal(&fd, 0, true).map(|()| {
+                                    // Attach before acknowledging the child so its first exec is visible
+                                    let monitor = observe(&fd);
+                                    (fd, monitor)
+                                })
                             };
                             let accepted = checked.is_ok();
                             if sender.send(checked).is_err()
@@ -384,12 +389,12 @@ impl Bootstrap {
         })
     }
 
-    pub(super) fn spawn(
+    pub(crate) fn spawn(
         &self,
         command: &mut Command,
         started: Instant,
         deadline: Duration,
-    ) -> io::Result<(Child, OwnedFd)> {
+    ) -> io::Result<(Child, OwnedFd, T)> {
         let grace = deadline.min(Duration::from_millis(150));
         let mut last_busy = None;
         loop {
@@ -433,10 +438,10 @@ impl Bootstrap {
             }
             match result {
                 Ok(child) => {
-                    let Some(fd) = handoff else {
+                    let Some((fd, monitor)) = handoff else {
                         unreachable!("checked above");
                     };
-                    return Ok((child, fd));
+                    return Ok((child, fd, monitor));
                 }
                 Err(error) if error.kind() == io::ErrorKind::ExecutableFileBusy => {
                     // A refused exec did not run target code; discard its pinned identity
@@ -474,7 +479,7 @@ impl Bootstrap {
     }
 }
 
-impl Drop for Bootstrap {
+impl<T> Drop for Bootstrap<T> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         // Close the peer socket first so poll() wakes immediately with POLLHUP instead of waiting 10ms

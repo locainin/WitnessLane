@@ -32,6 +32,7 @@ export function eventMark(event: TraceEvent, evidenceQualified: boolean): { symb
   if (event.kind === "valueread") return { symbol: "●", label: "R", className: "access-read" };
   if (event.kind === "valuewrite") return { symbol: "■", label: "W", className: "access-write" };
   if (event.kind === "atomiccompareexchange") return { symbol: "◇", label: "CAS", className: "event-neutral" };
+  if (event.kind === "atomicfence") return { symbol: "◇", label: "Fence", className: "event-neutral" };
   if (event.kind === "atomicrmw") return { symbol: "◇", label: "RMW", className: "event-neutral" };
   if (event.kind === "check" && event.passed === false) return { symbol: "✕",
     label: evidenceQualified ? "Failed check" : "Recorded failed check · process-unproved", className: "event-failed" };

@@ -216,7 +216,8 @@ describe("Runtime vector-clock race analysis", () => {
   async function build(threads: string[], events: BuiltEvent[], journal: Record<string, unknown>[], rawNativeOverride?: string) {
     const src = "int main(void) { return 0; }\n";
     const hash = await sha256(src);
-    const siteMap = ["wl-wrap-thread-create", "site-a", "site-b", "site-sync", "site-heap"].map((id) => ({
+    const siteMap = ["wl-wrap-thread-create", "site-a", "site-b", "site-sync", "site-heap",
+      "g-r-mutex-borrow-2000001", "g-r-mutex-borrow-2000002"].map((id) => ({
       id, sourceId: "c", language: "c" as const, label: id,
       range: { start: 0, end: 3, startLine: 1, endLine: 1 },
       original: { sourceId: "original", range: { start: 0, end: 3, startLine: 1, endLine: 1 } },
@@ -244,6 +245,84 @@ describe("Runtime vector-clock race analysis", () => {
     };
     return { trace: await open(bundle), evidence };
   }
+
+  test("distinguishes a complete disjoint scan from no usable evidence", async () => {
+    const a = new Cursor("100"), b = new Cursor("101");
+    const { trace, evidence } = await build(["100", "101"], [a.start(1), b.start(2),
+      a.write(3, "site-a", "8192"), b.write(4, "site-b", "8196"), a.end(5), b.end(6)], []);
+    expect(analyzeRecordedDataRaces(trace, evidence)).toMatchObject({
+      status: "incomplete", evaluatedOccurrences: 0, disjointAccesses: 2, findings: [],
+    });
+    evidence.rawChannels!.events.truncated = true;
+    expect(analyzeRecordedDataRaces(trace, evidence).disjointAccesses).toBeUndefined();
+    const single = new Cursor("100");
+    const local = await build(["100"], [single.start(1), single.write(2, "site-a", "8192"),
+      single.write(3, "site-b", "8196"), single.end(4)], []);
+    expect(analyzeRecordedDataRaces(local.trace, local.evidence).disjointAccesses).toBeUndefined();
+  });
+
+  test("An idle Rust mutex can resume under a new ID without ordering unrelated writes", async () => {
+    // The same address can also hold a different mutex, so continuity is possible but unproved
+    for (const reused of [true, false]) {
+      const first = new Cursor("100"), second = new Cursor("101");
+      const events = [first.start(1), second.start(2)];
+      const journal: Record<string, unknown>[] = [];
+      for (const [index, thread] of [first, second].entries()) {
+        const lock = { lockId: String(index + 1), address: index && !reused ? "20480" : "16384", size: "4" };
+        const site = index ? "site-b" : "site-a";
+        journal.push(thread.j(site, "lock-created", { ...lock, mode: "rust-std-mutex" }),
+          thread.j(site, "lock-request", lock), thread.j(site, "lock-acquired", lock));
+        events.push(thread.write(3 + index * 3, site, "8192"));
+        journal.push(thread.j(site, "lock-release-start", lock), thread.j(site, "lock-released", lock),
+          thread.j(site, "lock-observation-end", lock));
+        events.push(thread.write(4 + index * 3, "site-sync", "8200"), thread.end(5 + index * 3));
+      }
+      const { trace, evidence } = await build(["100", "101"], events, journal);
+      const result = analyzeRuntimeDataRaces(trace, evidence);
+      expect(result?.findings.map(({ overlapStart }) => overlapStart)).toEqual(reused ? ["8200"] : ["8192", "8200"]);
+      expect(result?.evaluatedPairs).toBe(reused ? 1 : 2);
+    }
+  });
+
+  test("An immutable mutex borrow must cover both critical sections", async () => {
+    for (const mode of ["complete", "unwound", "other-address", "late", "reused"] as const) {
+      const parent = new Cursor("100"), worker = new Cursor("101");
+      const events = [parent.start(1)];
+      const begin = () => parent.ev(2, "g-r-mutex-borrow-2000001", "pointervalue", { value: "16384" });
+      const end = () => parent.ev(9, "g-r-mutex-borrow-2000002", "pointervalue",
+        { value: mode === "other-address" ? "20480" : "16384" });
+      if (mode !== "late") events.push(begin());
+      const child = { threadToken: "1", targetTid: "101", parentTid: "100" };
+      const journal = [parent.j("wl-wrap-thread-create", "thread-create-start", { ...child, targetTid: "0" }),
+        worker.j("wl-wrap-thread-create", "thread-start", child)];
+      if (mode === "late") events.push(begin());
+      events.push(worker.start(3));
+      for (const [index, thread] of [parent, worker].entries()) {
+        const lock = { lockId: String(index + 1), address: "16384", size: "4" };
+        const site = index ? "site-b" : "site-a";
+        journal.push(thread.j(site, "lock-created", { ...lock, mode: "rust-std-mutex" }),
+          thread.j(site, "lock-request", lock), thread.j(site, "lock-acquired", lock));
+        events.push(thread.write(4 + index, site, "8192"));
+        journal.push(thread.j(site, "lock-release-start", lock), thread.j(site, "lock-released", lock),
+          thread.j(site, "lock-observation-end", lock));
+        events.push(thread.write(6 + index, "site-sync", "8200"));
+      }
+      events.push(worker.end(8));
+      journal.push(parent.j("wl-wrap-thread-create", "join-end", child));
+      if (mode !== "unwound") events.push(end());
+      if (mode === "reused") events.push(begin(), end());
+      events.push(parent.end(10));
+      const { trace, evidence } = await build(["100", "101"], events, journal);
+      const result = analyzeRuntimeDataRaces(trace, { ...evidence, compilerInventory: {
+        skipped: [], sites: (["begin", "end"] as const).map((operation, i) => ({
+          id: 2000001 + i, kind: "mutex-borrow" as const, language: "rust" as const, functionName: "main",
+          line: 4, column: 5, atomic: false as const, volatile: false as const, operation,
+        })),
+      } });
+      expect(result?.uncertainPairs).toBe(mode === "complete" ? 0 : 1);
+      expect(result?.findings.map(({ overlapStart }) => overlapStart)).toEqual(["8200"]);
+    }
+  });
 
   test("Detects heap race, orders token-paired mutexes & initialized release-acquire, and classifies CAS", async () => {
     // Heap race with skewed observationOrder

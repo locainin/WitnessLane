@@ -3,6 +3,7 @@
 // Keeps skipped operations visible in capture coverage
 
 import { compilerLocations, lineAt, lineOffsets } from "../../../src/core/trace/location";
+import { isWrappedSite } from "../../../src/core/trace/site-id";
 import type { TraceBundle } from "../../../src/core/trace";
 import { CompilerInventorySchema, CThreadCustodySchema, RustPthreadCustodyProfileSchema, compilerSiteId, compilerSiteLabel, compilerSkippedSiteId, isPthreadBarrierOperation, isPthreadOperation, isRustAllocatorOperation, isRustIndirectCall, isRustMutexOperation,
   validCompilerSiteId, type CompilerInventory } from "../../../src/core/capture/compiler-inventory";
@@ -275,4 +276,15 @@ export function compilerSites(adapted: GenericResult, value: CompilerInventory):
   }
   if (result.length + adapted.metadata.siteMap.length > 4096) throw new Error("Compiler site inventory exceeds the recording limit");
   return result;
+}
+
+// Link-time wrappers can emit native records without a dedicated compiler
+// instruction site. Only register wrappers present in the bounded site map
+export function compilerWaitSites(adapted: GenericResult, inventory: CompilerInventory): Set<string> {
+  const sites = new Set(adapted.metadata.siteMap.map(({ id }) => id));
+  for (const site of inventory.sites) {
+    if (site.kind === "pthread" || site.kind === "rust-mutex") sites.add(compilerSiteId(site));
+  }
+  for (const { id } of compilerSites(adapted, inventory)) if (isWrappedSite(id)) sites.add(id);
+  return sites;
 }

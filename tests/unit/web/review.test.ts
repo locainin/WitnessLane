@@ -30,16 +30,18 @@ describe("Review coverage", () => {
     if (!worker.success) throw new AggregateError(worker.logs, "Could not build analysis worker");
     const workerScript = await worker.outputs[0]!.text();
     server = Bun.serve({ port: 0, fetch(req) {
-      return new URL(req.url).pathname === "/analysis-worker.js"
-        ? new Response(workerScript, { headers: { "content-type": "text/javascript" } })
-        : new Response("<main></main>", { headers: { "content-type": "text/html" } });
+      const path = new URL(req.url).pathname;
+      const js = { headers: { "content-type": "text/javascript" } };
+      if (path === "/analysis-worker.js" || path === "/demo/analysis-worker.js") return new Response(workerScript, js);
+      if (path === "/app.js" || path === "/demo/app.js") return new Response(harness, js);
+      const entry = path === "/demo/index.html" ? "./app.js" : "/app.js";
+      return new Response(`<script type="module" src="${entry}"></script><main></main>`, { headers: { "content-type": "text/html" } });
     } });
     browser = await chromium.launch();
   });
   beforeEach(async () => {
     page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.port}/`);
-    await page.addScriptTag({ content: harness });
   });
   afterEach(async () => { await page.close(); });
   afterAll(async () => { try { await browser?.close(); } finally { await server?.stop(); } });
@@ -48,6 +50,19 @@ describe("Review coverage", () => {
     const recording = await readRecording(JSON.stringify(await emptyNativeFixture()));
     return { trace: recording.timeline!, evidence: recording.native!.envelope };
   }
+
+  test("Review workers load beside the viewer on nested routes and static hosts", async () => {
+    const fixture = JSON.stringify(await emptyNativeFixture());
+    for (const [route, expected] of [
+      ["/runs/123", "/analysis-worker.js"],
+      ["/demo/index.html", "/demo/analysis-worker.js"],
+    ] as const) {
+      await page.goto(new URL(route, page.url()).href);
+      const request = page.waitForRequest("**/analysis-worker.js", { timeout: 3000 });
+      await page.evaluate((input) => window.reviewCoverageHarness.reviewRecording(input), fixture);
+      expect(new URL((await request).url()).pathname).toBe(expected);
+    }
+  });
 
   test("Labels same-run TSan, disabled detector, and companion failure outcomes", async () => {
     const fixture = await emptyNativeFixture();

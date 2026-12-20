@@ -17,7 +17,7 @@ import type { BuildContext } from "../../../tools/capture/build/command";
 import { prepareGeneric } from "../../../tools/capture/generic/prepare";
 import { waitMonitor } from "../../../tools/capture/generic/wait/monitor";
 import { buildCompilerObserver } from "../../../tools/capture/llvm-observer/build";
-import { compilerSites } from "../../../tools/capture/llvm-observer/inventory";
+import { compilerWaitSites } from "../../../tools/capture/llvm-observer/inventory";
 import { bridgeHeaders, compilerHeaders, readCompilerPassSource } from "../../../tools/capture/llvm-observer/source";
 import { run } from "../../../tools/capture/supervisor";
 import { normalizeCapture } from "../../../tools/standalone/normalize";
@@ -70,7 +70,7 @@ async function buildWaitFixture(scratch: string, source: string) {
     processSummary: { path: providerPath, sha256: await sha256(provider) },
     ...(rustMutexDriver ? { rustMutexDriver } : {}),
   });
-  const sites = new Set([...prepared.adapted.metadata.siteMap, ...compilerSites(prepared.adapted, built.inventory)].map(({ id }) => id));
+  const sites = compilerWaitSites(prepared.adapted, built.inventory);
   const pass = await readCompilerPassSource(join(scratch, "observer-pass.cpp"));
   const bridge = await readFile(join(scratch, "observer-bridge.c"), "utf8");
   const custody = {
@@ -80,7 +80,7 @@ async function buildWaitFixture(scratch: string, source: string) {
   return { planned: planned.plan, prepared, context, built, sites, pass, bridge, custody };
 }
 
-describe("Join deadlock", () => {
+describe("Live wait cycles", () => {
   async function captureWait(source: string) {
     const scratch = await mkdtemp(join(tmpdir(), "witness-join-deadlock-"));
     try {
@@ -96,9 +96,18 @@ describe("Join deadlock", () => {
         sites, journal: result.native, journalTruncated: false, targetPid: Number(result.execution.pid),
         unqualifiedLocks: new Set(pthreadMutexCustodyFailures(journal.records, custody).keys()),
       });
-      return { termination: result.execution.termination, assessment };
+      return { termination: result.execution.termination, assessment,
+        cycle: parseNativeWaitReport(monitor.snapshot.raw, sites, result.native) };
     } finally { await rm(scratch, { recursive: true, force: true }); }
   }
+
+  test("Detects a cycle on a mutex released by a sleeping condition waiter", async () => {
+    const source = await readFile("tests/fixtures/native/mutex/sleeping-waiter.c", "utf8");
+    // The live monitor only needs to preserve the stopped state here. The
+    // recorded review has the full site map for checking wrapped mutex custody
+    const { cycle } = await captureWait(source);
+    expect(cycle?.edges.map((edge) => edge.mode)).toEqual(["pthread-default", "pthread-default"]);
+  }, 60_000);
 
   test("Detects C mutex + Rust thread::scope join deadlock on CinRust/shutdown_cycle", async () => {
     const source = await readFile("tests/fixtures/samples/CinRust/shutdown_cycle/shutdown_cycle.c", "utf8");

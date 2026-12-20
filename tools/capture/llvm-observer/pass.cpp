@@ -29,6 +29,7 @@
 #include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/Path.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/DebugInfo.h"
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -312,6 +313,9 @@ void instrumentAuthoredFunction(Module &module, Function &function, const DISubp
       }
     }
     if (!location || !config.sourceMatches(location->getFile())) continue;
+    if (config.isRust && call && (isa<CallInst>(call) || isa<InvokeInst>(call))) {
+      if (auto offset = scopedRustMutexOffset(*call, localTypes)) observeMutexBorrow(*call, *offset, *location, emitter);
+    }
     if (!config.focusedLines && !config.atomicOnly && call && call->getType()->isPointerTy()) {
       if (const Function *callee = call->getCalledFunction(); callee &&
           isSafeSingleThreadedInitCallee(*callee, config, heapState)) {
@@ -389,6 +393,10 @@ struct ObserverPass : PassInfoMixin<ObserverPass> {
       instrumentAuthoredFunction(module, function, subprogram, config, hooks, heapState,
         closedDecisions, pthreadWork, emitter, observedGlobals);
     }
+    if (config.isRust) observeRustBarriers(module, config, emitter);
+    if (config.isRust) observeRustRwlocks(module, config, emitter);
+    if (config.isC && !config.focusedLines && !config.atomicOnly && !containsInlineAssembly(module))
+      for (GlobalVariable &object : module.globals()) observeStaticSync(object, config, emitter);
     instrumentGlobalAtomicInitializers(module, config, hooks, emitter, observedGlobals);
     instrumentRustGlobalAllocatorCalls(module, config, hooks, heapState.rustAllocator);
     lowerBoundedCInlineMemory(module, config);

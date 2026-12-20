@@ -172,6 +172,7 @@ async function link(context: BuildContext, units: SourceUnits, tools: CompilerTo
     "pthread_create", "pthread_join", "pthread_detach",
     "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_trylock",
     "pthread_mutex_unlock", "pthread_mutex_destroy",
+    "pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_clockwait",
     "malloc", "calloc", "realloc", "free",
   ].map((sym) => `-Wl,--wrap=${sym}`);
   if (!units.rust) {

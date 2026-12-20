@@ -58,6 +58,18 @@ void f(pthread_barrier_t *b, pthread_t *t, void *(*w)(void *)) {
     expect(rustPlan.edits.rust.some((e) => e.text.includes(".before_join()"))).toBe(true);
   });
 
+  test("Condition waits leave signal ordering unproved", async () => {
+    const c = `void wait(pthread_cond_t *c, pthread_mutex_t *m, struct timespec *limit) {
+  pthread_cond_wait(c, m);
+  pthread_cond_timedwait(c, m, limit);
+  pthread_cond_clockwait(c, m, CLOCK_MONOTONIC, limit);
+}`;
+    const plan = await planGenericLocks({ c, rust: "" });
+    for (const name of ["pthread_cond_wait", "pthread_cond_timedwait", "pthread_cond_clockwait"]) {
+      expect(plan.limitations).toContain(`${name} does not establish signal ordering`);
+    }
+  });
+
   test("Flags unsupported/indirect operations, partial coverage, and shadowed scopes", async () => {
     const c = `#include <pthread.h>
 #define TAKE(m) pthread_mutex_lock(m)
@@ -80,6 +92,7 @@ fn main() { let _g = M.lock().unwrap(); std::thread::scope(|s| { let s = Inline;
     for (const units of [
       { c: "int __witnesslane_scope_0;", rust: "" },
       { c: "void witness_mutex_lock(void) {}", rust: "" },
+      { c: "", rust: "fn __wl_rust_barrier_arrive() {}" },
       { c: "", rust: "fn f() { let r#__witnesslane_lock_wait_0 = 0; }" },
     ]) {
       await expect(planGenericLocks(units)).rejects.toThrow("Reserved instrumentation identifier");

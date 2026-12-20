@@ -128,6 +128,8 @@ pub(super) struct RunRequest<'a> {
     pub(super) budget: CaptureBudget,
     pub(super) retained_directory: Option<tempfile::TempDir>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    pub(super) observe_tasks: bool,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(super) launch_plan: Option<&'a crate::prelaunch::Plan>,
 }
 
@@ -158,11 +160,13 @@ pub(super) fn run_target(
     let launch_session = if let Some(plan) = request.launch_plan {
         plan.revalidate()?;
         let run_id = uuid::Uuid::parse_str(request.run_id).map_err(io::Error::other)?;
-        Some(crate::process::launch::prepare(
+        let mut session = crate::process::launch::prepare(
             &mut request.command,
             *run_id.as_bytes(),
             launch::objects(plan),
-        )?)
+        )?;
+        session.observe_tasks = request.observe_tasks;
+        Some(session)
     } else {
         None
     };

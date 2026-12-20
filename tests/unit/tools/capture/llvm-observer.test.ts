@@ -167,3 +167,27 @@ describe("LLVM inventory", () => {
       .toMatchObject({ ok: false, code: "INVALID_REQUEST" });
   });
 });
+
+test("Mixed process coverage needs both marker receipts and no pending calls", async () => {
+  const { mixedProcessProviders } = await import("../../../../tools/capture/llvm-observer/mixed-process-provider");
+  const { sha256 } = await import("../../../../src/core/trace");
+  const empty = await sha256("");
+  const c = { sourceSha256: "1".repeat(64), irSha256: "2".repeat(64), compilerSha256: "3".repeat(64) };
+  const rust = { sourceSha256: "4".repeat(64), irSha256: "5".repeat(64), compilerSha256: "6".repeat(64) };
+  const sources = { c: c.sourceSha256, rust: rust.sourceSha256 };
+  const summary = JSON.stringify({ version: 2, summarySha256: PROCESS_PROVIDER_PROFILE_SHA256, obligations: 0,
+    cObligations: 0, rustObligations: 0, cObligationsSha256: empty, rustObligationsSha256: empty,
+    cPeerObligations: 0, rustPeerObligations: 0, cPeerObligationsSha256: empty, rustPeerObligationsSha256: empty });
+  const receipt = `WL_PROCESS_PROVIDER_SUMMARY ${summary}\n`;
+  const marker = 'WL_PROCESS_PROVIDER_BOUNDARIES {"version":1}\n';
+  const merge = (left: string, right: string) => mixedProcessProviders([
+    { language: "c", identity: { ...c, peer: rust }, text: left },
+    { language: "rust", identity: { ...rust, peer: c }, text: right },
+  ], sources).outputs.flatMap(({ language, text }) => compilerInventory(text, language).processBoundaryProfiles ?? []);
+  expect(merge(marker + receipt, marker + receipt)).toEqual(["c", "rust"]);
+  expect(merge(receipt, receipt)).toEqual([]);
+  expect(merge(marker + receipt, receipt)).toEqual([]);
+  expect(() => merge(marker + marker + receipt, receipt)).toThrow();
+  expect(() => merge(marker + receipt.replace('"cPeerObligations":0', '"cPeerObligations":1'), marker + receipt)).toThrow();
+  expect(() => merge('WL_PROCESS_BOUNDARY_PROFILE {"version":1}\n' + receipt, receipt)).toThrow();
+});

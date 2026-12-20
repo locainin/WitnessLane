@@ -233,19 +233,16 @@ fn dependency_entries_with_cache(
         if !path.is_absolute() {
             return Err(invalid());
         }
-        let (resolved, digest, bytes) = if let Some(cached) = cache
-            .as_deref()
-            .and_then(|map| map.get(path))
-            .cloned()
-        {
-            cached
-        } else {
-            let entry = resolved_digest(path, MAX_HEADER_BYTES, &mut buffer)?;
-            if let Some(map) = cache.as_deref_mut() {
-                map.insert(path.clone(), entry.clone());
-            }
-            entry
-        };
+        let (resolved, digest, bytes) =
+            if let Some(cached) = cache.as_deref().and_then(|map| map.get(path)).cloned() {
+                cached
+            } else {
+                let entry = resolved_digest(path, MAX_HEADER_BYTES, &mut buffer)?;
+                if let Some(map) = cache.as_deref_mut() {
+                    map.insert(path.clone(), entry.clone());
+                }
+                entry
+            };
         let (class, logical) = if let Ok(relative) = resolved.strip_prefix(work) {
             ("work", relative)
         } else if let Ok(relative) = resolved.strip_prefix("/usr/include") {
@@ -372,7 +369,15 @@ pub fn verify_adapted_inputs(
     work: &Path,
     toolchain: &Path,
 ) -> io::Result<()> {
-    verify_adapted_inputs_cached(source, source_sha256, dependencies, expected, work, toolchain, None)
+    verify_adapted_inputs_cached(
+        source,
+        source_sha256,
+        dependencies,
+        expected,
+        work,
+        toolchain,
+        None,
+    )
 }
 
 pub fn verify_adapted_inputs_cached(

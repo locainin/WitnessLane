@@ -164,6 +164,9 @@ describe("Capture outcome", () => {
     const native = finding("heap-use-after-free", "uaf", "Use after free", []);
     expect(timelineOutcome(trace, { ...review, findings: [native],
       checks: systemChecks({ "heap-use-after-free": checkOutcome([native], 1, null) }) }, false)).toEqual({ kind: "witnessed" });
+    // An unproved native finding must withhold a passing verdict even when recorded checks passed
+    expect(timelineOutcome(trace, { ...review, findings: [{ ...native, qualification: "process-unproved" }] }, false))
+      .toEqual({ kind: "incomplete" });
 
     const failure = { kind: "check" as const, origin: "recorded-check" as const, engine: "witnesslane" as const, eventId: check.id };
     const checks = review.coverage.applicationChecks;

@@ -313,8 +313,16 @@ fn detector_outcomes_keep_process_qualification() {
     let failures = json!({"channel":"runtime-failure","termination":"timeout","truncated":true});
     let lines = detector_observation_lines(&failures, "incomplete", "runtime-failure")
         .expect("operation should succeed");
-    assert!(lines.iter().any(|line| line == "TSan channel: runtime failure."));
-    assert!(lines.iter().any(|line| line == "TSan output was truncated."));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "TSan channel: runtime failure.")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "TSan output was truncated.")
+    );
     assert!(lines.iter().any(|line| line == "TSan run timed out."));
     assert!(
         lines

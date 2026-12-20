@@ -25,6 +25,7 @@ export function normalize(state: State, raw: RawRecord, ids: ReturnType<typeof r
   const rmw = raw.kind === "atomicrmw" ? /^g-[cr]-rmwaddr([128]?)-\d+$/.exec(site.id) : null;
   const compiler = state.compilerSites.get(site.id);
   const compilerAtomic = compiler && compiler.atomic && (compiler.kind === "valueread" || compiler.kind === "valuewrite") ? compiler : null;
+  const fence = raw.kind === "atomicfence" && compiler?.kind === "atomicfence" ? compilerMemoryOrder(compiler.order) : null;
   // Addressed site names carry the observed memory width
   const suffix = compare?.[1] ?? rmw?.[1] ?? match?.[1];
   const width = atomic ? 4 : compare || rmw || match ? (suffix === "1" ? 1 : suffix === "2" ? 2 : suffix === "8" ? 8 : 4) : null;
@@ -49,6 +50,7 @@ export function normalize(state: State, raw: RawRecord, ids: ReturnType<typeof r
     kind: raw.kind,
     value: hasValue ? raw.value : null,
     ...(raw.atomic ? { atomic: { operation: "compare-exchange" as const, observedOld: raw.value, ...raw.atomic } } : {}),
+    ...(fence && fence !== "relaxed" ? { fenceOrder: fence } : {}),
     ...(raw.rmw ? { rmw: raw.rmw } : {}),
     ...(raw.comparison ? { comparison: raw.comparison } : {}),
     // Module namespace bits use the signed form expected by the loader

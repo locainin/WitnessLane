@@ -266,3 +266,230 @@ fn captures_deadlock_after_main_pthread_exit() {
         "expected zombie leader task in snapshot"
     );
 }
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn explains_mixed_coverage() {
+    // A normal exit cannot replace missing evidence about the two source units
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/mixed/object.rs",
+            "--no-tsan",
+            "--no-open",
+            "--verbose",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("run mixed control");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
+        .expect("parse recording");
+    if let Some(history) = trace["launchReceipt"]["taskHistory"].as_object() {
+        assert_eq!(history["producer"], "linux-perf");
+        assert_eq!(
+            history["threads"][0],
+            trace["timeline"]["process"]["nativeId"]
+        );
+        assert!(review.contains("0 WitnessLane finding(s)"), "{review}");
+    } else {
+        assert!(review.contains("findings withheld"), "{review}");
+    }
+    assert_eq!(
+        review.matches("Mixed compiler proof incomplete: ").count(),
+        1,
+        "{review}"
+    );
+    assert!(review.contains("missing nounwind"), "{review}");
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn guarded_callback() {
+    // Both threads hold the same static Rust mutex, even when C updates the value
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/mixed/control.rs",
+            "--no-tsan",
+            "--no-open",
+        ])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("record guarded callback");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    let trace: Value = serde_json::from_slice(&fs::read(path.trim()).expect("recording"))
+        .expect("parse recording");
+    assert_eq!(trace["output"]["stdout"], "final=11\n");
+    assert!(review.contains("Data race: incomplete"), "{review}");
+    assert!(!review.contains("Data race: finding"), "{review}");
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn mixed_operations() {
+    // A partial process proof must preserve the observed work without issuing a clean verdict
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([
+            "tests/fixtures/native/heap/c-to-rust-calloc.c",
+            "--no-tsan",
+            "--no-open",
+            "--verbose",
+        ])
+        .env_remove("WL_HEAP_FAULT")
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("record mixed allocation");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    assert!(review.contains("Double free: incomplete"), "{review}");
+    if review.contains("findings withheld") {
+        assert!(review.contains("Recorded scope only"), "{review}");
+    } else {
+        assert!(review.contains("Both C and Rust executed."), "{review}");
+        assert!(!review.contains("results withheld"), "{review}");
+    }
+    assert!(!review.contains("no-counterexample"), "{review}");
+}
+
+// Check the full capture and review path. A withheld verdict could hide a false alarm
+fn ordered_recording(source: &str) -> Value {
+    let state = tempfile::tempdir().expect("create recording directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_wl"))
+        .args([source, "--no-tsan", "--no-open", "--verbose"])
+        .env("XDG_STATE_HOME", state.path())
+        .output()
+        .expect("record mixed synchronization");
+    let review = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{review}");
+    assert!(review.contains("target exited with status 0"), "{review}");
+    assert!(review.contains("Data race: incomplete"), "{review}");
+    assert!(
+        !review.contains("Invalid mutex operation: finding"),
+        "{review}"
+    );
+    assert!(
+        !review.contains("Data race: incomplete, 0 access pairs"),
+        "{review}"
+    );
+    assert!(!review.contains("results withheld"), "{review}");
+    let path = String::from_utf8(output.stdout).expect("recording path");
+    serde_json::from_slice(&fs::read(path.trim()).expect("recording")).expect("parse recording")
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn condition_handoff() {
+    let trace = ordered_recording("tests/fixtures/native/mixed/condition.c");
+    let journal = trace["rawChannels"]["native"]["text"]
+        .as_str()
+        .expect("native journal");
+    let mut owners = Vec::new();
+    let mut starts = 0;
+    let mut completed = Vec::new();
+    for line in journal.lines() {
+        let event: Value = serde_json::from_str(line).expect("journal entry");
+        assert!(event.get("unowned").is_none(), "{event}");
+        match event["kind"].as_str() {
+            Some("lock-acquired") => {
+                assert_eq!(event["predecessorToken"], owners.len().to_string());
+                owners.push(event["tid"].as_str().expect("owner").to_owned());
+            }
+            Some("lock-release-start") => {
+                starts += 1;
+                assert_eq!(event["releaseToken"], starts.to_string());
+            }
+            Some("lock-released") => completed.push(
+                event["releaseToken"]
+                    .as_str()
+                    .expect("release token")
+                    .parse::<usize>()
+                    .expect("numeric token"),
+            ),
+            _ => {}
+        }
+    }
+    // Spurious wakeups may add acquisitions before the worker takes the gate
+    assert!(owners.len() >= 3, "{owners:?}");
+    assert_eq!(owners.first(), owners.last());
+    assert!(owners.iter().any(|tid| tid != &owners[0]));
+    // Another thread may acquire and release the gate before the wait returns
+    assert_eq!(starts, owners.len());
+    completed.sort_unstable();
+    assert!(completed.into_iter().eq(1..=starts));
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn mixed_fences() {
+    let trace = ordered_recording("tests/fixtures/native/mixed/fences.c");
+    let mut orders: Vec<_> = trace["timeline"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event["kind"] == "atomicfence")
+        .map(|event| event["fenceOrder"].as_str().expect("fence order"))
+        .collect();
+    orders.sort_unstable();
+    assert_eq!(orders, ["acquire", "release"]);
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn rust_barrier_rounds() {
+    let trace = ordered_recording("tests/fixtures/native/mixed/barrier.rs");
+    let waits: Vec<_> = trace["timeline"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| event.get("barrier").is_some())
+        .collect();
+    assert_eq!(waits.len(), 8);
+    let count = |field, value: &str| {
+        waits
+            .iter()
+            .filter(|event| event["barrier"][field] == value)
+            .count()
+    };
+    assert_eq!(count("participants", "2"), 4);
+    assert_eq!(count("status", "-1"), 2);
+    assert_eq!(count("status", "0"), 2);
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn synchronized_accesses() {
+    for fixture in ["initialize.c", "readers.c", "readers.rs"] {
+        let trace = ordered_recording(&format!("tests/fixtures/native/mixed/{fixture}"));
+        let events = trace["timeline"]["events"].as_array().expect("events");
+        assert!(
+            events.iter().any(|event| event["siteId"]
+                .as_str()
+                .is_some_and(|site| site.contains("-sync-"))),
+            "{fixture} did not record synchronization"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires the qualified local nightly and Clang"]
+fn scoped_mutex_borrow() {
+    let trace = ordered_recording("tests/fixtures/native/mixed/scoped-mutex.rs");
+    let markers: Vec<_> = trace["timeline"]["events"]
+        .as_array()
+        .expect("events")
+        .iter()
+        .filter(|event| {
+            event["siteId"]
+                .as_str()
+                .is_some_and(|site| site.starts_with("g-r-mutex-borrow-"))
+        })
+        .collect();
+    assert_eq!(markers.len(), 2);
+    assert_eq!(markers[0]["value"], markers[1]["value"]);
+}

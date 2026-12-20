@@ -129,17 +129,25 @@ void __wl_record_comparison(uint32_t id, uint32_t width, uint32_t predicate,
     errno = saved_errno;
 }
 
-// A callsite identifies the instruction that begins an observed direct call
-void __wl_record_callsite(uint32_t id) {
+// Addressless observations use the compiler site to bind their static metadata
+static void record_marker(uint32_t id, const char *name, enum witness_kind kind) {
     int saved_errno = errno;
     if (!witness_probe_enter()) { errno = saved_errno; return; }
     char site[64];
     char lang = id >= 2000000 ? 'r' : 'c';
-    if (format_site(site, sizeof(site), lang, "callsite", NULL, NULL, id)) {
-        witness_event(WITNESS_CALLSITE, site, 0, 0);
+    if (format_site(site, sizeof(site), lang, name, NULL, NULL, id)) {
+        witness_event(kind, site, 0, 0);
     } else witness_record_dropped();
     witness_probe_leave();
     errno = saved_errno;
+}
+
+void __wl_record_fence(uint32_t id) {
+    record_marker(id, "fence", WITNESS_ATOMIC_FENCE);
+}
+
+void __wl_record_callsite(uint32_t id) {
+    record_marker(id, "callsite", WITNESS_CALLSITE);
 }
 
 // Record the attempt before loader constructors can run

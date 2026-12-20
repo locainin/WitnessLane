@@ -36,6 +36,7 @@ static const char *kind_name(enum witness_kind kind) {
         case WITNESS_BARRIER_INIT: return "barrierinit";
         case WITNESS_BARRIER_DESTROY: return "barrierdestroy";
         case WITNESS_COMPARISON: return "comparison";
+        case WITNESS_ATOMIC_FENCE: return "atomicfence";
         case WITNESS_CALLSITE: return "callsite";
         case WITNESS_HEAP_ALLOCATE: return "heapallocate";
         case WITNESS_HEAP_FREE_ATTEMPT: return "heapfreeattempt";
@@ -279,7 +280,7 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
     const char *rmw_operation = NULL;
     if (rmw) {
         rmw_order = order_name(rmw->order);
-        rmw_operation = rmw->operation == 0 ? "exchange" : rmw->operation == 1 ? "fetch-add" : NULL;
+        rmw_operation = rmw->operation == 0 ? "exchange" : rmw->operation == 1 ? "fetch-add" : rmw->operation == 2 ? "fetch-or" : NULL;
         if (!rmw_order || !rmw_operation) {
             atomic_fetch_add_explicit(&witness_events_dropped, 1, memory_order_relaxed);
             return 0;
@@ -351,7 +352,7 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
     }
     if (barrier) {
         buf_qu64(&buf, ",\"barrier\":{\"address\":", (uint64_t)(uintptr_t)barrier->address);
-        if (kind == WITNESS_BARRIER_INIT) {
+        if (kind == WITNESS_BARRIER_INIT || (kind == WITNESS_BARRIER_ARRIVE && !barrier->lifetime && barrier->ordinal)) {
             buf_qu64(&buf, ",\"participants\":", (uint64_t)barrier->participants);
         } else {
             buf_str(&buf, ",\"participants\":null");
@@ -363,10 +364,8 @@ uint64_t witness_events_record_inner(enum witness_kind kind, const char *site, u
         } else {
             buf_str(&buf, ",\"status\":null");
         }
-        if (barrier->lifetime && barrier->ordinal) {
-            buf_qu64(&buf, ",\"lifetime\":", barrier->lifetime);
-            buf_qu64(&buf, ",\"ordinal\":", barrier->ordinal);
-        }
+        if (barrier->lifetime) buf_qu64(&buf, ",\"lifetime\":", barrier->lifetime);
+        if (barrier->ordinal) buf_qu64(&buf, ",\"ordinal\":", barrier->ordinal);
         buf_char(&buf, '}');
     }
     if (comparison) {

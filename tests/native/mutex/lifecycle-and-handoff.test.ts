@@ -113,6 +113,80 @@ describe("Mutex handoff", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 
+  test("Restores mutex ownership on timeout and cancellation", async () => {
+    const source = await readFile("tests/fixtures/native/mutex/condition-waits.c", "utf8");
+    const { recording } = await captureObserved(source);
+    const journal = recording.native!.envelope.rawChannels!.native;
+    const sites = new Set(recording.timeline!.bundle.siteMap.map(({ id }) => id));
+    const handoffs = nativeMutexHandoffs(journal, sites, journal.truncated);
+    expect(handoffs.status, handoffs.reason ?? "").toBe("qualified");
+    // Each timeout releases and reacquires the same lock on the parent
+    const edges = handoffs.edges;
+    expect(edges.slice(0, 2).map(({ token, owner, acquire }) => [token, owner.tid === acquire.tid]))
+      .toEqual([["1", true], ["2", true]]);
+    // The worker must regain ownership before its user cleanup unlocks
+    const transfers = edges.filter(({ owner, acquire }) => owner.tid !== acquire.tid);
+    expect(transfers).toHaveLength(3);
+    expect(transfers[2]!.acquire.tid).toBe(transfers[0]!.acquire.tid);
+  }, 120_000);
+
+  test("Rejected waits preserve the original owner", async () => {
+    const { recording } = await captureObserved(`#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <time.h>
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
+int main(void) {
+    const struct timespec invalid = {0, 1000000000L};
+    if (pthread_mutex_lock(&gate)) return 1;
+    errno = EDOM;
+    if (pthread_cond_timedwait(&changed, &gate, &invalid) != EINVAL || errno != EDOM) return 2;
+    const struct timespec expired = {0, 0};
+    if (pthread_cond_clockwait(&changed, &gate, CLOCK_THREAD_CPUTIME_ID, &expired) != EINVAL || errno != EDOM) return 3;
+    return pthread_mutex_unlock(&gate);
+}
+`);
+    const journal = recording.native!.envelope.rawChannels!.native;
+    const sites = new Set(recording.timeline!.bundle.siteMap.map(({ id }) => id));
+    expect(recording.timeline!.bundle.supervisor.code).toBe("0");
+    expect(journal.text).not.toContain('"kind":"lock-coverage-lost"');
+    expect(journal.text).not.toContain('"predecessorToken":"1"');
+    expect(journal.text.match(/"kind":"lock-release-start"/g)).toHaveLength(1);
+    expect(nativeMutexHandoffs(journal, sites, journal.truncated))
+      .toMatchObject({ status: "qualified", edges: [] });
+  }, 120_000);
+
+  test("Private special mutex waits preserve ownership without handoff tokens", async () => {
+    const { recording } = await captureObserved(`#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <time.h>
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static int check(int type) {
+    pthread_mutex_t gate;
+    pthread_mutexattr_t attr;
+    const struct timespec expired = {0, 0};
+    if (pthread_mutexattr_init(&attr) || pthread_mutexattr_settype(&attr, type) ||
+        pthread_mutex_init(&gate, &attr) || pthread_mutexattr_destroy(&attr)) return 1;
+    if (pthread_mutex_lock(&gate)) return 2;
+    errno = EDOM;
+    if (pthread_cond_timedwait(&changed, &gate, &expired) != ETIMEDOUT || errno != EDOM) return 3;
+    if (pthread_mutex_unlock(&gate)) return 4;
+    return pthread_mutex_destroy(&gate);
+}
+int main(void) {
+    return check(PTHREAD_MUTEX_RECURSIVE) || check(PTHREAD_MUTEX_ERRORCHECK);
+}
+`);
+    expect(recording.timeline!.bundle.supervisor.code).toBe("0");
+    const journal = recording.native!.envelope.rawChannels!.native;
+    const sites = new Set(recording.timeline!.bundle.siteMap.map(({ id }) => id));
+    expect(parseNativeObservations(journal, sites)?.locks.size).toBe(2);
+    expect(journal.text.match(/"kind":"lock-acquired"/g)).toHaveLength(4);
+    expect(journal.text).not.toMatch(/releaseToken|predecessorToken/);
+  }, 120_000);
+
   test("Scopes mutex modes", () => {
     const dir = mkdtempSync(join(tmpdir(), "witness-mutex-modes-"));
     try {

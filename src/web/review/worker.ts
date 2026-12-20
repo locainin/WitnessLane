@@ -16,7 +16,12 @@ const cached = new WeakMap<ValidatedTrace, CachedReview>();
 const deadlineMs = 20_000;
 
 function workerScript(): { url: string; release: () => void } {
-  if (location.protocol !== "file:") return { url: "/analysis-worker.js", release: () => {} };
+  if (location.protocol !== "file:") {
+    // The viewer and worker are deployed together, even on a nested review URL
+    const entry = globalThis.document?.querySelector<HTMLScriptElement>('script[type="module"][src$="/app.js"]');
+    const url = entry ? new URL("analysis-worker.js", entry.src).href : "/analysis-worker.js";
+    return { url, release: () => {} };
+  }
   const encoded = document.querySelector("#embedded-analysis-worker")?.textContent;
   if (!encoded) throw new Error("The offline analysis worker is unavailable.");
   const bytes = Uint8Array.from(atob(encoded), (character) => character.charCodeAt(0));

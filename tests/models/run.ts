@@ -4,9 +4,14 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { z } from "zod";
+import { authority, checkAuthority } from "./core/authority/authority";
 import { checkLifetime, lifetime } from "./core/heap/lifetime";
+import { barrier, checkBarrier } from "./core/ordering/barrier";
 import { checkEvidence, evidence } from "./core/race/evidence";
+import { checkSyncHistory, syncHistory } from "./core/race/sync-history";
 import { checkDeadlock, deadlock } from "./core/wait/deadlock";
+import { captureOutcome, checkCaptureOutcome } from "./server/capture-outcome";
+import { checkPlayback, playback } from "./web/playback";
 
 function run(...args: string[]) {
   const result = spawnSync("npx", ["--yes", "--ignore-scripts", "tla@0.0.22", "-workers", "1", "-noTE", ...args],
@@ -49,16 +54,24 @@ function replay<T>(model: string, expected: number, schema: z.ZodType<T>, check:
   }
 }
 
+replay("core/authority/Authority.tla", 111, authority, checkAuthority);
 replay("core/heap/Lifetime.tla", 56, lifetime, checkLifetime);
+replay("core/ordering/Barrier.tla", 56, barrier, checkBarrier);
 replay("core/wait/Deadlock.tla", 128, deadlock, checkDeadlock);
 replay("core/race/Evidence.tla", 256, evidence, checkEvidence);
+replay("core/race/SyncHistory.tla", 65, syncHistory, checkSyncHistory);
+replay("server/CaptureOutcome.tla", 248, captureOutcome, checkCaptureOutcome);
+replay("web/Playback.tla", 799, playback, checkPlayback);
 
 // A missing action can shrink a passing model without triggering an invariant violation
 for (const [model, count] of Object.entries({
   "core/journal/ownership.tla.ts": 682,
+  "core/journal/handoff.tla.ts": 84,
   "core/race/clocks.tla.ts": 256,
   "core/race/pairs.tla.ts": 240,
+  "core/race/atomic-fence.tla.ts": 160,
   "core/review/check-outcome.tla.ts": 12,
+  "web/workspace-state.tla.ts": 873,
 })) {
   const output = run(model);
   if (!output.includes(`, ${count} distinct states found, 0 states left on queue.`)) {
